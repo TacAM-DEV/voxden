@@ -177,18 +177,19 @@ impl Shared {
     }
 
     pub fn play(&self, sound: Sound) {
-        let wanted = {
+        let (wanted, volume) = {
             let settings = self.settings.lock().unwrap();
-            match sound {
+            let wanted = match sound {
                 Sound::TalkStart | Sound::TalkEnd => settings.talk_clicks,
                 _ => settings.sounds,
-            }
+            };
+            (wanted, settings.sound_volume)
         };
         // With muted speakers only the answer to muting them can be heard.
         let audible = sound == Sound::SpeakersMuted || !self.deafened.load(Relaxed);
         if wanted && audible {
-            let mut mixer = self.mixer.lock().unwrap();
-            mixer.play(sound.samples(), sound.is_urgent());
+            let samples = sound.samples().iter().map(|s| s * volume).collect();
+            self.mixer.lock().unwrap().play(samples, sound.is_urgent());
         }
     }
 

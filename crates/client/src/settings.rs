@@ -40,6 +40,7 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Tones for what happens on the server and for muting.
     pub sounds: bool,
+    pub sound_volume: f32,
     /// Clicks when somebody starts and stops talking.
     pub talk_clicks: bool,
     /// Nickname to volume, without those at 100 %.
@@ -65,6 +66,7 @@ impl Default for Settings {
             volume: 1.0,
             appearance: Appearance::System,
             sounds: true,
+            sound_volume: 1.0,
             talk_clicks: false,
             user_volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),

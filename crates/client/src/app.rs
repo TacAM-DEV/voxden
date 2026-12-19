@@ -21,6 +21,7 @@ use crate::{
     keys::Keyboard,
     remote,
     settings::{Appearance, Settings, TalkMode},
+    sounds::Sound,
     theme::{self, bold, palette},
 };
 
@@ -684,6 +685,17 @@ impl App {
                 ui.checkbox(&mut self.settings.sounds, text);
                 let text = "Click when you or others start and stop talking";
                 ui.checkbox(&mut self.settings.talk_clicks, text);
+                let volume = &mut self.settings.sound_volume;
+                let response = ui.horizontal(|ui| {
+                    setting_label(ui, "Volume");
+                    volume_slider(ui, volume)
+                });
+                // Let the user hear the choice.
+                if response.inner.drag_stopped() || response.inner.lost_focus() {
+                    let settings = self.settings.clone();
+                    *self.shared.settings.lock().unwrap() = settings;
+                    self.shared.play(Sound::Switched);
+                }
             }
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),

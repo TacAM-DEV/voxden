@@ -73,25 +73,25 @@ impl Sound {
     /// 48 kHz mono samples.
     pub fn samples(self) -> Vec<f32> {
         let notes: &[f32] = match self {
-            Self::Connected => &[440.0, 587.3, 880.0],
-            Self::Disconnected => &[880.0, 587.3, 440.0],
-            Self::ConnectionLost => &[440.0, 311.1, 220.0],
-            Self::Error => &[220.0, 220.0],
-            Self::UserDisconnected => &[392.0, 392.0],
-            Self::MicrophoneMuted => &[523.3, 349.2],
-            Self::MicrophoneOn => &[349.2, 523.3],
-            Self::SpeakersMuted => &[392.0, 261.6],
-            Self::SpeakersOn => &[261.6, 392.0],
-            Self::TalkingWhileMuted => &[987.8, 987.8, 987.8],
-            Self::TalkStart => &[1175.0],
-            Self::TalkEnd => &[784.0],
-            Self::UserConnected => &[659.3, 659.3],
-            Self::Switched => &[587.3, 880.0],
-            Self::Joined => &[659.3],
-            Self::Left => &[392.0],
+            Self::Connected => &[220.0, 293.7, 440.0],
+            Self::Disconnected => &[440.0, 293.7, 220.0],
+            Self::ConnectionLost => &[293.7, 207.7, 146.8],
+            Self::Error => &[164.8, 164.8],
+            Self::UserConnected => &[329.6, 329.6],
+            Self::UserDisconnected => &[196.0, 196.0],
+            Self::Switched => &[293.7, 440.0],
+            Self::Joined => &[329.6],
+            Self::Left => &[196.0],
+            Self::MicrophoneMuted => &[261.6, 174.6],
+            Self::MicrophoneOn => &[174.6, 261.6],
+            Self::SpeakersMuted => &[246.9, 164.8],
+            Self::SpeakersOn => &[164.8, 246.9],
+            Self::TalkingWhileMuted => &[440.0, 440.0, 440.0],
+            Self::TalkStart => &[440.0],
+            Self::TalkEnd => &[329.6],
         };
         const NOTE_SECONDS: f32 = 0.09;
-        const LOUDNESS: f32 = 0.15;
+        const LOUDNESS: f32 = 0.08;
         let (fade_seconds, decay) = match self {
             Self::TalkStart | Self::TalkEnd => (0.05, 60.0),
             _ => (0.18, 16.0),
@@ -105,9 +105,9 @@ impl Sound {
                 if t < 0.0 {
                     return 0.0;
                 }
-                // A fast start without a click, then it rings out.
-                let level = (t / 0.004).min(1.0) * (-t * decay).exp();
-                level * ((t * hz * TAU).sin() + 0.25 * (t * hz * 2.0 * TAU).sin())
+                // A soft start, then it rings out.
+                let level = (t / 0.012).min(1.0) * (-t * decay).exp();
+                level * ((t * hz * TAU).sin() + 0.12 * (t * hz * 2.0 * TAU).sin())
             };
             let end = ((seconds - now) / 0.02).min(1.0);
             LOUDNESS * end * notes.iter().enumerate().map(note).sum::<f32>()
@@ -178,7 +178,7 @@ mod tests {
             assert!(!all[i + 1..].iter().any(same), "{sound:?} is not unique");
             assert!(samples.len() < SAMPLE_RATE as usize / 2);
             let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-            assert!((0.05..0.3).contains(&peak), "{sound:?}: {peak}");
+            assert!((0.03..0.12).contains(&peak), "{sound:?}: {peak}");
             assert!(samples[0].abs() < 0.001 && samples.last().unwrap().abs() < 0.001);
         }
     }

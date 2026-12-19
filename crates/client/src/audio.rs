@@ -281,7 +281,9 @@ fn capture_loop(receiver: Receiver<Vec<f32>>, shared: &Shared, capture: &Mutex<C
             } else {
                 match s.talk_mode {
                     TalkMode::PushToTalk => Gate::PushToTalk {
-                        pressed: shared.talk_button.load(Relaxed) || shared.talk_key.load(Relaxed),
+                        pressed: shared.talk_button.load(Relaxed)
+                            || shared.talk_key.load(Relaxed)
+                            || shared.talk_remote.load(Relaxed),
                     },
                     TalkMode::VoiceActivation => Gate::VoiceActivation {
                         threshold_db: s.threshold_db,

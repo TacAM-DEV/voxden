@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/proto", "crates/server", "crates/core", "crates/client"]
+members = ["crates/proto", "crates/server", "crates/core", "crates/remote", "crates/client", "crates/streamdeck"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,9 +11,11 @@ publish = false
 voxden-proto = { path = "crates/proto" }
 voxden-server = { path = "crates/server" }
 voxden-core = { path = "crates/core" }
+voxden-remote = { path = "crates/remote" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

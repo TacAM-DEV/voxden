@@ -1,0 +1,88 @@
+//! How other programs on the same PC control the client.
+//!
+//! The client listens on a random port of 127.0.0.1 and writes port and token into
+//! `remote.json` in its configuration folder, which only the same user can read. Both
+//! directions are lines of JSON: first the token as a string, then [`Request`]s to the
+//! client, and from the client a [`State`] at the start and after every change.
+
+use std::{fs, io, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+use voxden_proto::APP_NAME;
+
+/// What a hotkey or another program can make the client do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Action {
+    /// Works while it is held, all others once per press.
+    Talk,
+    ToggleMicrophone,
+    ToggleSpeakers,
+    ToggleTalkMode,
+    NextChannel,
+    PreviousChannel,
+    /// By name, because the numbers belong to one server.
+    Channel(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Request {
+    Press(Action),
+    /// Only `Talk` needs it. Closing the connection releases as well.
+    Release(Action),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    /// Connected to a server.
+    pub online: bool,
+    pub muted: bool,
+    pub deafened: bool,
+    pub voice_activation: bool,
+    /// The microphone is being sent right now.
+    pub talking: bool,
+    pub channel: Option<String>,
+    pub channels: Vec<String>,
+}
+
+/// Where the running client listens.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub port: u16,
+    pub token: String,
+}
+
+impl Endpoint {
+    fn path() -> PathBuf {
+        config_dir().join("remote.json")
+    }
+
+    pub fn load() -> io::Result<Self> {
+        Ok(serde_json::from_str(&fs::read_to_string(Self::path())?)?)
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let path = Self::path();
+        // A new file, so it never keeps the wider permissions of an old one.
+        let _ = fs::remove_file(&path);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        serde_json::to_writer(options.open(path)?, self)?;
+        Ok(())
+    }
+}
+
+/// The client's configuration folder. Created if missing.
+pub fn config_dir() -> PathBuf {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    let dir = base.unwrap_or_else(std::env::temp_dir).join(APP_NAME);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}

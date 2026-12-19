@@ -21,3 +21,5 @@ or the user cancels, and returns to the same channel. It never trusts a changed 
 identity on its own.
 
 Each user's volume can be set from 0 to 200 %.
+
+A Stream Deck plugin offers all hotkey actions as keys that show the state.

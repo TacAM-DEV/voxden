@@ -1,0 +1,137 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "io.github.tacam-dev.voxden",
+  "Name": "VoxDen",
+  "Description": "Controls the VoxDen voice chat client and shows its state.",
+  "Author": "TacAM-DEV",
+  "Version": "@VERSION@.0",
+  "Icon": "images/plugin",
+  "Category": "VoxDen",
+  "CategoryIcon": "images/list/category",
+  "CodePath": "voxden-streamdeck.exe",
+  "SDKVersion": 2,
+  "Software": {
+    "MinimumVersion": "6.4"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Actions": [
+    {
+      "UUID": "io.github.tacam-dev.voxden.talk",
+      "Name": "Push to talk",
+      "Tooltip": "Talks while the key is held.",
+      "Icon": "images/list/talk",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/talk",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "io.github.tacam-dev.voxden.microphone",
+      "Name": "Mute microphone",
+      "Tooltip": "Mutes and unmutes your microphone.",
+      "Icon": "images/list/microphone",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/microphone",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "io.github.tacam-dev.voxden.speakers",
+      "Name": "Mute speakers",
+      "Tooltip": "Mutes and unmutes the speakers, which also stops your microphone.",
+      "Icon": "images/list/speakers",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/speakers",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "io.github.tacam-dev.voxden.talk-mode",
+      "Name": "Talk mode",
+      "Tooltip": "Switches between push to talk and voice activation.",
+      "Icon": "images/list/talk-mode",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/push-to-talk",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "io.github.tacam-dev.voxden.channel",
+      "Name": "Switch to channel",
+      "Tooltip": "Switches to a certain channel.",
+      "Icon": "images/list/channel",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/channel",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ],
+      "PropertyInspectorPath": "channel.html"
+    },
+    {
+      "UUID": "io.github.tacam-dev.voxden.next-channel",
+      "Name": "Next channel",
+      "Tooltip": "Switches to the next channel.",
+      "Icon": "images/list/next",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/next",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "io.github.tacam-dev.voxden.previous-channel",
+      "Name": "Previous channel",
+      "Tooltip": "Switches to the previous channel.",
+      "Icon": "images/list/previous",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/previous",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    }
+  ]
+}

@@ -8,9 +8,10 @@ use std::{
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
+use voxden_remote::Action;
 
 use crate::{
-    actions::Action,
+    actions,
     controller::Shared,
     keys::{name, Keyboard, ALT, CTRL, ESCAPE, LEFT_CTRL, RIGHT_ALT, SHIFT},
 };
@@ -48,7 +49,7 @@ pub fn spawn(shared: Arc<Shared>, ctx: egui::Context) -> std::io::Result<()> {
                     continue;
                 }
                 for action in pressed {
-                    action.perform(&shared);
+                    actions::perform(&action, &shared);
                     ctx.request_repaint();
                 }
             }

@@ -7,6 +7,7 @@ mod controller;
 mod hotkey;
 mod icons;
 mod keys;
+mod remote;
 mod settings;
 mod theme;
 
@@ -46,7 +47,7 @@ fn main() -> ExitCode {
 fn log_panics() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let path = settings::config_dir().join("crash.log");
+        let path = voxden_remote::config_dir().join("crash.log");
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

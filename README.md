@@ -7,6 +7,7 @@ desktop client. **Status: first prototype (0.1.0).**
 
 - Channels, push to talk or voice activation
 - Hotkeys that work while a game has the focus
+- Stream Deck plugin whose keys show the state
 - Client and server for Windows and Linux
 - Volume for each user: select the user or right-click
 - Mute, deafen, noise suppression, choice of microphone and speakers
@@ -38,6 +39,22 @@ channel. A hotkey is one key, a mouse button or a combination such as Ctrl + M.
 <p align="center"><img src="docs/images/hotkeys.png" alt="The hotkey settings with a key or combination for each action" width="820"></p>
 
 VoxDen only looks at the keys, so the game gets them as well.
+
+## Stream Deck
+
+`./build-streamdeck.sh` builds `dist/streamdeck/VoxDen.streamDeckPlugin`. Double-click it
+to install the plugin in the Stream Deck program (Windows, 6.4 or newer). The same file
+is meant for [OpenDeck](https://github.com/nekename/OpenDeck) on Linux.
+
+<p align="center"><img src="docs/images/streamdeck.png" alt="Keys: talking, microphone on, microphone muted, speakers, current channel, next channel" width="432"></p>
+
+The keys do the same as the hotkeys and show whether you are talking or muted and which
+channel you are in. A key is dim while it cannot work, for example when VoxDen is not
+running or not connected.
+
+The plugin finds the running client by itself. The client only accepts connections from
+the same PC, and only with a token that changes on every start and that it keeps in its
+configuration folder (`remote.json`).
 
 ## Run a server
 
@@ -97,9 +114,10 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 ./dev.sh cargo clippy --workspace --all-targets -- -D warnings
 ./build-windows.sh         # dist/windows/voxden.exe and voxden-server.exe
 ./build-linux.sh           # dist/linux/voxden and voxden-server
+./build-streamdeck.sh      # dist/streamdeck/VoxDen.streamDeckPlugin
 ```
 
-`assets/render.sh` renders the PNG and the Windows icon after a change of `assets/logo.svg`.
+`assets/render.sh` renders the PNG, the Windows icon and the plugin's icon after a change of `assets/logo.svg`.
 
 | Crate | Content |
 | --- | --- |
@@ -107,6 +125,8 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 | `crates/server` | Server: users, channels, relaying voice (never decodes it) |
 | `crates/core` | Client without window and sound card: connection, Opus, jitter buffer, mixing |
 | `crates/client` | Desktop client: window (egui), sound cards (cpal), hotkeys |
+| `crates/remote` | How other programs on the same PC control the client |
+| `crates/streamdeck` | Stream Deck plugin; its manifest and images are in `streamdeck` |
 
 `crates/core/tests/end_to_end.rs` runs real clients against a real server over localhost.
 `cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD] [NICK]` joins a

@@ -1,17 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
 };
 
 use serde::{Deserialize, Serialize};
 use voxden_core::net::with_default_port;
-use voxden_proto::APP_NAME;
+use voxden_remote::{config_dir, Action};
 
-use crate::{
-    actions::Action,
-    hotkey::{Hotkey, DEFAULT_TALK_KEY},
-};
+use crate::hotkey::{Hotkey, DEFAULT_TALK_KEY};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TalkMode {
@@ -127,18 +123,4 @@ impl Settings {
 
 fn server_key(address: &str) -> String {
     with_default_port(address).to_lowercase()
-}
-
-/// Created if missing.
-pub fn config_dir() -> PathBuf {
-    let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-    };
-    let dir = base.unwrap_or_else(std::env::temp_dir).join(APP_NAME);
-    let _ = fs::create_dir_all(&dir);
-    dir
 }

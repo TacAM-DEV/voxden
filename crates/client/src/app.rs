@@ -10,14 +10,16 @@ use eframe::egui::{
 };
 use voxden_core::{net::ConnectOptions, room::Room};
 use voxden_proto::{Channel, ChannelId, User, UserId, APP_NAME, MAX_NICK_CHARS};
+use voxden_remote::Action;
 
 use crate::{
-    actions::Action,
+    actions,
     audio::{self, Direction},
     controller::{Controller, LogKind, Phase, Shared},
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
     keys::Keyboard,
+    remote,
     settings::{Appearance, Settings, TalkMode},
     theme::{self, bold, palette},
 };
@@ -78,6 +80,12 @@ impl App {
         let shared = Shared::new(settings.clone());
         audio::spawn(shared.clone())?;
         hotkey::spawn(shared.clone(), ctx.clone())?;
+        if let Err(e) = remote::spawn(shared.clone(), ctx.clone()) {
+            shared.log(
+                LogKind::Error,
+                format!("Stream Deck plugin will not work: {e}"),
+            );
+        }
         Ok(Self {
             controller: Controller::new(shared.clone(), ctx.clone())?,
             shared,
@@ -170,11 +178,11 @@ impl App {
             });
             ui.menu_button("Self", |ui| {
                 if ui.selectable_label(muted, "Mute microphone").clicked() {
-                    Action::ToggleMicrophone.perform(&self.shared);
+                    actions::perform(&Action::ToggleMicrophone, &self.shared);
                     ui.close_menu();
                 }
                 if ui.selectable_label(deafened, "Mute speakers").clicked() {
-                    Action::ToggleSpeakers.perform(&self.shared);
+                    actions::perform(&Action::ToggleSpeakers, &self.shared);
                     ui.close_menu();
                 }
             });
@@ -235,7 +243,7 @@ impl App {
                 "Mute microphone"
             };
             if tool(ui, Icon::Microphone, true, muted, text).clicked() {
-                Action::ToggleMicrophone.perform(&self.shared);
+                actions::perform(&Action::ToggleMicrophone, &self.shared);
             }
             let text = if deafened {
                 "Unmute speakers"
@@ -243,7 +251,7 @@ impl App {
                 "Mute speakers (also stops your microphone)"
             };
             if tool(ui, Icon::Speaker, true, deafened, text).clicked() {
-                Action::ToggleSpeakers.perform(&self.shared);
+                actions::perform(&Action::ToggleSpeakers, &self.shared);
             }
             ui.separator();
             if tool(ui, Icon::Settings, true, false, "Settings").clicked() {
@@ -728,10 +736,10 @@ impl App {
         let colors = palette(ui);
         let channels = self.settings.hotkeys.iter().map(|h| h.action.clone());
         let channels = channels.filter(|a| matches!(a, Action::Channel(_)));
-        let actions: Vec<Action> = Action::FIXED.into_iter().chain(channels).collect();
+        let actions: Vec<Action> = actions::FIXED.into_iter().chain(channels).collect();
         egui::Grid::new("hotkeys").num_columns(3).show(ui, |ui| {
             for action in actions {
-                ui.label(action.name());
+                ui.label(actions::name(&action));
                 let recording = self.recording.as_ref().is_some_and(|(a, _)| *a == action);
                 let keys = self.settings.keys(&action);
                 let text = match keys {
@@ -776,7 +784,11 @@ impl App {
         for (i, a) in hotkeys.iter().enumerate() {
             let same = |b: &&hotkey::Hotkey| b.keys == a.keys && !a.keys.is_empty();
             if let Some(b) = hotkeys[i + 1..].iter().find(same) {
-                let (keys, a, b) = (hotkey::names(&a.keys), a.action.name(), b.action.name());
+                let (keys, a, b) = (
+                    hotkey::names(&a.keys),
+                    actions::name(&a.action),
+                    actions::name(&b.action),
+                );
                 let text = format!("{keys} is used twice: {a}, {b}");
                 ui.colored_label(colors.warning, text);
             }

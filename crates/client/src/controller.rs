@@ -78,6 +78,8 @@ pub struct Shared {
     pub talk_button: AtomicBool,
     /// The hotkey for talking is held down.
     pub talk_key: AtomicBool,
+    /// The talk key of another program, such as a Stream Deck, is held down.
+    pub talk_remote: AtomicBool,
     /// A new hotkey is being chosen, so ignore them all.
     pub recording: AtomicBool,
     /// The user types into a text field of the window, so only talking may react to keys.
@@ -107,6 +109,7 @@ impl Shared {
             deafened: AtomicBool::new(false),
             talk_button: AtomicBool::new(false),
             talk_key: AtomicBool::new(false),
+            talk_remote: AtomicBool::new(false),
             recording: AtomicBool::new(false),
             typing: AtomicBool::new(false),
             new_talk_mode: Mutex::default(),

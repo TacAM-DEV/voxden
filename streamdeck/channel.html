@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Switch to channel</title>
+<style>
+  body { margin: 12px; background: #2d2d2d; color: #d8d8d8; font: 12px "Segoe UI", sans-serif; }
+  label { display: flex; align-items: center; gap: 12px; }
+  input { flex: 1; padding: 6px; border: 0; background: #3d3d3d; color: inherit; font: inherit; }
+  p { color: #969696; }
+</style>
+<label>Channel <input id="channel" list="channels" maxlength="256"></label>
+<datalist id="channels"></datalist>
+<p>The name as VoxDen shows it. While VoxDen is connected, the list offers the channels of
+the server.</p>
+<script>
+  const input = document.getElementById("channel");
+
+  // Called by the Stream Deck program.
+  function connectElgatoStreamDeckSocket(port, uuid, registerEvent, info, actionInfo) {
+    const { action, payload } = JSON.parse(actionInfo);
+    let settings = payload.settings;
+    input.value = settings.channel || "";
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`);
+    const send = (message) => socket.send(JSON.stringify(message));
+    socket.onopen = () => {
+      send({ event: registerEvent, uuid });
+      send({ event: "sendToPlugin", action, context: uuid, payload: { event: "channels" } });
+    };
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.event === "sendToPropertyInspector") {
+        const options = message.payload.channels.map((name) => new Option(name, name));
+        document.getElementById("channels").replaceChildren(...options);
+      }
+    };
+    input.oninput = () => {
+      settings = { ...settings, channel: input.value.trim() };
+      send({ event: "setSettings", context: uuid, payload: settings });
+    };
+  }
+</script>
+</html>

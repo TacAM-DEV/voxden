@@ -327,9 +327,33 @@ impl App {
                 p.circle_filled(rect.center(), r * 0.72, colors.idle);
             }
         });
-        if response.clicked() {
+        if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::User(user.id);
         }
+        if user.id != room.my_id {
+            response.context_menu(|ui| {
+                ui.label("Volume");
+                self.user_volume(ui, &user.nick);
+            });
+        }
+    }
+
+    /// How loud this user is for us; nobody else notices.
+    fn user_volume(&mut self, ui: &mut egui::Ui, nick: &str) {
+        let mut volume = self.settings.user_volume(nick);
+        ui.horizontal(|ui| {
+            let mut changed = volume_slider(ui, &mut volume).changed();
+            if ui
+                .add_enabled(volume != 1.0, egui::Button::new("Reset"))
+                .clicked()
+            {
+                volume = 1.0;
+                changed = true;
+            }
+            if changed {
+                self.settings.set_user_volume(nick, volume);
+            }
+        });
     }
 
     fn info(&mut self, ui: &mut egui::Ui, room: &Room) {
@@ -371,6 +395,11 @@ impl App {
                         ("Speakers", on_off(user.deafened)),
                     ],
                 );
+                if !me {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Volume, only for you").color(palette(ui).dim));
+                    self.user_volume(ui, &user.nick);
+                }
             }
             Selection::Server => {
                 title(ui, &room.server_name, "Server");
@@ -655,15 +684,7 @@ impl App {
         device_choice(ui, "Speakers", &self.outputs, &mut s.output_device);
         ui.horizontal(|ui| {
             setting_label(ui, "Volume");
-            let slider = egui::Slider::new(&mut s.volume, 0.0..=2.0)
-                .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
-                .custom_parser(|t| {
-                    t.trim_end_matches([' ', '%'])
-                        .parse::<f64>()
-                        .ok()
-                        .map(|v| v / 100.0)
-                });
-            ui.add(slider);
+            volume_slider(ui, &mut s.volume);
         });
         ui.horizontal(|ui| {
             ui.radio_value(&mut s.talk_mode, TalkMode::PushToTalk, "Push to talk");
@@ -1039,6 +1060,17 @@ fn level_meter(ui: &mut egui::Ui, shared: &Shared, threshold_db: &mut f32, marke
         painter.vline(x, rect.y_range(), Stroke::new(3.0_f32, colors.warning));
         response.on_hover_text("Voice above the marker is sent");
     }
+}
+
+fn volume_slider(ui: &mut egui::Ui, volume: &mut f32) -> egui::Response {
+    let slider = egui::Slider::new(volume, 0.0..=2.0)
+        .step_by(0.01)
+        .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+        .custom_parser(|t| {
+            let number = t.trim_end_matches([' ', '%']).parse::<f64>();
+            number.ok().map(|v| v / 100.0)
+        });
+    ui.add(slider)
 }
 
 /// A label of fixed width, so the controls behind it line up.

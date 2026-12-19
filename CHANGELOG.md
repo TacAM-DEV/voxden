@@ -19,3 +19,5 @@ The theme follows the operating system unless light or dark is chosen.
 When the connection breaks or the server restarts, the client reconnects until it works
 or the user cancels, and returns to the same channel. It never trusts a changed server
 identity on its own.
+
+Each user's volume can be set from 0 to 200 %.

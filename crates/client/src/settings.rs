@@ -42,6 +42,8 @@ pub struct Settings {
     pub noise_suppression: bool,
     pub volume: f32,
     pub appearance: Appearance,
+    /// Nickname to volume, without those at 100 %.
+    pub user_volumes: BTreeMap<String, f32>,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
 }
@@ -62,6 +64,7 @@ impl Default for Settings {
             noise_suppression: true,
             volume: 1.0,
             appearance: Appearance::System,
+            user_volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),
         }
     }
@@ -98,6 +101,18 @@ impl Settings {
         match self.hotkeys.iter_mut().find(|h| h.action == action) {
             Some(hotkey) => hotkey.keys = keys,
             None => self.hotkeys.push(Hotkey { action, keys }),
+        }
+    }
+
+    pub fn user_volume(&self, nick: &str) -> f32 {
+        self.user_volumes.get(nick).copied().unwrap_or(1.0)
+    }
+
+    pub fn set_user_volume(&mut self, nick: &str, volume: f32) {
+        if volume == 1.0 {
+            self.user_volumes.remove(nick);
+        } else {
+            self.user_volumes.insert(nick.into(), volume);
         }
     }
 

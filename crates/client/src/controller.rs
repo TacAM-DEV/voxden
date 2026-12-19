@@ -169,14 +169,14 @@ impl Shared {
     fn handle_voice(&self, packet: voxden_proto::VoicePacket) {
         let room = self.room.lock().unwrap();
         // Packets still on their way when somebody changes the channel must not be played.
-        let here = room.me().map(|u| u.channel);
-        let there = room
-            .users
-            .iter()
-            .find(|u| u.id == packet.sender)
-            .map(|u| u.channel);
-        if here.is_some() && here == there {
-            self.mixer.lock().unwrap().push(packet);
+        let (Some(me), Some(sender)) =
+            (room.me(), room.users.iter().find(|u| u.id == packet.sender))
+        else {
+            return;
+        };
+        if me.channel == sender.channel {
+            let volume = self.settings.lock().unwrap().user_volume(&sender.nick);
+            self.mixer.lock().unwrap().push(packet, volume);
         }
     }
 }

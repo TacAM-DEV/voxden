@@ -8,6 +8,7 @@ desktop client. **Status: first prototype (0.1.0).**
 - Channels, push to talk or voice activation
 - Hotkeys that work while a game has the focus
 - Client and server for Windows and Linux
+- Volume for each user: select the user or right-click
 - Mute, deafen, noise suppression, choice of microphone and speakers
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
@@ -83,7 +84,8 @@ password is not stored. If the client crashes, the reason is in `crash.log` next
   installed, otherwise it is dark.
 - Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
   are) has the focus; otherwise use the button or voice activation.
-- No permissions, text chat, volume per user or updates yet.
+- No permissions, text chat or updates yet.
+- The volume of a user is remembered by nickname, as there are no accounts yet.
 - The programs are not signed, so Windows SmartScreen warns on the first start.
 
 ## Development

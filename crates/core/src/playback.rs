@@ -10,6 +10,7 @@ use crate::jitter::{JitterBuffer, Playout};
 struct Speaker {
     jitter: JitterBuffer,
     decoder: Decoder,
+    volume: f32,
 }
 
 #[derive(Default)]
@@ -19,7 +20,8 @@ pub struct Mixer {
 }
 
 impl Mixer {
-    pub fn push(&mut self, packet: VoicePacket) {
+    /// `volume` is the gain for this speaker, 1.0 leaves the voice as it is.
+    pub fn push(&mut self, packet: VoicePacket, volume: f32) {
         let speaker = match self.speakers.entry(packet.sender) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
@@ -29,9 +31,11 @@ impl Mixer {
                 entry.insert(Speaker {
                     jitter: JitterBuffer::default(),
                     decoder,
+                    volume,
                 })
             }
         };
+        speaker.volume = volume;
         speaker.jitter.push(packet);
     }
 
@@ -71,7 +75,7 @@ impl Mixer {
             };
             if let Ok(len) = decoded {
                 for (m, s) in mix.iter_mut().zip(&pcm[..len]) {
-                    *m += s;
+                    *m += s * speaker.volume;
                 }
             }
         }
@@ -105,12 +109,35 @@ mod tests {
     fn broken_packets_do_no_harm() {
         let mut mixer = Mixer::default();
         for seq in 0..20 {
-            mixer.push(VoicePacket {
+            let packet = VoicePacket {
                 sender: 1,
                 seq,
                 opus: vec![0xff; 40],
-            });
+            };
+            mixer.push(packet, 1.0);
         }
         assert!((0..FRAME * 20).all(|_| mixer.next_sample().is_finite()));
+    }
+
+    #[test]
+    fn volume_per_speaker() {
+        let peak = |volume: f32| {
+            let mut capture = crate::capture::Capture::new().unwrap();
+            let mut mixer = Mixer::default();
+            let tone: Vec<f32> = (0..FRAME * 20)
+                .map(|i| 0.2 * (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin())
+                .collect();
+            let gate = crate::capture::Gate::PushToTalk { pressed: true };
+            capture.push(&tone, gate, false, |seq, opus| {
+                let opus = opus.to_vec();
+                let sender = 1;
+                mixer.push(VoicePacket { sender, seq, opus }, volume);
+            });
+            (0..FRAME * 10).fold(0.0f32, |max, _| max.max(mixer.next_sample().abs()))
+        };
+        let (normal, half) = (peak(1.0), peak(0.5));
+        assert_eq!(peak(0.0), 0.0);
+        assert!(normal > 0.1, "{normal}");
+        assert!((half / normal - 0.5).abs() < 0.01, "{half} {normal}");
     }
 }

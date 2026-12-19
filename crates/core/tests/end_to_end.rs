@@ -89,7 +89,7 @@ async fn listen(events: &mut Receiver<Event>, time: Duration) -> Vec<f32> {
     let end = tokio::time::Instant::now() + time;
     while tokio::time::Instant::now() < end {
         tokio::select! {
-            Some(event) = events.recv() => if let Event::Voice(p) = event { mixer.push(p) },
+            Some(event) = events.recv() => if let Event::Voice(p) = event { mixer.push(p, 1.0) },
             _ = tick.tick() => out.extend((0..FRAME).map(|_| mixer.next_sample())),
         }
     }

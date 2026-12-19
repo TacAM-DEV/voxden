@@ -12,6 +12,7 @@ desktop client. **Status: first prototype (0.1.0).**
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
 - Optional server password
+- Reconnects by itself and returns to the same channel
 - Server tree, details and event log in one window, light or dark like the system
   (*View* or *Settings > General* to choose)
 
@@ -82,7 +83,7 @@ password is not stored. If the client crashes, the reason is in `crash.log` next
   installed, otherwise it is dark.
 - Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
   are) has the focus; otherwise use the button or voice activation.
-- No permissions, text chat, volume per user, automatic reconnect or updates yet.
+- No permissions, text chat, volume per user or updates yet.
 - The programs are not signed, so Windows SmartScreen warns on the first start.
 
 ## Development

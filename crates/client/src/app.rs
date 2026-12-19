@@ -144,7 +144,7 @@ impl App {
         }
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui, online: bool, idle: bool) {
+    fn menu_bar(&mut self, ui: &mut egui::Ui, idle: bool) {
         let (muted, deafened) = (
             self.shared.muted.load(Relaxed),
             self.shared.deafened.load(Relaxed),
@@ -159,7 +159,7 @@ impl App {
                     ui.close_menu();
                 }
                 let button = egui::Button::new("Disconnect");
-                if ui.add_enabled(online, button).clicked() {
+                if ui.add_enabled(!idle, button).clicked() {
                     self.controller.disconnect();
                     ui.close_menu();
                 }
@@ -215,7 +215,7 @@ impl App {
         changed
     }
 
-    fn tool_bar(&mut self, ui: &mut egui::Ui, online: bool, idle: bool) {
+    fn tool_bar(&mut self, ui: &mut egui::Ui, idle: bool) {
         let (muted, deafened) = (
             self.shared.muted.load(Relaxed),
             self.shared.deafened.load(Relaxed),
@@ -225,7 +225,7 @@ impl App {
             if tool(ui, Icon::Connect, idle, false, "Connect").clicked() {
                 self.show_connect = true;
             }
-            if tool(ui, Icon::Disconnect, online, false, "Disconnect").clicked() {
+            if tool(ui, Icon::Disconnect, !idle, false, "Disconnect").clicked() {
                 self.controller.disconnect();
             }
             ui.separator();
@@ -395,20 +395,26 @@ impl App {
         }
     }
 
-    fn welcome(&mut self, ui: &mut egui::Ui, idle: bool) {
+    fn welcome(&mut self, ui: &mut egui::Ui, phase: &Phase) {
         ui.add_space((ui.available_height() / 2.0 - 110.0).max(0.0));
         ui.vertical_centered(|ui| {
             self.logo(ui, 96.0);
             ui.label(RichText::new(APP_NAME).font(bold(26.0)));
-            let text = if idle {
-                "Not connected"
-            } else {
-                "Connecting…"
+            let text = match phase {
+                Phase::Offline { .. } => "Not connected",
+                Phase::Reconnecting => "Connection lost, reconnecting…",
+                _ => "Connecting…",
             };
             ui.label(RichText::new(text).color(palette(ui).dim));
             ui.add_space(4.0);
-            if idle && ui.button("Connect…").clicked() {
-                self.show_connect = true;
+            match phase {
+                Phase::Offline { .. } if ui.button("Connect…").clicked() => {
+                    self.show_connect = true;
+                }
+                Phase::Reconnecting if ui.button("Cancel").clicked() => {
+                    self.controller.disconnect();
+                }
+                _ => {}
             }
         });
     }
@@ -436,7 +442,9 @@ impl App {
             });
     }
 
-    fn status_bar(&mut self, ui: &mut egui::Ui, online: bool, room: &Room) {
+    fn status_bar(&mut self, ui: &mut egui::Ui, phase: &Phase, room: &Room) {
+        let online = matches!(phase, Phase::Online);
+        let reconnecting = matches!(phase, Phase::Reconnecting);
         let colors = palette(ui);
         let problems = [
             ("Microphone", &self.shared.input_error),
@@ -454,6 +462,7 @@ impl App {
         ui.horizontal(|ui| {
             let text = match room.me() {
                 Some(me) if online => format!("Connected as {}", me.nick),
+                _ if reconnecting => "Reconnecting…".into(),
                 _ => "Not connected".into(),
             };
             ui.label(text);
@@ -526,7 +535,7 @@ impl App {
                 let button = egui::Button::new(text).min_size(Vec2::new(110.0, 28.0));
                 submit |= ui.add_enabled(ready, button).clicked();
                 let button = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
-                cancel = ui.add_enabled(!busy, button).clicked();
+                cancel = ui.add(button).clicked();
             });
             submit &= ready;
         });
@@ -539,6 +548,9 @@ impl App {
                 trusted: self.settings.trusted(&self.settings.address),
             });
         } else if cancel || (!busy && modal.should_close()) {
+            if busy {
+                self.controller.disconnect();
+            }
             self.close_connect();
         }
     }
@@ -546,7 +558,10 @@ impl App {
     /// Also forgets the error, so it is not shown again the next time.
     fn close_connect(&mut self) {
         self.show_connect = false;
-        *self.shared.phase.lock().unwrap() = Phase::Offline { error: None };
+        let mut phase = self.shared.phase.lock().unwrap();
+        if let Phase::Offline { error } = &mut *phase {
+            *error = None;
+        }
     }
 
     fn trust_dialog(&mut self, ctx: &egui::Context, options: &ConnectOptions, fingerprint: &str) {
@@ -792,10 +807,11 @@ impl eframe::App for App {
             }
             // Say why the connection failed or ended.
             Phase::Offline { error: Some(_) } => self.show_connect = true,
-            Phase::Offline { error: None } => self.selection = Selection::Server,
             _ => {}
         }
         if !online {
+            // The numbers belong to one connection.
+            self.selection = Selection::Server;
             self.shared.talk_button.store(false, Relaxed);
         }
         if let Some(mode) = self.shared.new_talk_mode.lock().unwrap().take() {
@@ -810,13 +826,13 @@ impl eframe::App for App {
         self.shared.typing.store(typing, Relaxed);
         let room = self.shared.room.lock().unwrap().clone();
 
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, online, idle));
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, idle));
         egui::TopBottomPanel::top("tools")
             .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
-            .show(ctx, |ui| self.tool_bar(ui, online, idle));
+            .show(ctx, |ui| self.tool_bar(ui, idle));
         egui::TopBottomPanel::bottom("status")
             .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
-            .show(ctx, |ui| self.status_bar(ui, online, &room));
+            .show(ctx, |ui| self.status_bar(ui, &phase, &room));
         // The lists have the background of a text field, like in other desktop programs.
         let list = Frame::new()
             .fill(ctx.style().visuals.extreme_bg_color)
@@ -848,7 +864,7 @@ impl eframe::App for App {
                         if online {
                             self.info(ui, &room);
                         } else {
-                            self.welcome(ui, idle);
+                            self.welcome(ui, &phase);
                         }
                     });
             });

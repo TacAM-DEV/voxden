@@ -48,12 +48,22 @@ pub enum ConnectError {
     Failed(String),
 }
 
+impl ConnectError {
+    /// Whether the same attempt can work later, without the user changing anything.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Timeout | Self::Failed(_) | Self::Rejected(RejectReason::ServerFull) => true,
+            Self::Untrusted { .. } | Self::Rejected(_) => false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Event {
     Control(ServerMsg),
     Voice(VoicePacket),
-    /// Always the last event.
-    Disconnected(String),
+    /// Always the last event. `None` if this side ended the connection.
+    Disconnected(Option<String>),
 }
 
 /// Cheap to clone; every method returns at once.
@@ -188,13 +198,12 @@ async fn connect_inner(
         // The streams fail just before the connection knows why; wait for the reason.
         let reason = tokio::time::timeout(Duration::from_secs(1), task_conn.closed()).await;
         let text = match reason {
-            Ok(quinn::ConnectionError::LocallyClosed) => String::new(),
-            Ok(quinn::ConnectionError::TimedOut) => "connection lost".into(),
+            Ok(quinn::ConnectionError::LocallyClosed) => None,
+            Ok(quinn::ConnectionError::TimedOut) | Err(_) => Some("connection lost".into()),
             Ok(quinn::ConnectionError::ApplicationClosed(c)) if !c.reason.is_empty() => {
-                String::from_utf8_lossy(&c.reason).into_owned()
+                Some(String::from_utf8_lossy(&c.reason).into_owned())
             }
-            Ok(e) => e.to_string(),
-            Err(_) => "connection lost".into(),
+            Ok(e) => Some(e.to_string()),
         };
         task_conn.close(VarInt::from_u32(0), b"");
         let _ = events.send(Event::Disconnected(text)).await;

@@ -10,6 +10,7 @@ use std::{
 };
 
 use eframe::egui;
+use tokio::sync::{mpsc, Notify};
 use voxden_core::{
     net::{connect, ConnectError, ConnectOptions, Event, Session},
     playback::Mixer,
@@ -25,6 +26,8 @@ pub enum Phase {
         error: Option<String>,
     },
     Connecting,
+    /// The connection broke and is being restored.
+    Reconnecting,
     /// Unknown or changed certificate: the user has to decide.
     AskTrust {
         options: ConnectOptions,
@@ -138,6 +141,11 @@ impl Shared {
         });
     }
 
+    fn drop_session(&self) -> Option<Session> {
+        self.mixer.lock().unwrap().clear();
+        self.session.lock().unwrap().take()
+    }
+
     fn handle_control(&self, msg: ServerMsg) {
         let mut room = self.room.lock().unwrap();
         let gone = match &msg {
@@ -177,6 +185,8 @@ pub struct Controller {
     runtime: tokio::runtime::Runtime,
     pub shared: Arc<Shared>,
     ctx: egui::Context,
+    /// Ends the current connection or the attempts to get one.
+    cancel: Mutex<Arc<Notify>>,
 }
 
 impl Controller {
@@ -189,6 +199,7 @@ impl Controller {
             runtime,
             shared,
             ctx,
+            cancel: Mutex::default(),
         })
     }
 
@@ -196,11 +207,17 @@ impl Controller {
         *self.shared.phase.lock().unwrap() = Phase::Connecting;
         let text = format!("Connecting to {}", options.address);
         self.shared.log(LogKind::Info, text);
+        let cancel = Arc::new(Notify::new());
+        *self.cancel.lock().unwrap() = cancel.clone();
         let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
         self.runtime.spawn(async move {
-            let end = run_session(&shared, &ctx, options).await;
-            *shared.session.lock().unwrap() = None;
-            shared.mixer.lock().unwrap().clear();
+            let end = tokio::select! {
+                end = stay_connected(&shared, &ctx, options) => end,
+                _ = cancel.notified() => Phase::Offline { error: None },
+            };
+            if let Some(session) = shared.drop_session() {
+                session.disconnect();
+            }
             match &end {
                 Phase::Offline { error: Some(e) } => shared.log(LogKind::Error, e.as_str()),
                 Phase::Offline { error: None } => shared.log(LogKind::Info, "Disconnected"),
@@ -212,9 +229,7 @@ impl Controller {
     }
 
     pub fn disconnect(&self) {
-        if let Some(session) = &*self.shared.session.lock().unwrap() {
-            session.disconnect();
-        }
+        self.cancel.lock().unwrap().notify_one();
     }
 
     /// Says goodbye, so the others see at once that we left.
@@ -226,22 +241,78 @@ impl Controller {
     }
 }
 
-/// Runs until the connection ends and returns what to show next.
-async fn run_session(shared: &Shared, ctx: &egui::Context, options: ConnectOptions) -> Phase {
-    let (session, room, mut events) = match connect(&options).await {
+/// Connects and, when the connection breaks, connects again until the user cancels.
+/// Returns what to show next.
+async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOptions) -> Phase {
+    let mut connected = match connect(&options).await {
         Ok(connected) => connected,
-        Err(ConnectError::Untrusted { fingerprint }) => {
-            return Phase::AskTrust {
-                options,
-                fingerprint,
-            };
-        }
-        Err(e) => {
-            return Phase::Offline {
-                error: Some(e.to_string()),
-            }
-        }
+        Err(e) => return give_up(e, options),
     };
+    loop {
+        let Some(reason) = run_session(shared, ctx, connected).await else {
+            return Phase::Offline { error: None };
+        };
+        let channel = {
+            let room = shared.room.lock().unwrap();
+            let mine = room.me().map(|me| me.channel);
+            let channel = room.channels.iter().find(|c| Some(c.id) == mine);
+            channel.map(|c| c.name.clone())
+        };
+        shared.drop_session();
+        *shared.phase.lock().unwrap() = Phase::Reconnecting;
+        shared.log(LogKind::Error, format!("{reason}, reconnecting…"));
+        ctx.request_repaint();
+
+        let mut attempt = 0;
+        connected = loop {
+            tokio::time::sleep(retry_delay(attempt)).await;
+            attempt += 1;
+            match connect(&options).await {
+                Ok(connected) => break connected,
+                // Never trust a new identity without asking, not even here.
+                Err(e) if !e.is_temporary() => return give_up(e, options),
+                Err(_) => {}
+            }
+        };
+        // Back to where the user was; by name, as the server may have a new configuration.
+        let (session, room, _) = &connected;
+        if let Some(c) = room
+            .channels
+            .iter()
+            .find(|c| Some(&c.name) == channel.as_ref())
+        {
+            session.join(c.id);
+        }
+    }
+}
+
+fn give_up(error: ConnectError, options: ConnectOptions) -> Phase {
+    match error {
+        ConnectError::Untrusted { fingerprint } => Phase::AskTrust {
+            options,
+            fingerprint,
+        },
+        e => Phase::Offline {
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+fn retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs(match attempt {
+        0 => 1,
+        1 => 2,
+        2 => 5,
+        _ => 10,
+    })
+}
+
+/// Runs until the connection ends; returns why, `None` if this side ended it.
+async fn run_session(
+    shared: &Shared,
+    ctx: &egui::Context,
+    (session, room, mut events): (Session, Room, mpsc::Receiver<Event>),
+) -> Option<String> {
     let text = format!("Connected to \"{}\"", room.server_name);
     shared.log(LogKind::Good, text);
     *shared.room.lock().unwrap() = room;
@@ -258,14 +329,10 @@ async fn run_session(shared: &Shared, ctx: &egui::Context, options: ConnectOptio
                 shared.handle_control(msg);
                 ctx.request_repaint();
             }
-            Event::Disconnected(reason) => {
-                return Phase::Offline {
-                    error: (!reason.is_empty()).then_some(reason),
-                };
-            }
+            Event::Disconnected(reason) => return reason,
         }
     }
-    Phase::Offline { error: None }
+    None
 }
 
 /// The log line for a message that is about to be applied to `room`.
@@ -335,5 +402,83 @@ mod tests {
             "\"Ann\" disconnected"
         );
         assert_eq!(line(ServerMsg::UserLeft { id: 9 }), None);
+    }
+
+    fn wait_for(what: &str, check: impl Fn() -> bool) {
+        for _ in 0..1000 {
+            if check() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{what} did not happen");
+    }
+
+    #[test]
+    fn reconnects_to_the_same_channel() {
+        use voxden_server::{Config, Identity, Server};
+        let dir = std::env::temp_dir().join(format!("voxden-reconnect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let start = |bind: std::net::SocketAddr| {
+            let _guard = runtime.enter();
+            let identity = Identity::load_or_create(&dir).unwrap();
+            let fingerprint = identity.fingerprint();
+            let config = Config {
+                bind,
+                ..Config::default()
+            };
+            let server = Server::bind(&config, identity).unwrap();
+            let (address, endpoint) = (server.local_addr().unwrap(), server.endpoint());
+            (address, endpoint, fingerprint, runtime.spawn(server.run()))
+        };
+        let (address, endpoint, fingerprint, task) = start("127.0.0.1:0".parse().unwrap());
+
+        let shared = Shared::new(Settings::default());
+        let controller = Controller::new(shared.clone(), egui::Context::default()).unwrap();
+        controller.connect(ConnectOptions {
+            address: address.to_string(),
+            nick: "Ann".into(),
+            password: String::new(),
+            trusted: Some(fingerprint),
+        });
+        let is = |name: &str| {
+            let room = shared.room.lock().unwrap();
+            let mine = room.me().map(|me| me.channel);
+            let found = room.channels.iter().find(|c| c.name == name);
+            found.is_some() && found.map(|c| c.id) == mine
+        };
+        let online = || matches!(*shared.phase.lock().unwrap(), Phase::Online);
+        wait_for("connecting", online);
+        let (id, name) = {
+            let room = shared.room.lock().unwrap();
+            let last = room.channels.last().unwrap();
+            (last.id, last.name.clone())
+        };
+        shared.session.lock().unwrap().as_ref().unwrap().join(id);
+        wait_for("changing the channel", || is(&name));
+
+        endpoint.close(0u8.into(), b"server shutting down");
+        runtime.block_on(task).unwrap();
+        drop(endpoint);
+        wait_for("noticing", || {
+            matches!(*shared.phase.lock().unwrap(), Phase::Reconnecting)
+        });
+        let (_, endpoint, _, _) = start(address);
+        wait_for("reconnecting", || online() && is(&name));
+
+        // Leaving on purpose must not reconnect, neither online nor between two attempts.
+        endpoint.close(0u8.into(), b"server shutting down");
+        wait_for("noticing again", || {
+            matches!(*shared.phase.lock().unwrap(), Phase::Reconnecting)
+        });
+        controller.disconnect();
+        wait_for("giving up", || {
+            matches!(
+                *shared.phase.lock().unwrap(),
+                Phase::Offline { error: None }
+            )
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

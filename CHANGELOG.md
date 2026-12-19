@@ -15,3 +15,7 @@ also as key combinations. They work on Linux (X11) too, and `build-linux.sh` bui
 Linux client.
 
 The theme follows the operating system unless light or dark is chosen.
+
+When the connection breaks or the server restarts, the client reconnects until it works
+or the user cancels, and returns to the same channel. It never trusts a changed server
+identity on its own.

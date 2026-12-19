@@ -3399,6 +3399,7 @@ dependencies = [
  "tokio",
  "voxden-core",
  "voxden-proto",
+ "voxden-server",
  "windows-sys 0.59.0",
  "winresource",
  "x11rb",

@@ -680,7 +680,7 @@ impl App {
                 ui.label("Appearance");
                 self.appearance_choice(ui);
                 ui.separator();
-                let text = "Sound when somebody joins or leaves your channel, or you switch";
+                let text = "Sounds when somebody connects or changes the channel";
                 ui.checkbox(&mut self.settings.sounds, text);
             }
             SettingsTab::Voice => self.voice_settings(ui),

@@ -41,9 +41,12 @@ impl Mixer {
         speaker.jitter.push(packet);
     }
 
-    /// Plays 48 kHz mono samples; replaces a sound that is still playing.
+    /// Plays 48 kHz mono samples; ignored while another sound is still playing,
+    /// so that many changes at once do not pile up.
     pub fn play(&mut self, samples: Vec<f32>) {
-        self.sound = samples.into();
+        if self.sound.is_empty() {
+            self.sound = samples.into();
+        }
     }
 
     pub fn remove(&mut self, id: UserId) {
@@ -132,6 +135,7 @@ mod tests {
     fn sounds_play_once_and_survive_a_channel_change() {
         let mut mixer = Mixer::default();
         mixer.play(vec![0.1, 0.2]);
+        mixer.play(vec![0.3, 0.3]);
         mixer.clear();
         let out: Vec<f32> = (0..3).map(|_| mixer.next_sample()).collect();
         assert_eq!(out, [0.1, 0.2, 0.0]);

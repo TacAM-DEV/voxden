@@ -171,7 +171,13 @@ impl Shared {
                 mixer.remove(id);
             }
         }
-        if let Some(sound) = sound.filter(|_| self.settings.lock().unwrap().sounds) {
+        if let Some(sound) = sound {
+            self.play(sound);
+        }
+    }
+
+    fn play(&self, sound: Sound) {
+        if self.settings.lock().unwrap().sounds {
             self.mixer.lock().unwrap().play(sound.samples());
         }
     }
@@ -325,6 +331,7 @@ async fn run_session(
 ) -> Option<String> {
     let text = format!("Connected to \"{}\"", room.server_name);
     shared.log(LogKind::Good, text);
+    shared.play(Sound::Connected);
     *shared.room.lock().unwrap() = room;
     *shared.session.lock().unwrap() = Some(session);
     // The choice from before the connection still applies.

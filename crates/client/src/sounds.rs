@@ -7,9 +7,13 @@ use voxden_proto::{ServerMsg, SAMPLE_RATE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sound {
+    /// You are connected to a server, also after a lost connection.
+    Connected,
+    /// Somebody else connected to the server, in whatever channel.
+    UserConnected,
     /// You switched to another channel.
     Switched,
-    /// Somebody came into your channel.
+    /// Somebody who was already on the server came into your channel.
     Joined,
     /// Somebody left your channel.
     Left,
@@ -23,7 +27,7 @@ impl Sound {
         let (from, to) = match msg {
             ServerMsg::UserMoved { id, .. } if *id == room.my_id => return Some(Self::Switched),
             ServerMsg::UserMoved { id, channel } => (channel_of(*id), Some(*channel)),
-            ServerMsg::UserJoined(user) => (None, Some(user.channel)),
+            ServerMsg::UserJoined(_) => return Some(Self::UserConnected),
             ServerMsg::UserLeft { id } => (channel_of(*id), None),
             _ => return None,
         };
@@ -37,6 +41,8 @@ impl Sound {
     /// 48 kHz mono samples.
     pub fn samples(self) -> Vec<f32> {
         let notes: &[f32] = match self {
+            Self::Connected => &[440.0, 587.3, 880.0],
+            Self::UserConnected => &[659.3, 659.3],
             Self::Switched => &[587.3, 880.0],
             Self::Joined => &[659.3],
             Self::Left => &[392.0],
@@ -70,7 +76,7 @@ mod tests {
     use voxden_proto::User;
 
     #[test]
-    fn only_my_channel_matters() {
+    fn changes_in_other_channels_are_silent() {
         let user = |id, channel| User {
             id,
             nick: id.to_string(),
@@ -89,18 +95,23 @@ mod tests {
         assert_eq!(sound(moved(2, 20)), Some(Sound::Left));
         assert_eq!(sound(moved(3, 10)), Some(Sound::Joined));
         assert_eq!(sound(moved(3, 30)), None);
-        assert_eq!(
-            sound(ServerMsg::UserJoined(user(4, 10))),
-            Some(Sound::Joined)
-        );
-        assert_eq!(sound(ServerMsg::UserJoined(user(4, 20))), None);
+        for channel in [10, 20] {
+            let connected = ServerMsg::UserJoined(user(4, channel));
+            assert_eq!(sound(connected), Some(Sound::UserConnected));
+        }
         assert_eq!(sound(ServerMsg::UserLeft { id: 2 }), Some(Sound::Left));
         assert_eq!(sound(ServerMsg::UserLeft { id: 3 }), None);
     }
 
     #[test]
     fn short_quiet_and_without_clicks() {
-        for sound in [Sound::Switched, Sound::Joined, Sound::Left] {
+        for sound in [
+            Sound::Connected,
+            Sound::UserConnected,
+            Sound::Switched,
+            Sound::Joined,
+            Sound::Left,
+        ] {
             let samples = sound.samples();
             assert!(samples.len() < SAMPLE_RATE as usize / 2);
             let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));

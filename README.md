@@ -21,12 +21,19 @@ VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
 
 ## Run a server
 
-Windows: `voxden-server.exe [DATA_DIR]`. Docker:
+Linux, in a container (only Docker is needed):
 
 ```
-docker compose up -d
-docker compose logs        # shows the fingerprint
+./start-server.sh          # builds, starts, prints address and fingerprint
+docker compose logs -f     # who joins and leaves
+docker compose down        # stops; configuration and identity are kept
 ```
+
+The container starts again after a crash or a reboot. If the server runs in WSL, connect
+to the printed address, not to `127.0.0.1`: Windows does not forward UDP from there to
+WSL. The address can change when WSL restarts, and other PCs cannot reach it.
+
+Windows, without Docker: `voxden-server.exe [DATA_DIR]`.
 
 Clients need **UDP port 9990**: open it in the firewall and forward it in the router.
 

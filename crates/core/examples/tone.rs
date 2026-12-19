@@ -1,5 +1,5 @@
 //! Joins a server and plays a tone, so one person can test what others hear.
-//! Usage: cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD]
+//! Usage: cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD] [NICK]
 
 use std::{f32::consts::TAU, time::Duration};
 
@@ -13,12 +13,12 @@ use voxden_proto::FRAME;
 async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let (Some(address), Some(fingerprint)) = (args.next(), args.next()) else {
-        anyhow::bail!("usage: tone ADDRESS FINGERPRINT [PASSWORD]");
+        anyhow::bail!("usage: tone ADDRESS FINGERPRINT [PASSWORD] [NICK]");
     };
     let options = ConnectOptions {
         address,
-        nick: "Tone".into(),
         password: args.next().unwrap_or_default(),
+        nick: args.next().unwrap_or_else(|| "Tone".into()),
         trusted: Some(fingerprint),
     };
     let (session, _room, mut events) = connect(&options).await?;

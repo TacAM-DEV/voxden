@@ -4,7 +4,9 @@ mod app;
 mod audio;
 mod controller;
 mod hotkey;
+mod icons;
 mod settings;
+mod theme;
 
 use std::{io::Write, process::ExitCode};
 
@@ -21,8 +23,9 @@ fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size([420.0, 620.0])
-            .with_min_inner_size([360.0, 420.0]),
+            .with_icon(app::logo())
+            .with_inner_size([860.0, 600.0])
+            .with_min_inner_size([560.0, 400.0]),
         ..Default::default()
     };
     let result = eframe::run_native(

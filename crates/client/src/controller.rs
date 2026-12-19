@@ -1,6 +1,7 @@
 //! State shared by the window, the network task and the audio threads.
 
 use std::{
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         Arc, Mutex,
@@ -32,6 +33,21 @@ pub enum Phase {
     Online,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogKind {
+    Info,
+    Good,
+    Error,
+}
+
+pub struct LogLine {
+    pub time: String,
+    pub kind: LogKind,
+    pub text: String,
+}
+
+const MAX_LOG_LINES: usize = 500;
+
 #[derive(Default)]
 pub struct AtomicF32(AtomicU32);
 
@@ -48,6 +64,8 @@ pub struct Shared {
     pub phase: Mutex<Phase>,
     pub room: Mutex<Room>,
     pub session: Mutex<Option<Session>>,
+    /// What happened, for the lower part of the window.
+    pub log: Mutex<VecDeque<LogLine>>,
     pub mixer: Mutex<Mixer>,
     /// What the audio threads use; the window replaces it on every change.
     pub settings: Mutex<Settings>,
@@ -73,6 +91,7 @@ impl Shared {
             phase: Mutex::new(Phase::Offline { error: None }),
             room: Mutex::default(),
             session: Mutex::default(),
+            log: Mutex::default(),
             mixer: Mutex::default(),
             settings: Mutex::new(settings),
             muted: AtomicBool::new(false),
@@ -98,12 +117,27 @@ impl Shared {
         }
     }
 
+    pub fn log(&self, kind: LogKind, text: impl Into<String>) {
+        let mut log = self.log.lock().unwrap();
+        if log.len() == MAX_LOG_LINES {
+            log.pop_front();
+        }
+        log.push_back(LogLine {
+            time: chrono::Local::now().format("%H:%M:%S").to_string(),
+            kind,
+            text: text.into(),
+        });
+    }
+
     fn handle_control(&self, msg: ServerMsg) {
         let mut room = self.room.lock().unwrap();
         let gone = match &msg {
             ServerMsg::UserLeft { id } | ServerMsg::UserMoved { id, .. } => Some(*id),
             _ => None,
         };
+        if let Some(text) = describe(&room, &msg) {
+            self.log(LogKind::Info, text);
+        }
         room.apply(msg);
         if let Some(id) = gone {
             let mut mixer = self.mixer.lock().unwrap();
@@ -151,11 +185,18 @@ impl Controller {
 
     pub fn connect(&self, options: ConnectOptions) {
         *self.shared.phase.lock().unwrap() = Phase::Connecting;
+        let text = format!("Connecting to {}", options.address);
+        self.shared.log(LogKind::Info, text);
         let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
         self.runtime.spawn(async move {
             let end = run_session(&shared, &ctx, options).await;
             *shared.session.lock().unwrap() = None;
             shared.mixer.lock().unwrap().clear();
+            match &end {
+                Phase::Offline { error: Some(e) } => shared.log(LogKind::Error, e.as_str()),
+                Phase::Offline { error: None } => shared.log(LogKind::Info, "Disconnected"),
+                _ => {}
+            }
             *shared.phase.lock().unwrap() = end;
             ctx.request_repaint();
         });
@@ -192,6 +233,8 @@ async fn run_session(shared: &Shared, ctx: &egui::Context, options: ConnectOptio
             }
         }
     };
+    let text = format!("Connected to \"{}\"", room.server_name);
+    shared.log(LogKind::Good, text);
     *shared.room.lock().unwrap() = room;
     *shared.session.lock().unwrap() = Some(session);
     // The choice from before the connection still applies.
@@ -214,4 +257,74 @@ async fn run_session(shared: &Shared, ctx: &egui::Context, options: ConnectOptio
         }
     }
     Phase::Offline { error: None }
+}
+
+/// The log line for a message that is about to be applied to `room`.
+fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
+    let channel = |id| {
+        let found = room.channels.iter().find(|c| c.id == id);
+        found.map_or("?", |c| c.name.as_str())
+    };
+    let user = |id| room.users.iter().find(|u| u.id == id);
+    match msg {
+        ServerMsg::UserJoined(u) => Some(format!(
+            "\"{}\" connected to \"{}\"",
+            u.nick,
+            channel(u.channel)
+        )),
+        ServerMsg::UserLeft { id } => Some(format!("\"{}\" disconnected", user(*id)?.nick)),
+        ServerMsg::UserMoved { id, channel: to } if *id == room.my_id => {
+            Some(format!("You switched to \"{}\"", channel(*to)))
+        }
+        ServerMsg::UserMoved { id, channel: to } => {
+            let user = user(*id)?;
+            Some(format!(
+                "\"{}\" switched from \"{}\" to \"{}\"",
+                user.nick,
+                channel(user.channel),
+                channel(*to)
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxden_proto::{Channel, User};
+
+    #[test]
+    fn log_lines() {
+        let channel = |id, name: &str| Channel {
+            id,
+            name: name.into(),
+            echo: false,
+        };
+        let user = |id, nick: &str| User {
+            id,
+            nick: nick.into(),
+            channel: 1,
+            muted: false,
+            deafened: false,
+        };
+        let room = Room {
+            my_id: 1,
+            server_name: "S".into(),
+            channels: vec![channel(1, "Lobby"), channel(2, "Game")],
+            users: vec![user(1, "Me"), user(2, "Ann")],
+        };
+        let line = |msg| describe(&room, &msg);
+        let moved = |id| ServerMsg::UserMoved { id, channel: 2 };
+        assert_eq!(line(moved(1)).unwrap(), "You switched to \"Game\"");
+        assert_eq!(
+            line(moved(2)).unwrap(),
+            "\"Ann\" switched from \"Lobby\" to \"Game\""
+        );
+        assert_eq!(
+            line(ServerMsg::UserLeft { id: 2 }).unwrap(),
+            "\"Ann\" disconnected"
+        );
+        assert_eq!(line(ServerMsg::UserLeft { id: 9 }), None);
+    }
 }

@@ -25,6 +25,7 @@ pub struct Settings {
     pub threshold_db: f32,
     pub noise_suppression: bool,
     pub volume: f32,
+    pub dark_mode: bool,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
 }
@@ -41,6 +42,7 @@ impl Default for Settings {
             threshold_db: -45.0,
             noise_suppression: true,
             volume: 1.0,
+            dark_mode: false,
             known_servers: BTreeMap::new(),
         }
     }

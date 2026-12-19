@@ -1,4 +1,6 @@
-# VoxDen
+<p align="center"><img src="assets/logo.svg" alt="VoxDen logo: a speech bubble as the lit entrance of a den" width="128"></p>
+
+<h1 align="center">VoxDen</h1>
 
 Self-hosted voice chat for small groups, written in Rust: one server, one small
 desktop client. **Status: first prototype (0.1.0).**
@@ -8,6 +10,9 @@ desktop client. **Status: first prototype (0.1.0).**
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
 - Optional server password
+- Server tree, details and event log in one window, light or dark (*View*)
+
+<p align="center"><img src="docs/images/client.png" alt="The VoxDen client: server tree on the left, server details on the right, event log below" width="820"></p>
 
 VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
 
@@ -16,7 +21,7 @@ VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
 1. Start `voxden-server.exe`. It creates its configuration in the folder it is started from
    and prints its fingerprint.
 2. Start `voxden.exe`, connect to `127.0.0.1`, compare the fingerprint, trust it.
-3. Join **Echo test**, hold the talk key (mouse button 4, see *Settings*) and speak:
+3. Double-click **Echo test**, hold the talk key (mouse button 4, see *Settings*) and speak:
    you hear yourself.
 
 ## Run a server
@@ -74,6 +79,8 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 ./build-windows.sh         # dist/windows/voxden.exe and voxden-server.exe
 ```
 
+`assets/render.sh` renders the PNG and the Windows icon after a change of `assets/logo.svg`.
+
 | Crate | Content |
 | --- | --- |
 | `crates/proto` | Wire protocol: control messages and voice packets |
@@ -82,5 +89,5 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 | `crates/client` | Desktop client: window (egui), sound cards (cpal), push-to-talk key |
 
 `crates/core/tests/end_to_end.rs` runs real clients against a real server over localhost.
-`cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD]` joins a
+`cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD] [NICK]` joins a
 server and plays a tone, to test alone what others would hear.

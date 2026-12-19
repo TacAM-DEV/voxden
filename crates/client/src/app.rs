@@ -3,21 +3,29 @@ use std::{
     time::Duration,
 };
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, Vec2};
-use voxden_core::net::ConnectOptions;
-use voxden_proto::{User, APP_NAME, MAX_NICK_CHARS};
+use eframe::egui::{
+    self, Align, Align2, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
+    TextureHandle, Vec2,
+};
+use voxden_core::{net::ConnectOptions, room::Room};
+use voxden_proto::{Channel, ChannelId, User, UserId, APP_NAME, MAX_NICK_CHARS};
 
 use crate::{
     audio::{self, Direction},
-    controller::{Controller, Phase, Shared},
+    controller::{Controller, LogKind, Phase, Shared},
     hotkey::{self, Binding},
+    icons::{self, Icon},
     settings::{Settings, TalkMode},
+    theme::{self, bold, palette},
 };
 
-const GREEN: Color32 = Color32::from_rgb(76, 201, 120);
-const RED: Color32 = Color32::from_rgb(230, 90, 90);
-const YELLOW: Color32 = Color32::from_rgb(235, 190, 80);
-const DIM: Color32 = Color32::from_gray(110);
+/// What the right side of the window describes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Server,
+    Channel(ChannelId),
+    User(UserId),
+}
 
 pub struct App {
     controller: Controller,
@@ -26,19 +34,31 @@ pub struct App {
     saved: Settings,
     save_error: Option<String>,
     password: String,
+    logo: TextureHandle,
+    selection: Selection,
+    show_connect: bool,
     show_settings: bool,
+    show_about: bool,
     inputs: Vec<String>,
     outputs: Vec<String>,
 }
 
+/// The logo as window icon.
+pub fn logo() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/logo.png"))
+        .expect("the built-in logo is a valid PNG")
+}
+
 impl App {
     pub fn new(ctx: &egui::Context) -> anyhow::Result<Self> {
-        ctx.set_visuals(egui::Visuals::dark());
-        ctx.style_mut(|s| {
-            s.spacing.item_spacing = Vec2::new(8.0, 8.0);
-            s.spacing.button_padding = Vec2::new(10.0, 6.0);
-        });
         let settings = Settings::load();
+        theme::install(ctx);
+        theme::set_dark(ctx, settings.dark_mode);
+        let logo = logo();
+        let size = [logo.width as usize, logo.height as usize];
+        let image = egui::ColorImage::from_rgba_unmultiplied(size, &logo.rgba);
+        let options =
+            egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
         let shared = Shared::new(settings.clone());
         audio::spawn(shared.clone())?;
         Ok(Self {
@@ -48,7 +68,11 @@ impl App {
             settings,
             save_error: None,
             password: String::new(),
+            logo: ctx.load_texture("logo", image, options),
+            selection: Selection::Server,
+            show_connect: true,
             show_settings: false,
+            show_about: false,
             inputs: Vec::new(),
             outputs: Vec::new(),
         })
@@ -76,59 +100,414 @@ impl App {
         self.saved = self.settings.clone();
     }
 
-    fn connect_screen(&mut self, ui: &mut egui::Ui, error: Option<&str>, busy: bool) {
-        ui.add_space(40.0);
-        ui.vertical_centered(|ui| {
-            ui.label(RichText::new(APP_NAME).size(34.0).strong());
-            ui.label(RichText::new("Voice chat for your crew").color(DIM));
+    fn logo(&self, ui: &mut egui::Ui, size: f32) {
+        ui.image((self.logo.id(), Vec2::splat(size)));
+    }
+
+    fn open_settings(&mut self) {
+        self.show_settings = true;
+        self.inputs = audio::device_names(Direction::Input);
+        self.outputs = audio::device_names(Direction::Output);
+    }
+
+    fn toggle_muted(&self) {
+        let deafened = self.shared.deafened.load(Relaxed);
+        let muted = self.shared.muted.load(Relaxed);
+        self.shared.set_status(!muted, deafened);
+    }
+
+    fn toggle_deafened(&self) {
+        let deafened = self.shared.deafened.load(Relaxed);
+        let muted = self.shared.muted.load(Relaxed);
+        self.shared.set_status(muted, !deafened);
+    }
+
+    fn join(&self, channel: ChannelId) {
+        if let Some(session) = &*self.shared.session.lock().unwrap() {
+            session.join(channel);
+        }
+    }
+
+    fn is_speaking(&self, room: &Room, user: UserId) -> bool {
+        if user == room.my_id {
+            self.shared.sending.load(Relaxed)
+        } else {
+            self.shared.mixer.lock().unwrap().is_speaking(user)
+        }
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui, online: bool, idle: bool) {
+        let (muted, deafened) = (
+            self.shared.muted.load(Relaxed),
+            self.shared.deafened.load(Relaxed),
+        );
+        egui::menu::bar(ui, |ui| {
+            ui.menu_button("Connection", |ui| {
+                if ui
+                    .add_enabled(idle, egui::Button::new("Connect…"))
+                    .clicked()
+                {
+                    self.show_connect = true;
+                    ui.close_menu();
+                }
+                let button = egui::Button::new("Disconnect");
+                if ui.add_enabled(online, button).clicked() {
+                    self.controller.disconnect();
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Self", |ui| {
+                if ui.selectable_label(muted, "Mute microphone").clicked() {
+                    self.toggle_muted();
+                    ui.close_menu();
+                }
+                if ui.selectable_label(deafened, "Mute speakers").clicked() {
+                    self.toggle_deafened();
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                let dark = &mut self.settings.dark_mode;
+                if ui.checkbox(dark, "Dark mode").changed() {
+                    theme::set_dark(ui.ctx(), *dark);
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button("Tools", |ui| {
+                if ui.button("Settings…").clicked() {
+                    self.open_settings();
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button("Help", |ui| {
+                if ui.button(format!("About {APP_NAME}")).clicked() {
+                    self.show_about = true;
+                    ui.close_menu();
+                }
+            });
         });
-        ui.add_space(24.0);
-        let mut submit = false;
-        ui.add_enabled_ui(!busy, |ui| {
-            let mut field = |label: &str, hint: &str, value: &mut String, secret: bool| {
-                ui.label(label);
-                let edit = egui::TextEdit::singleline(value)
-                    .hint_text(hint)
-                    .password(secret)
-                    .char_limit(if label == "Nickname" {
-                        MAX_NICK_CHARS
-                    } else {
-                        256
-                    })
-                    .desired_width(f32::INFINITY)
-                    .margin(Vec2::new(8.0, 6.0));
-                let response = ui.add(edit);
-                submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    }
+
+    fn tool_bar(&mut self, ui: &mut egui::Ui, online: bool, idle: bool) {
+        let (muted, deafened) = (
+            self.shared.muted.load(Relaxed),
+            self.shared.deafened.load(Relaxed),
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if tool(ui, Icon::Connect, idle, false, "Connect").clicked() {
+                self.show_connect = true;
+            }
+            if tool(ui, Icon::Disconnect, online, false, "Disconnect").clicked() {
+                self.controller.disconnect();
+            }
+            ui.separator();
+            let text = if muted {
+                "Unmute microphone"
+            } else {
+                "Mute microphone"
             };
-            field(
-                "Server",
-                "address or address:port",
-                &mut self.settings.address,
-                false,
-            );
-            field("Nickname", "your name", &mut self.settings.nick, false);
-            field(
-                "Password",
-                "only if the server has one",
-                &mut self.password,
-                true,
-            );
-            ui.add_space(8.0);
-            let ready =
-                !self.settings.address.trim().is_empty() && !self.settings.nick.trim().is_empty();
-            let text = if busy { "Connecting…" } else { "Connect" };
-            let button =
-                egui::Button::new(RichText::new(text).size(16.0)).min_size(Vec2::new(0.0, 38.0));
-            ui.vertical_centered_justified(|ui| {
+            if tool(ui, Icon::Microphone, true, muted, text).clicked() {
+                self.toggle_muted();
+            }
+            let text = if deafened {
+                "Unmute speakers"
+            } else {
+                "Mute speakers (also stops your microphone)"
+            };
+            if tool(ui, Icon::Speaker, true, deafened, text).clicked() {
+                self.toggle_deafened();
+            }
+            ui.separator();
+            if tool(ui, Icon::Settings, true, false, "Settings").clicked() {
+                self.open_settings();
+            }
+        });
+    }
+
+    fn tree(&mut self, ui: &mut egui::Ui, room: &Room) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let colors = palette(ui);
+        let row = Row {
+            indent: 0.0,
+            text: &room.server_name,
+            bold: true,
+            selected: self.selection == Selection::Server,
+            marks: &[],
+        };
+        let paint = |p: &egui::Painter, r| icons::paint(p, r, Icon::Server, colors.icon, None);
+        if tree_row(ui, row, paint).clicked() {
+            self.selection = Selection::Server;
+        }
+        let mine = room.me().map(|u| u.channel);
+        for channel in &room.channels {
+            self.channel_row(ui, channel, mine == Some(channel.id));
+            for user in room.users_in(channel.id) {
+                self.user_row(ui, room, user);
+            }
+        }
+    }
+
+    fn channel_row(&mut self, ui: &mut egui::Ui, channel: &Channel, mine: bool) {
+        let color = palette(ui).channel;
+        let row = Row {
+            indent: 18.0,
+            text: &channel.name,
+            bold: false,
+            selected: self.selection == Selection::Channel(channel.id),
+            marks: &[],
+        };
+        let paint = |p: &egui::Painter, r| icons::paint(p, r, Icon::Channel, color, None);
+        let response = tree_row(ui, row, paint);
+        if response.clicked() || response.secondary_clicked() {
+            self.selection = Selection::Channel(channel.id);
+        }
+        if response.double_clicked() && !mine {
+            self.join(channel.id);
+        }
+        response.context_menu(|ui| {
+            let button = egui::Button::new("Switch to channel");
+            if ui.add_enabled(!mine, button).clicked() {
+                self.join(channel.id);
+                ui.close_menu();
+            }
+        });
+    }
+
+    fn user_row(&mut self, ui: &mut egui::Ui, room: &Room, user: &User) {
+        let colors = palette(ui);
+        let speaking = self.is_speaking(room, user.id);
+        let marks: &[Icon] = match (user.muted, user.deafened) {
+            (true, true) => &[Icon::Microphone, Icon::Speaker],
+            (true, false) => &[Icon::Microphone],
+            (false, true) => &[Icon::Speaker],
+            (false, false) => &[],
+        };
+        let row = Row {
+            indent: 40.0,
+            text: &user.nick,
+            bold: user.id == room.my_id,
+            selected: self.selection == Selection::User(user.id),
+            marks,
+        };
+        let response = tree_row(ui, row, |p, rect| {
+            let r = rect.width() / 2.0;
+            if speaking {
+                let glow = colors.talking.gamma_multiply(0.35);
+                p.circle_filled(rect.center(), r + 1.0, glow);
+                p.circle_filled(rect.center(), r * 0.72, colors.talking);
+            } else {
+                p.circle_filled(rect.center(), r * 0.72, colors.idle);
+            }
+        });
+        if response.clicked() {
+            self.selection = Selection::User(user.id);
+        }
+    }
+
+    fn info(&mut self, ui: &mut egui::Ui, room: &Room) {
+        let channel_name = |id| {
+            let found = room.channels.iter().find(|c| c.id == id);
+            found.map_or("", |c| c.name.as_str())
+        };
+        match self.selection {
+            Selection::Channel(id) => {
+                let Some(channel) = room.channels.iter().find(|c| c.id == id) else {
+                    self.selection = Selection::Server;
+                    return;
+                };
+                title(ui, &channel.name, "Channel");
+                facts(ui, &[("Users", room.users_in(id).count().to_string())]);
+                if channel.echo {
+                    ui.label("The server sends your voice back to you here, to test your sound.");
+                }
+                ui.add_space(4.0);
+                if room.me().is_some_and(|me| me.channel == id) {
+                    ui.colored_label(palette(ui).good, "You are in this channel.");
+                } else if ui.button("Switch to channel").clicked() {
+                    self.join(id);
+                }
+            }
+            Selection::User(id) => {
+                let Some(user) = room.users.iter().find(|u| u.id == id) else {
+                    self.selection = Selection::Server;
+                    return;
+                };
+                let me = id == room.my_id;
+                title(ui, &user.nick, if me { "You" } else { "User" });
+                let on_off = |muted| if muted { "muted" } else { "on" }.to_string();
+                facts(
+                    ui,
+                    &[
+                        ("Channel", channel_name(user.channel).to_string()),
+                        ("Microphone", on_off(user.muted)),
+                        ("Speakers", on_off(user.deafened)),
+                    ],
+                );
+            }
+            Selection::Server => {
+                title(ui, &room.server_name, "Server");
+                let ping = match &*self.shared.session.lock().unwrap() {
+                    Some(session) => format!("{} ms", session.ping().as_millis()),
+                    None => String::new(),
+                };
+                facts(
+                    ui,
+                    &[
+                        ("Address", self.settings.address.trim().to_string()),
+                        ("Users", room.users.len().to_string()),
+                        ("Channels", room.channels.len().to_string()),
+                        ("Ping", ping),
+                        ("Connection", "encrypted to the server".into()),
+                    ],
+                );
+                ui.add_space(4.0);
+                let hint = "Double-click a channel to switch to it.";
+                ui.label(RichText::new(hint).color(palette(ui).dim));
+            }
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui, idle: bool) {
+        ui.add_space((ui.available_height() / 2.0 - 110.0).max(0.0));
+        ui.vertical_centered(|ui| {
+            self.logo(ui, 96.0);
+            ui.label(RichText::new(APP_NAME).font(bold(26.0)));
+            let text = if idle {
+                "Not connected"
+            } else {
+                "Connecting…"
+            };
+            ui.label(RichText::new(text).color(palette(ui).dim));
+            ui.add_space(4.0);
+            if idle && ui.button("Connect…").clicked() {
+                self.show_connect = true;
+            }
+        });
+    }
+
+    fn log(&self, ui: &mut egui::Ui) {
+        let colors = palette(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.spacing_mut().interact_size.y = 0.0;
+                for line in &*self.shared.log.lock().unwrap() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&line.time).color(colors.dim));
+                        let mut text = RichText::new(&line.text);
+                        match line.kind {
+                            LogKind::Info => {}
+                            LogKind::Good => text = text.color(colors.good),
+                            LogKind::Error => text = text.color(colors.error),
+                        }
+                        ui.label(text);
+                    });
+                }
+            });
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui, online: bool, room: &Room) {
+        let colors = palette(ui);
+        let problems = [
+            ("Microphone", &self.shared.input_error),
+            ("Speakers", &self.shared.output_error),
+        ];
+        for (what, error) in problems {
+            if let Some(error) = &*error.lock().unwrap() {
+                ui.colored_label(colors.warning, format!("{what}: {error}"));
+            }
+        }
+        if let Some(error) = &self.save_error {
+            ui.colored_label(colors.warning, error);
+        }
+        let mut talking = false;
+        ui.horizontal(|ui| {
+            let text = match room.me() {
+                Some(me) if online => format!("Connected as {}", me.nick),
+                _ => "Not connected".into(),
+            };
+            ui.label(text);
+            if !online {
+                return;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                level_meter(ui, &self.shared, &mut self.settings.threshold_db, false);
+                let hint = match self.settings.talk_mode {
+                    TalkMode::PushToTalk => {
+                        let button = egui::Button::new("Hold to talk").sense(Sense::drag());
+                        talking = ui.add(button).is_pointer_button_down_on();
+                        if hotkey::SUPPORTED {
+                            let key = hotkey::name(self.settings.talk_key);
+                            format!("Push to talk: {key}")
+                        } else {
+                            "Push to talk".into()
+                        }
+                    }
+                    TalkMode::VoiceActivation => "Voice activation".into(),
+                };
+                ui.label(RichText::new(hint).color(colors.dim));
+            });
+        });
+        self.shared.talk_button.store(talking, Relaxed);
+    }
+
+    fn connect_dialog(&mut self, ctx: &egui::Context, error: Option<&str>, busy: bool) {
+        let mut submit = false;
+        let mut cancel = false;
+        let modal = dialog(ctx, "connect").show(ctx, |ui| {
+            ui.set_width(340.0);
+            ui.horizontal(|ui| {
+                self.logo(ui, 36.0);
+                ui.label(RichText::new("Connect to a server").font(bold(18.0)));
+            });
+            ui.add_space(4.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                let mut field = |label: &str, hint: &str, value: &mut String, secret: bool| {
+                    ui.label(label);
+                    let edit = egui::TextEdit::singleline(value)
+                        .hint_text(hint)
+                        .password(secret)
+                        .char_limit(if label == "Nickname" {
+                            MAX_NICK_CHARS
+                        } else {
+                            256
+                        })
+                        .desired_width(f32::INFINITY)
+                        .margin(Vec2::new(6.0, 5.0));
+                    let response = ui.add(edit);
+                    submit |=
+                        response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                };
+                let address = &mut self.settings.address;
+                field("Server", "address or address:port", address, false);
+                field("Nickname", "your name", &mut self.settings.nick, false);
+                let hint = "only if the server has one";
+                field("Password", hint, &mut self.password, true);
+            });
+            if let Some(error) = error {
+                ui.colored_label(palette(ui).error, error);
+            }
+            ui.add_space(6.0);
+            let ready = !busy
+                && !self.settings.address.trim().is_empty()
+                && !self.settings.nick.trim().is_empty();
+            ui.horizontal(|ui| {
+                let text = if busy { "Connecting…" } else { "Connect" };
+                let button = egui::Button::new(text).min_size(Vec2::new(110.0, 28.0));
                 submit |= ui.add_enabled(ready, button).clicked();
+                let button = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
+                cancel = ui.add_enabled(!busy, button).clicked();
             });
             submit &= ready;
         });
-        if let Some(error) = error {
-            ui.add_space(8.0);
-            ui.colored_label(RED, error);
-        }
-        if submit && !busy {
+        if submit {
             self.save();
             self.controller.connect(ConnectOptions {
                 address: self.settings.address.trim().to_string(),
@@ -136,158 +515,90 @@ impl App {
                 password: self.password.clone(),
                 trusted: self.settings.trusted(&self.settings.address),
             });
+        } else if cancel || (!busy && modal.should_close()) {
+            self.close_connect();
         }
     }
 
-    fn trust_screen(&mut self, ui: &mut egui::Ui, options: &ConnectOptions, fingerprint: &str) {
-        ui.add_space(40.0);
+    /// Also forgets the error, so it is not shown again the next time.
+    fn close_connect(&mut self) {
+        self.show_connect = false;
+        *self.shared.phase.lock().unwrap() = Phase::Offline { error: None };
+    }
+
+    fn trust_dialog(&mut self, ctx: &egui::Context, options: &ConnectOptions, fingerprint: &str) {
         let changed = options.trusted.is_some();
-        if changed {
-            ui.colored_label(
-                RED,
-                RichText::new("The server's identity has changed").size(20.0),
-            );
-            ui.label(
-                "Either the server was set up again, or somebody is intercepting the \
-                 connection. Ask the server's owner before you continue.",
-            );
-        } else {
-            ui.label(RichText::new("First connection to this server").size(20.0));
-            ui.label(
-                "The server prints its fingerprint when it starts. Compare it to be sure \
-                 that you are talking to the right one.",
-            );
-        }
-        ui.add_space(8.0);
-        ui.label(RichText::new(&options.address).strong());
-        let grouped: Vec<&str> = (0..fingerprint.len())
-            .step_by(16)
-            .map(|i| &fingerprint[i..i + 16])
-            .collect();
-        ui.label(RichText::new(grouped.join("\n")).monospace());
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let text = if changed {
-                "Trust the new identity"
+        dialog(ctx, "trust").show(ctx, |ui| {
+            ui.set_width(400.0);
+            if changed {
+                let text = RichText::new("The server's identity has changed").font(bold(18.0));
+                ui.colored_label(palette(ui).error, text);
+                ui.label(
+                    "Either the server was set up again, or somebody is intercepting the \
+                     connection. Ask the server's owner before you continue.",
+                );
             } else {
-                "Trust and connect"
-            };
-            if ui.button(text).clicked() {
-                self.settings
-                    .trust(&options.address, fingerprint.to_string());
-                self.save();
-                self.controller.connect(ConnectOptions {
-                    trusted: Some(fingerprint.to_string()),
-                    ..options.clone()
-                });
-            }
-            if ui.button("Cancel").clicked() {
-                *self.shared.phase.lock().unwrap() = Phase::Offline { error: None };
-            }
-        });
-    }
-
-    fn room_screen(&mut self, ui: &mut egui::Ui) {
-        let room = self.shared.room.lock().unwrap().clone();
-        let my_channel = room.me().map(|u| u.channel);
-        for channel in &room.channels {
-            let mine = my_channel == Some(channel.id);
-            let mut title = RichText::new(&channel.name).size(15.0);
-            if mine {
-                title = title.strong();
-            }
-            let count = room.users_in(channel.id).count();
-            let row = ui
-                .horizontal(|ui| {
-                    let response = ui.selectable_label(mine, title);
-                    if channel.echo {
-                        ui.label(RichText::new("you hear yourself").small().color(DIM));
-                    }
-                    if count > 0 {
-                        ui.label(RichText::new(count.to_string()).small().color(DIM));
-                    }
-                    response
-                })
-                .inner;
-            if row.on_hover_text("Click to join").clicked() && !mine {
-                if let Some(session) = &*self.shared.session.lock().unwrap() {
-                    session.join(channel.id);
-                }
-            }
-            for user in room.users_in(channel.id) {
-                let me = user.id == room.my_id;
-                let speaking = if me {
-                    self.shared.sending.load(Relaxed)
-                } else {
-                    self.shared.mixer.lock().unwrap().is_speaking(user.id)
-                };
-                user_row(ui, user, me, speaking);
+                ui.label(RichText::new("First connection to this server").font(bold(18.0)));
+                ui.label(
+                    "The server prints its fingerprint when it starts. Compare it to be sure \
+                     that you are talking to the right one.",
+                );
             }
             ui.add_space(4.0);
-        }
-    }
-
-    fn bottom_bar(&mut self, ui: &mut egui::Ui) {
-        for (what, error) in [
-            ("Microphone", &self.shared.input_error),
-            ("Speakers", &self.shared.output_error),
-        ] {
-            if let Some(error) = &*error.lock().unwrap() {
-                ui.colored_label(YELLOW, format!("{what}: {error}"));
-            }
-        }
-        level_meter(ui, &self.shared, &mut self.settings);
-
-        let (muted, deafened) = (
-            self.shared.muted.load(Relaxed),
-            self.shared.deafened.load(Relaxed),
-        );
-        let mut talking = false;
-        ui.horizontal(|ui| {
-            if toggle(ui, muted, "Mute", "Muted").clicked() {
-                self.shared.set_status(!muted, deafened);
-            }
-            if toggle(ui, deafened, "Deafen", "Deafened")
-                .on_hover_text("Hear nobody; also stops your microphone")
-                .clicked()
-            {
-                self.shared.set_status(muted, !deafened);
-            }
-            if self.settings.talk_mode == TalkMode::PushToTalk {
-                let button = ui.add(egui::Button::new("Hold to talk").sense(Sense::drag()));
-                talking = button.is_pointer_button_down_on();
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .selectable_label(self.show_settings, "Settings")
-                    .clicked()
-                {
-                    self.show_settings = !self.show_settings;
-                    if self.show_settings {
-                        self.inputs = audio::device_names(Direction::Input);
-                        self.outputs = audio::device_names(Direction::Output);
-                    }
+            ui.label(RichText::new(&options.address).font(bold(14.0)));
+            let grouped: Vec<&str> = (0..fingerprint.len())
+                .step_by(16)
+                .map(|i| &fingerprint[i..i + 16])
+                .collect();
+            ui.label(RichText::new(grouped.join("\n")).monospace());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let text = if changed {
+                    "Trust the new identity"
+                } else {
+                    "Trust and connect"
+                };
+                if ui.button(text).clicked() {
+                    self.settings
+                        .trust(&options.address, fingerprint.to_string());
+                    self.save();
+                    self.controller.connect(ConnectOptions {
+                        trusted: Some(fingerprint.to_string()),
+                        ..options.clone()
+                    });
+                }
+                if ui.button("Cancel").clicked() {
+                    *self.shared.phase.lock().unwrap() = Phase::Offline { error: None };
                 }
             });
         });
-        self.shared.talk_button.store(talking, Relaxed);
-        let hint = match self.settings.talk_mode {
-            TalkMode::PushToTalk if hotkey::SUPPORTED => {
-                format!("Push to talk: {}", hotkey::name(self.settings.talk_key))
-            }
-            TalkMode::PushToTalk => "Push to talk: use the button".into(),
-            TalkMode::VoiceActivation => "Voice activation".into(),
-        };
-        ui.label(RichText::new(hint).small().color(DIM));
+    }
+
+    fn about_dialog(&mut self, ctx: &egui::Context) {
+        let modal = dialog(ctx, "about").show(ctx, |ui| {
+            ui.set_width(260.0);
+            ui.vertical_centered(|ui| {
+                self.logo(ui, 80.0);
+                ui.label(RichText::new(APP_NAME).font(bold(22.0)));
+                ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+                ui.label("Self-hosted voice chat for small groups");
+                ui.add_space(4.0);
+                ui.button("Close").clicked()
+            })
+            .inner
+        });
+        if modal.inner || modal.should_close() {
+            self.show_about = false;
+        }
     }
 
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Settings");
+        let dim = palette(ui).dim;
         let s = &mut self.settings;
         device_choice(ui, "Microphone", &self.inputs, &mut s.input_device);
         device_choice(ui, "Speakers", &self.outputs, &mut s.output_device);
         ui.horizontal(|ui| {
-            ui.label("Volume");
+            setting_label(ui, "Volume");
             let slider = egui::Slider::new(&mut s.volume, 0.0..=2.0)
                 .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
                 .custom_parser(|t| {
@@ -323,10 +634,11 @@ impl App {
             }
             TalkMode::PushToTalk => {}
             TalkMode::VoiceActivation => {
+                level_meter(ui, &self.shared, &mut s.threshold_db, true);
                 ui.label(
-                    RichText::new("Drag the marker in the level bar to set the threshold.")
+                    RichText::new("Drag the marker: louder than this is sent. The level shows while connected.")
                         .small()
-                        .color(DIM),
+                        .color(dim),
                 );
             }
         }
@@ -334,7 +646,7 @@ impl App {
         ui.label(
             RichText::new("Use a headset: there is no echo cancellation yet.")
                 .small()
-                .color(DIM),
+                .color(dim),
         );
     }
 
@@ -358,63 +670,96 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let phase = self.shared.phase.lock().unwrap().clone();
         let online = matches!(phase, Phase::Online);
-        if online {
-            self.poll_binding(ctx);
-            // Levels and speaking markers change without any event.
-            ctx.request_repaint_after(Duration::from_millis(60));
-            egui::TopBottomPanel::top("top").show(ctx, |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let name = self.shared.room.lock().unwrap().server_name.clone();
-                    ui.label(RichText::new(name).size(17.0).strong());
-                    if let Some(session) = &*self.shared.session.lock().unwrap() {
-                        let ping = format!("{} ms", session.ping().as_millis());
-                        ui.label(RichText::new(ping).small().color(DIM));
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("Disconnect").clicked() {
-                            self.controller.disconnect();
-                        }
-                    });
-                });
-                ui.add_space(2.0);
-            });
-            egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
-                ui.add_space(6.0);
-                self.bottom_bar(ui);
-                ui.add_space(4.0);
-            });
-            if self.show_settings {
-                egui::TopBottomPanel::bottom("settings").show(ctx, |ui| {
-                    ui.add_space(6.0);
-                    self.settings_panel(ui);
-                    ui.add_space(6.0);
-                });
+        let idle = matches!(phase, Phase::Offline { .. });
+        match &phase {
+            Phase::Online => {
+                self.show_connect = false;
+                // Levels and speaking markers change without any event.
+                ctx.request_repaint_after(Duration::from_millis(60));
             }
-        } else {
-            self.shared.binding.store(false, Relaxed);
+            // Say why the connection failed or ended.
+            Phase::Offline { error: Some(_) } => self.show_connect = true,
+            Phase::Offline { error: None } => self.selection = Selection::Server,
+            _ => {}
+        }
+        if !online {
             self.shared.talk_button.store(false, Relaxed);
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    if let Some(error) = &self.save_error {
-                        ui.colored_label(YELLOW, error);
-                    }
-                    match &phase {
-                        Phase::Offline { error } => {
-                            self.connect_screen(ui, error.as_deref(), false)
-                        }
-                        Phase::Connecting => self.connect_screen(ui, None, true),
-                        Phase::AskTrust {
-                            options,
-                            fingerprint,
-                        } => self.trust_screen(ui, options, fingerprint),
-                        Phase::Online => self.room_screen(ui),
-                    }
+        if !self.show_settings {
+            self.shared.binding.store(false, Relaxed);
+        }
+        self.poll_binding(ctx);
+        let room = self.shared.room.lock().unwrap().clone();
+
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, online, idle));
+        egui::TopBottomPanel::top("tools")
+            .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
+            .show(ctx, |ui| self.tool_bar(ui, online, idle));
+        egui::TopBottomPanel::bottom("status")
+            .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
+            .show(ctx, |ui| self.status_bar(ui, online, &room));
+        // The lists have the background of a text field, like in other desktop programs.
+        let list = Frame::new()
+            .fill(ctx.style().visuals.extreme_bg_color)
+            .inner_margin(Margin::same(6));
+        egui::TopBottomPanel::bottom("log")
+            .resizable(true)
+            .default_height(120.0)
+            .height_range(50.0..=300.0)
+            .frame(list)
+            .show(ctx, |ui| self.log(ui));
+        if online {
+            egui::SidePanel::left("tree")
+                .resizable(true)
+                .default_width(400.0)
+                .width_range(200.0..=ctx.screen_rect().width() - 220.0)
+                .frame(list)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.tree(ui, &room));
                 });
-        });
+        }
+        egui::CentralPanel::default()
+            .frame(list.inner_margin(Margin::same(14)))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        if online {
+                            self.info(ui, &room);
+                        } else {
+                            self.welcome(ui, idle);
+                        }
+                    });
+            });
+
+        match &phase {
+            Phase::AskTrust {
+                options,
+                fingerprint,
+            } => self.trust_dialog(ctx, options, fingerprint),
+            Phase::Offline { error } if self.show_connect => {
+                self.connect_dialog(ctx, error.as_deref(), false)
+            }
+            Phase::Connecting if self.show_connect => self.connect_dialog(ctx, None, true),
+            _ => {}
+        }
+        if self.show_settings {
+            let mut open = true;
+            egui::Window::new("Settings")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(400.0)
+                .pivot(Align2::CENTER_CENTER)
+                .default_pos(ctx.screen_rect().center())
+                .show(ctx, |ui| self.settings_panel(ui));
+            self.show_settings = open;
+        }
+        if self.show_about {
+            self.about_dialog(ctx);
+        }
         self.apply_settings(ctx);
     }
 
@@ -426,72 +771,152 @@ impl eframe::App for App {
     }
 }
 
-fn toggle(ui: &mut egui::Ui, active: bool, off: &str, on: &str) -> egui::Response {
-    let button = if active {
-        egui::Button::new(RichText::new(on).color(Color32::WHITE)).fill(RED.gamma_multiply(0.6))
+fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {
+    let frame = Frame::window(&ctx.style());
+    egui::Modal::new(id.into()).frame(frame)
+}
+
+/// A button of the tool bar. `off` crosses the icon out and keeps the button pressed.
+fn tool(ui: &mut egui::Ui, icon: Icon, enabled: bool, off: bool, text: &str) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
     } else {
-        egui::Button::new(off)
+        Sense::hover()
     };
-    ui.add(button)
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+    let colors = palette(ui);
+    let style = ui.style().interact(&response);
+    if off {
+        ui.painter()
+            .rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+    } else if enabled && response.hovered() {
+        ui.painter().rect_filled(rect, 3.0, style.bg_fill);
+    }
+    let color = if enabled {
+        colors.icon
+    } else {
+        colors.dim.gamma_multiply(0.45)
+    };
+    let slash = off.then_some(colors.error);
+    icons::paint(ui.painter(), rect.shrink(6.0), icon, color, slash);
+    response.on_hover_text(text)
 }
 
-fn user_row(ui: &mut egui::Ui, user: &User, me: bool, speaking: bool) {
-    ui.horizontal(|ui| {
-        ui.add_space(18.0);
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-        let painter = ui.painter();
-        if speaking {
-            painter.circle_filled(rect.center(), 5.0, GREEN);
-        } else {
-            painter.circle_stroke(rect.center(), 4.5, Stroke::new(1.5_f32, DIM));
-        }
-        let mut name = RichText::new(&user.nick);
-        if me {
-            name = name.strong();
-        }
-        ui.label(name);
-        if user.deafened {
-            ui.label(RichText::new("deafened").small().color(RED));
-        } else if user.muted {
-            ui.label(RichText::new("muted").small().color(RED));
-        }
+struct Row<'a> {
+    indent: f32,
+    text: &'a str,
+    bold: bool,
+    selected: bool,
+    /// Crossed-out icons after the text.
+    marks: &'a [Icon],
+}
+
+/// One line of the server tree, clickable over its full width.
+fn tree_row(
+    ui: &mut egui::Ui,
+    row: Row,
+    paint_icon: impl FnOnce(&egui::Painter, Rect),
+) -> egui::Response {
+    let size = Vec2::new(ui.available_width(), 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        let kind = egui::WidgetType::SelectableLabel;
+        egui::WidgetInfo::selected(kind, true, row.selected, row.text)
     });
+    let painter = ui.painter_at(rect);
+    let highlight = ui.visuals().selection.bg_fill;
+    if row.selected {
+        painter.rect_filled(rect, 3.0, highlight);
+    } else if response.hovered() {
+        painter.rect_filled(rect, 3.0, highlight.gamma_multiply(0.4));
+    }
+    let left = rect.left_center() + Vec2::new(4.0 + row.indent, 0.0);
+    let square = |x: f32| Rect::from_center_size(left + Vec2::new(x, 1.0), Vec2::splat(15.0));
+    paint_icon(&painter, square(7.5));
+    let font = if row.bold {
+        bold(14.0)
+    } else {
+        FontId::proportional(14.0)
+    };
+    let text = painter.text(
+        left + Vec2::new(22.0, 0.0),
+        Align2::LEFT_CENTER,
+        row.text,
+        font,
+        ui.visuals().text_color(),
+    );
+    let colors = palette(ui);
+    for (i, icon) in row.marks.iter().enumerate() {
+        let x = text.right() - left.x + 16.0 + i as f32 * 20.0;
+        icons::paint(&painter, square(x), *icon, colors.dim, Some(colors.error));
+    }
+    response
 }
 
-/// The microphone level; with voice activation also the draggable threshold.
-fn level_meter(ui: &mut egui::Ui, shared: &Shared, settings: &mut Settings) {
+fn title(ui: &mut egui::Ui, text: &str, kind: &str) {
+    ui.label(RichText::new(kind).color(palette(ui).dim));
+    ui.label(RichText::new(text).font(bold(20.0)));
+    ui.separator();
+}
+
+fn facts(ui: &mut egui::Ui, facts: &[(&str, String)]) {
+    egui::Grid::new("facts")
+        .num_columns(2)
+        .spacing([16.0, 6.0])
+        .show(ui, |ui| {
+            for (name, value) in facts {
+                ui.label(RichText::new(*name).color(palette(ui).dim));
+                ui.label(value);
+                ui.end_row();
+            }
+        });
+}
+
+/// The microphone level; with `marker` also the draggable threshold.
+fn level_meter(ui: &mut egui::Ui, shared: &Shared, threshold_db: &mut f32, marker: bool) {
     const LOW: f32 = -70.0;
-    let voice = settings.talk_mode == TalkMode::VoiceActivation;
-    let sense = if voice {
+    let colors = palette(ui);
+    let sense = if marker {
         Sense::click_and_drag()
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 12.0), sense);
+    let width = if marker { ui.available_width() } else { 120.0 };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 12.0), sense);
     let x_of = |db: f32| egui::remap_clamp(db, LOW..=0.0, rect.x_range());
     let painter = ui.painter();
-    painter.rect_filled(rect, 3.0, Color32::from_gray(45));
+    painter.rect_filled(rect, 3.0, ui.visuals().widgets.inactive.bg_fill);
     let mut filled = rect;
     filled.set_right(x_of(shared.level_db.get()));
     let color = if shared.sending.load(Relaxed) {
-        GREEN
+        colors.good
     } else {
-        DIM
+        colors.dim
     };
     painter.rect_filled(filled, 3.0, color);
-    if voice {
+    if marker {
         if let Some(pos) = response.interact_pointer_pos() {
-            settings.threshold_db = egui::remap_clamp(pos.x, rect.x_range(), LOW..=0.0).round();
+            *threshold_db = egui::remap_clamp(pos.x, rect.x_range(), LOW..=0.0).round();
         }
-        let x = x_of(settings.threshold_db);
-        painter.vline(x, rect.y_range(), Stroke::new(3.0_f32, YELLOW));
+        let x = x_of(*threshold_db);
+        painter.vline(x, rect.y_range(), Stroke::new(3.0_f32, colors.warning));
         response.on_hover_text("Voice above the marker is sent");
     }
 }
 
+/// A label of fixed width, so the controls behind it line up.
+fn setting_label(ui: &mut egui::Ui, text: &str) {
+    let layout = Layout::left_to_right(Align::Center);
+    ui.allocate_ui_with_layout(Vec2::new(80.0, 24.0), layout, |ui| {
+        ui.set_min_width(80.0);
+        ui.label(text);
+    });
+}
+
 fn device_choice(ui: &mut egui::Ui, label: &str, names: &[String], choice: &mut Option<String>) {
     ui.horizontal(|ui| {
-        ui.label(label);
+        setting_label(ui, label);
         egui::ComboBox::from_id_salt(label)
             .width(ui.available_width() - 10.0)
             .truncate()

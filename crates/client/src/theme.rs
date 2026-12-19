@@ -4,8 +4,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke,
-    TextStyle, Theme, Vec2, Visuals,
+    TextStyle, Theme, ThemePreference, Vec2, Visuals,
 };
+
+use crate::settings::Appearance;
 
 /// Colors that egui's own style has no place for.
 pub struct Palette {
@@ -45,8 +47,44 @@ pub fn palette(ui: &egui::Ui) -> Palette {
     }
 }
 
-pub fn set_dark(ctx: &egui::Context, dark: bool) {
-    ctx.set_theme(if dark { Theme::Dark } else { Theme::Light });
+pub fn set_appearance(ctx: &egui::Context, appearance: Appearance) {
+    ctx.set_theme(match appearance {
+        Appearance::System => ThemePreference::System,
+        Appearance::Light => ThemePreference::Light,
+        Appearance::Dark => ThemePreference::Dark,
+    });
+}
+
+/// Windows tells egui whether it is light or dark, X11 does not: ask the desktop's
+/// settings portal there. Without an answer it is dark.
+pub fn ask_desktop(ctx: &egui::Context) {
+    if cfg!(windows) {
+        return;
+    }
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let answer = std::process::Command::new("dbus-send")
+            .args(["--session", "--print-reply=literal", "--reply-timeout=2000"])
+            .arg("--dest=org.freedesktop.portal.Desktop")
+            .arg("/org/freedesktop/portal/desktop")
+            .arg("org.freedesktop.portal.Settings.Read")
+            .args(["string:org.freedesktop.appearance", "string:color-scheme"])
+            .output();
+        let Ok(answer) = answer else { return };
+        let theme = portal_theme(&String::from_utf8_lossy(&answer.stdout));
+        if ctx.options(|o| o.fallback_theme) != theme {
+            ctx.options_mut(|o| o.fallback_theme = theme);
+            ctx.request_repaint();
+        }
+    });
+}
+
+/// 1 = prefers dark, 2 = prefers light, 0 = no preference, which desktops show as light.
+fn portal_theme(answer: &str) -> Theme {
+    match answer.split_whitespace().last() {
+        Some("0" | "2") => Theme::Light,
+        _ => Theme::Dark,
+    }
 }
 
 pub fn bold(size: f32) -> FontId {
@@ -113,4 +151,18 @@ fn fonts() -> FontDefinitions {
     add(FontFamily::Proportional, "segoeui.ttf");
     add(FontFamily::Name("bold".into()), "segoeuib.ttf");
     fonts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_theme() {
+        let answer = |n| format!("   variant       variant          uint32 {n}\n");
+        assert_eq!(portal_theme(&answer(1)), Theme::Dark);
+        assert_eq!(portal_theme(&answer(2)), Theme::Light);
+        assert_eq!(portal_theme(&answer(0)), Theme::Light);
+        assert_eq!(portal_theme(""), Theme::Dark);
+    }
 }

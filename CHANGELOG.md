@@ -13,3 +13,5 @@ status bar, with a light and a dark theme. VoxDen has a logo.
 Hotkeys can be chosen for push to talk, muting, the talk mode and changing the channel,
 also as key combinations. They work on Linux (X11) too, and `build-linux.sh` builds the
 Linux client.
+
+The theme follows the operating system unless light or dark is chosen.

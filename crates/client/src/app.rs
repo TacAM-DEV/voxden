@@ -18,7 +18,7 @@ use crate::{
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
     keys::Keyboard,
-    settings::{Settings, TalkMode},
+    settings::{Appearance, Settings, TalkMode},
     theme::{self, bold, palette},
 };
 
@@ -32,6 +32,7 @@ enum Selection {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
+    General,
     Voice,
     Hotkeys,
 }
@@ -67,7 +68,8 @@ impl App {
     pub fn new(ctx: &egui::Context) -> anyhow::Result<Self> {
         let settings = Settings::load();
         theme::install(ctx);
-        theme::set_dark(ctx, settings.dark_mode);
+        theme::set_appearance(ctx, settings.appearance);
+        theme::ask_desktop(ctx);
         let logo = logo();
         let size = [logo.width as usize, logo.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &logo.rgba);
@@ -177,9 +179,7 @@ impl App {
                 }
             });
             ui.menu_button("View", |ui| {
-                let dark = &mut self.settings.dark_mode;
-                if ui.checkbox(dark, "Dark mode").changed() {
-                    theme::set_dark(ui.ctx(), *dark);
+                if self.appearance_choice(ui) {
                     ui.close_menu();
                 }
             });
@@ -196,6 +196,23 @@ impl App {
                 }
             });
         });
+    }
+
+    /// Returns whether the user changed it.
+    fn appearance_choice(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        for (appearance, text) in [
+            (Appearance::System, "Like the system"),
+            (Appearance::Light, "Light"),
+            (Appearance::Dark, "Dark"),
+        ] {
+            let choice = &mut self.settings.appearance;
+            changed |= ui.radio_value(choice, appearance, text).changed();
+        }
+        if changed {
+            theme::set_appearance(ui.ctx(), self.settings.appearance);
+        }
+        changed
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui, online: bool, idle: bool) {
@@ -601,11 +618,16 @@ impl App {
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let tab = &mut self.settings_tab;
+            ui.selectable_value(tab, SettingsTab::General, "General");
             ui.selectable_value(tab, SettingsTab::Voice, "Voice");
             ui.selectable_value(tab, SettingsTab::Hotkeys, "Hotkeys");
         });
         ui.separator();
         match self.settings_tab {
+            SettingsTab::General => {
+                ui.label("Appearance");
+                self.appearance_choice(ui);
+            }
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),
         }
@@ -780,6 +802,10 @@ impl eframe::App for App {
             self.settings.talk_mode = mode;
         }
         self.poll_recording(ctx);
+        // The user may have changed it in the meantime.
+        if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            theme::ask_desktop(ctx);
+        }
         let typing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
         self.shared.typing.store(typing, Relaxed);
         let room = self.shared.room.lock().unwrap().clone();

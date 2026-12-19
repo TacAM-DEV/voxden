@@ -12,7 +12,8 @@ desktop client. **Status: first prototype (0.1.0).**
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
 - Optional server password
-- Server tree, details and event log in one window, light or dark (*View*)
+- Server tree, details and event log in one window, light or dark like the system
+  (*View* or *Settings > General* to choose)
 
 <p align="center"><img src="docs/images/client.png" alt="The VoxDen client: server tree on the left, server details on the right, event log below" width="820"></p>
 
@@ -77,6 +78,8 @@ password is not stored. If the client crashes, the reason is in `crash.log` next
 - No echo cancellation: use a headset.
 - Windows: hotkeys do not work while a program running **as administrator** has the
   focus, unless VoxDen runs as administrator too.
+- Linux: the theme follows the desktop if it has a settings portal and `dbus-send` is
+  installed, otherwise it is dark.
 - Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
   are) has the focus; otherwise use the button or voice activation.
 - No permissions, text chat, volume per user, automatic reconnect or updates yet.

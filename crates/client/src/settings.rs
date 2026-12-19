@@ -19,6 +19,14 @@ pub enum TalkMode {
     VoiceActivation,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Appearance {
+    /// Light or dark like the operating system.
+    System,
+    Light,
+    Dark,
+}
+
 /// Saved as JSON. The server password is never stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -33,7 +41,7 @@ pub struct Settings {
     pub threshold_db: f32,
     pub noise_suppression: bool,
     pub volume: f32,
-    pub dark_mode: bool,
+    pub appearance: Appearance,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
 }
@@ -53,7 +61,7 @@ impl Default for Settings {
             threshold_db: -45.0,
             noise_suppression: true,
             volume: 1.0,
-            dark_mode: false,
+            appearance: Appearance::System,
             known_servers: BTreeMap::new(),
         }
     }

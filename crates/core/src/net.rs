@@ -1,0 +1,320 @@
+//! Connection to a server. The server's certificate is self-signed, so the
+//! client pins its fingerprint: an unknown or changed one stops the handshake
+//! before the password is sent, and the user decides.
+
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use quinn::{crypto::rustls::QuicClientConfig, Connection, Endpoint, VarInt};
+use rustls::{
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+    DigitallySignedStruct, SignatureScheme,
+};
+use tokio::sync::mpsc;
+use voxden_proto::{
+    read_msg, write_msg, ChannelId, ClientMsg, RejectReason, ServerMsg, VoicePacket, ALPN,
+    DEFAULT_PORT,
+};
+
+use crate::room::Room;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone)]
+pub struct ConnectOptions {
+    /// `host`, `host:port` or `[ipv6]:port`.
+    pub address: String,
+    pub nick: String,
+    pub password: String,
+    /// The fingerprint the user trusted earlier.
+    pub trusted: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    /// Show the fingerprint to the user, then retry with it as `trusted`.
+    #[error("the server's fingerprint is not trusted yet")]
+    Untrusted { fingerprint: String },
+    #[error("{0}")]
+    Rejected(#[from] RejectReason),
+    #[error("no answer from the server (address, port and firewall correct?)")]
+    Timeout,
+    #[error("{0}")]
+    Failed(String),
+}
+
+#[derive(Debug)]
+pub enum Event {
+    Control(ServerMsg),
+    Voice(VoicePacket),
+    /// Always the last event.
+    Disconnected(String),
+}
+
+/// Cheap to clone; every method returns at once.
+#[derive(Clone)]
+pub struct Session {
+    conn: Connection,
+    control: mpsc::UnboundedSender<ClientMsg>,
+}
+
+impl Session {
+    pub fn join(&self, channel: ChannelId) {
+        let _ = self.control.send(ClientMsg::Join { channel });
+    }
+
+    pub fn set_status(&self, muted: bool, deafened: bool) {
+        let _ = self.control.send(ClientMsg::SetStatus { muted, deafened });
+    }
+
+    pub fn send_voice(&self, seq: u32, opus: &[u8]) {
+        let _ = self
+            .conn
+            .send_datagram(VoicePacket::encode_upstream(seq, opus).into());
+    }
+
+    pub fn ping(&self) -> Duration {
+        self.conn.rtt()
+    }
+
+    pub fn disconnect(&self) {
+        self.conn.close(VarInt::from_u32(0), b"");
+    }
+}
+
+pub fn with_default_port(address: &str) -> String {
+    let a = address.trim();
+    let has_port = match a.rfind(']') {
+        Some(end) => a[end..].contains(':'),
+        None => a.matches(':').count() == 1,
+    };
+    if has_port {
+        a.to_string()
+    } else if a.contains(':') && !a.starts_with('[') {
+        format!("[{a}]:{DEFAULT_PORT}")
+    } else {
+        format!("{a}:{DEFAULT_PORT}")
+    }
+}
+
+pub async fn connect(
+    options: &ConnectOptions,
+) -> Result<(Session, Room, mpsc::Receiver<Event>), ConnectError> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(options))
+        .await
+        .map_err(|_| ConnectError::Timeout)?
+}
+
+async fn connect_inner(
+    options: &ConnectOptions,
+) -> Result<(Session, Room, mpsc::Receiver<Event>), ConnectError> {
+    let address = with_default_port(&options.address);
+    let addr = resolve(&address).await?;
+
+    let pin = Arc::new(PinVerifier {
+        provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        trusted: options.trusted.clone(),
+        untrusted: Mutex::new(None),
+    });
+    let local: SocketAddr = if addr.is_ipv4() {
+        (Ipv4Addr::UNSPECIFIED, 0).into()
+    } else {
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    };
+    let endpoint = Endpoint::client(local).map_err(failed)?;
+    let conn = endpoint
+        .connect_with(client_config(pin.clone()).map_err(failed)?, addr, "voxden")
+        .map_err(failed)?
+        .await
+        .map_err(|e| match pin.untrusted.lock().unwrap().take() {
+            Some(fingerprint) => ConnectError::Untrusted { fingerprint },
+            None if matches!(e, quinn::ConnectionError::TimedOut) => ConnectError::Timeout,
+            None => failed(e),
+        })?;
+
+    let (mut send, mut recv) = conn.open_bi().await.map_err(failed)?;
+    let hello = ClientMsg::Hello {
+        nick: options.nick.clone(),
+        password: options.password.clone(),
+    };
+    write_msg(&mut send, &hello).await.map_err(failed)?;
+    let mut room = Room::default();
+    match read_msg::<_, ServerMsg>(&mut recv).await.map_err(failed)? {
+        ServerMsg::Rejected(reason) => return Err(reason.into()),
+        welcome @ ServerMsg::Welcome { .. } => room.apply(welcome),
+        _ => {
+            return Err(ConnectError::Failed(
+                "unexpected answer from the server".into(),
+            ))
+        }
+    }
+
+    let (control, mut outgoing) = mpsc::unbounded_channel();
+    let (events, receiver) = mpsc::channel(1024);
+    let task_conn = conn.clone();
+    tokio::spawn(async move {
+        let reader = async {
+            while let Ok(msg) = read_msg(&mut recv).await {
+                if events.send(Event::Control(msg)).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let writer = async {
+            while let Some(msg) = outgoing.recv().await {
+                if write_msg(&mut send, &msg).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let voice = async {
+            while let Ok(data) = task_conn.read_datagram().await {
+                if let Some(packet) = VoicePacket::decode_downstream(&data) {
+                    // Drop voice rather than wait when the client falls behind.
+                    let _ = events.try_send(Event::Voice(packet));
+                }
+            }
+        };
+        tokio::select! {
+            _ = reader => {}
+            _ = writer => {}
+            _ = voice => {}
+        }
+        // The streams fail just before the connection knows why; wait for the reason.
+        let reason = tokio::time::timeout(Duration::from_secs(1), task_conn.closed()).await;
+        let text = match reason {
+            Ok(quinn::ConnectionError::LocallyClosed) => String::new(),
+            Ok(quinn::ConnectionError::TimedOut) => "connection lost".into(),
+            Ok(quinn::ConnectionError::ApplicationClosed(c)) if !c.reason.is_empty() => {
+                String::from_utf8_lossy(&c.reason).into_owned()
+            }
+            Ok(e) => e.to_string(),
+            Err(_) => "connection lost".into(),
+        };
+        task_conn.close(VarInt::from_u32(0), b"");
+        let _ = events.send(Event::Disconnected(text)).await;
+    });
+    Ok((Session { conn, control }, room, receiver))
+}
+
+async fn resolve(address: &str) -> Result<SocketAddr, ConnectError> {
+    let found: Vec<_> = tokio::net::lookup_host(address)
+        .await
+        .map_err(|e| ConnectError::Failed(format!("cannot resolve {address}: {e}")))?
+        .collect();
+    // The server listens on IPv4 by default, so prefer that.
+    found
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(found.first())
+        .copied()
+        .ok_or_else(|| ConnectError::Failed(format!("{address} has no IP address")))
+}
+
+fn failed(e: impl std::fmt::Display) -> ConnectError {
+    ConnectError::Failed(e.to_string())
+}
+
+fn client_config(pin: Arc<PinVerifier>) -> anyhow::Result<quinn::ClientConfig> {
+    let mut tls = rustls::ClientConfig::builder_with_provider(pin.provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(pin)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![ALPN.to_vec()];
+    let mut transport = quinn::TransportConfig::default();
+    transport
+        .keep_alive_interval(Some(Duration::from_secs(4)))
+        .max_idle_timeout(Some(Duration::from_secs(15).try_into()?))
+        .datagram_send_buffer_size(4 * 1024);
+    let mut config = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    config.transport_config(Arc::new(transport));
+    Ok(config)
+}
+
+#[derive(Debug)]
+struct PinVerifier {
+    provider: Arc<CryptoProvider>,
+    trusted: Option<String>,
+    untrusted: Mutex<Option<String>>,
+}
+
+impl ServerCertVerifier for PinVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let fingerprint: String = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, end_entity)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if self.trusted.as_ref() == Some(&fingerprint) {
+            return Ok(ServerCertVerified::assertion());
+        }
+        *self.untrusted.lock().unwrap() = Some(fingerprint);
+        Err(rustls::Error::General("fingerprint not trusted".into()))
+    }
+
+    // These prove that the server really owns the pinned certificate's key.
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_default_port;
+
+    #[test]
+    fn default_port() {
+        for (input, want) in [
+            ("example.org", "example.org:9990"),
+            (" 10.0.0.1:5000 ", "10.0.0.1:5000"),
+            ("::1", "[::1]:9990"),
+            ("[::1]", "[::1]:9990"),
+            ("[::1]:7", "[::1]:7"),
+        ] {
+            assert_eq!(with_default_port(input), want);
+        }
+    }
+}

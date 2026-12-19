@@ -1,0 +1,79 @@
+# VoxDen
+
+Self-hosted voice chat for small groups, written in Rust: one server, one small
+desktop client. **Status: first prototype (0.1.0).**
+
+- Channels, push to talk (works while a game has the focus) or voice activation
+- Mute, deafen, noise suppression, choice of microphone and speakers
+- Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
+  the server itself can read the voice data, so this is not end-to-end encryption
+- Optional server password
+
+VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
+
+## Try it on one PC
+
+1. Start `voxden-server.exe`. It creates its configuration in the folder it is started from
+   and prints its fingerprint.
+2. Start `voxden.exe`, connect to `127.0.0.1`, compare the fingerprint, trust it.
+3. Join **Echo test**, hold the talk key (mouse button 4, see *Settings*) and speak:
+   you hear yourself.
+
+## Run a server
+
+Windows: `voxden-server.exe [DATA_DIR]`. Docker:
+
+```
+docker compose up -d
+docker compose logs        # shows the fingerprint
+```
+
+Clients need **UDP port 9990**: open it in the firewall and forward it in the router.
+
+`voxden-server.toml` in the data folder holds name, address, password, user limit and
+channels; restart the server after a change. **Set a password before you open the port
+to the internet.** Keep `cert.der` and `key.der` (the server's identity, `key.der` is
+secret): with new ones every client warns that the server has changed.
+
+In Docker the files are in the volume `data`:
+
+```
+docker compose cp voxden:/data/voxden-server.toml .
+# edit it, then
+docker compose cp voxden-server.toml voxden:/data/ && docker compose restart
+```
+
+## Client files
+
+`%APPDATA%\VoxDen\settings.json` holds the settings and the trusted fingerprints. The
+password is not stored. If the client crashes, the reason is in `crash.log` next to it.
+
+## Known limits
+
+- No echo cancellation: use a headset.
+- Push to talk does not see keys while a program running **as administrator** has the
+  focus, unless VoxDen runs as administrator too.
+- The global key is Windows only; on Linux use the button or voice activation.
+- No permissions, text chat, volume per user, automatic reconnect or updates yet.
+- The programs are not signed, so Windows SmartScreen warns on the first start.
+
+## Development
+
+Only Docker is needed; `dev.sh` runs a command in the toolchain container.
+
+```
+./dev.sh cargo test --workspace
+./dev.sh cargo clippy --workspace --all-targets -- -D warnings
+./build-windows.sh         # dist/windows/voxden.exe and voxden-server.exe
+```
+
+| Crate | Content |
+| --- | --- |
+| `crates/proto` | Wire protocol: control messages and voice packets |
+| `crates/server` | Server: users, channels, relaying voice (never decodes it) |
+| `crates/core` | Client without window and sound card: connection, Opus, jitter buffer, mixing |
+| `crates/client` | Desktop client: window (egui), sound cards (cpal), push-to-talk key |
+
+`crates/core/tests/end_to_end.rs` runs real clients against a real server over localhost.
+`cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD]` joins a
+server and plays a tone, to test alone what others would hear.

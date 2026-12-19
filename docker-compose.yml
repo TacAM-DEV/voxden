@@ -1,0 +1,12 @@
+services:
+  voxden:
+    build: .
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "9990:9990/udp"
+    volumes:
+      - data:/data
+volumes:
+  data:

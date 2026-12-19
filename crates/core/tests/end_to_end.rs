@@ -1,0 +1,223 @@
+//! Real server and real clients over localhost UDP, without sound cards.
+
+use std::{f32::consts::TAU, time::Duration};
+
+use tokio::{sync::mpsc::Receiver, time::timeout};
+use voxden_core::{
+    capture::{Capture, Gate},
+    net::{connect, ConnectError, ConnectOptions, Event, Session},
+    playback::Mixer,
+    room::Room,
+};
+use voxden_proto::{RejectReason, ServerMsg, FRAME};
+use voxden_server::{Config, Identity, Server};
+
+struct TestServer {
+    address: String,
+    fingerprint: String,
+}
+
+fn start(password: &str, max_users: usize) -> TestServer {
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        password: password.into(),
+        max_users,
+        ..Config::default()
+    };
+    let identity = Identity::generate().unwrap();
+    let fingerprint = identity.fingerprint();
+    let server = Server::bind(&config, identity).unwrap();
+    let address = server.local_addr().unwrap().to_string();
+    tokio::spawn(server.run());
+    TestServer {
+        address,
+        fingerprint,
+    }
+}
+
+impl TestServer {
+    fn options(&self, nick: &str, password: &str) -> ConnectOptions {
+        ConnectOptions {
+            address: self.address.clone(),
+            nick: nick.into(),
+            password: password.into(),
+            trusted: Some(self.fingerprint.clone()),
+        }
+    }
+
+    async fn join(&self, nick: &str) -> (Session, Room, Receiver<Event>) {
+        connect(&self.options(nick, "")).await.unwrap()
+    }
+}
+
+async fn control(events: &mut Receiver<Event>) -> ServerMsg {
+    loop {
+        match timeout(Duration::from_secs(3), events.recv())
+            .await
+            .expect("no event")
+        {
+            Some(Event::Control(msg)) => return msg,
+            Some(Event::Voice(_)) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// Sends a tone for `frames` frames at real-time speed.
+async fn talk(session: &Session, hz: f32, frames: usize) {
+    let mut capture = Capture::new().unwrap();
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    for f in 0..frames + 10 {
+        tick.tick().await;
+        let samples: Vec<f32> = (0..FRAME)
+            .map(|i| 0.4 * ((f * FRAME + i) as f32 * hz * TAU / 48_000.0).sin())
+            .collect();
+        let gate = Gate::PushToTalk {
+            pressed: f < frames,
+        };
+        capture.push(&samples, gate, false, |seq, opus| {
+            session.send_voice(seq, opus)
+        });
+    }
+}
+
+/// Plays everything received within `time` and returns the samples.
+async fn listen(events: &mut Receiver<Event>, time: Duration) -> Vec<f32> {
+    let mut mixer = Mixer::default();
+    let mut out = Vec::new();
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    let end = tokio::time::Instant::now() + time;
+    while tokio::time::Instant::now() < end {
+        tokio::select! {
+            Some(event) = events.recv() => if let Event::Voice(p) = event { mixer.push(p) },
+            _ = tick.tick() => out.extend((0..FRAME).map(|_| mixer.next_sample())),
+        }
+    }
+    out
+}
+
+fn loud_seconds(pcm: &[f32]) -> f32 {
+    let loud = pcm
+        .chunks(FRAME)
+        .filter(|f| f.iter().any(|s| s.abs() > 0.2))
+        .count();
+    loud as f32 * 0.02
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_reaches_only_the_same_channel() {
+    let server = start("", 10);
+    let (anna, room, _anna_events) = server.join("Anna").await;
+    let (_ben, _, mut ben_events) = server.join("Ben").await;
+    let (cleo, _, mut cleo_events) = server.join("Cleo").await;
+    let other = room.channels[1].id;
+    cleo.join(other);
+    while !matches!(control(&mut cleo_events).await, ServerMsg::UserMoved { channel, .. } if channel == other)
+    {
+    }
+
+    let time = Duration::from_millis(1800);
+    let (_, ben_heard, cleo_heard) = tokio::join!(
+        talk(&anna, 440.0, 50),
+        listen(&mut ben_events, time),
+        listen(&mut cleo_events, time)
+    );
+
+    let heard = loud_seconds(&ben_heard);
+    assert!((0.9..1.4).contains(&heard), "Ben heard {heard} s of 1 s");
+    let start = ben_heard.iter().position(|s| s.abs() > 0.2).unwrap() + FRAME * 5;
+    let second = &ben_heard[start..start + 24_000];
+    let hz = 2 * second
+        .windows(2)
+        .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+        .count();
+    assert!(hz.abs_diff(440) < 15, "pitch {hz} Hz");
+    assert_eq!(loud_seconds(&cleo_heard), 0.0, "Cleo is in another channel");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn echo_channel_and_server_side_mute() {
+    let server = start("", 10);
+    let (me, room, mut events) = server.join("Me").await;
+    let echo = room.channels.iter().find(|c| c.echo).unwrap().id;
+    me.join(echo);
+    control(&mut events).await;
+
+    let time = Duration::from_millis(1000);
+    let (_, heard) = tokio::join!(talk(&me, 440.0, 25), listen(&mut events, time));
+    assert!(loud_seconds(&heard) > 0.4);
+
+    me.set_status(true, false);
+    control(&mut events).await;
+    let (_, heard) = tokio::join!(talk(&me, 440.0, 25), listen(&mut events, time));
+    assert_eq!(loud_seconds(&heard), 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deafened_users_receive_nothing() {
+    let server = start("", 10);
+    let (anna, _, _anna_events) = server.join("Anna").await;
+    let (ben, _, mut ben_events) = server.join("Ben").await;
+    ben.set_status(true, true);
+    control(&mut ben_events).await;
+    let (_, heard) = tokio::join!(
+        talk(&anna, 440.0, 20),
+        listen(&mut ben_events, Duration::from_millis(800))
+    );
+    assert_eq!(loud_seconds(&heard), 0.0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn login_rules() {
+    let server = start("secret", 1);
+    let refused =
+        |r: Result<_, ConnectError>| r.map(|_: (Session, Room, Receiver<Event>)| ()).unwrap_err();
+
+    let wrong = refused(connect(&server.options("A", "nope")).await);
+    assert!(
+        matches!(wrong, ConnectError::Rejected(RejectReason::WrongPassword)),
+        "{wrong:?}"
+    );
+    let empty = refused(connect(&server.options("  ", "secret")).await);
+    assert!(
+        matches!(empty, ConnectError::Rejected(RejectReason::BadNickname)),
+        "{empty:?}"
+    );
+
+    let first = connect(&server.options("A", "secret")).await.unwrap();
+    let full = refused(connect(&server.options("B", "secret")).await);
+    assert!(
+        matches!(full, ConnectError::Rejected(RejectReason::ServerFull)),
+        "{full:?}"
+    );
+    drop(first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_and_changed_fingerprints_stop_the_connection() {
+    let server = start("", 10);
+    for trusted in [None, Some("00".repeat(32))] {
+        let options = ConnectOptions {
+            trusted,
+            ..server.options("A", "")
+        };
+        match connect(&options).await.map(|_| ()) {
+            Err(ConnectError::Untrusted { fingerprint }) => {
+                assert_eq!(fingerprint, server.fingerprint)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_leaving_and_duplicate_names() {
+    let server = start("", 10);
+    let (_anna, _, mut events) = server.join("Anna").await;
+    let (second, room, _second_events) = server.join("Anna").await;
+    assert_eq!(room.me().unwrap().nick, "Anna (2)");
+    assert_eq!(room.users.len(), 2);
+    assert!(matches!(control(&mut events).await, ServerMsg::UserJoined(u) if u.nick == "Anna (2)"));
+    second.disconnect();
+    assert!(matches!(control(&mut events).await, ServerMsg::UserLeft { id } if id == room.my_id));
+}

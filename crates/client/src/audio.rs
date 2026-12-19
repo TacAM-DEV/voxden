@@ -1,0 +1,351 @@
+//! Sound cards. One thread owns the streams and opens them again when a device
+//! disappears, the default device changes or the user picks another one.
+
+use std::{
+    fmt::Write,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{sync_channel, Receiver},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{anyhow, bail, Result};
+use cpal::{
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+    Device, FromSample, Sample, SampleFormat, SizedSample, Stream, SupportedStreamConfig,
+};
+use voxden_core::{
+    capture::{Capture, Gate},
+    resample::Resampler,
+};
+use voxden_proto::SAMPLE_RATE;
+
+use crate::{controller::Shared, hotkey, settings::TalkMode};
+
+const CHECK_INTERVAL: Duration = Duration::from_millis(200);
+/// How often to look for a new default device, and the pause after a failure.
+const DEVICE_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Direction {
+    Input,
+    Output,
+}
+
+pub fn spawn(shared: Arc<Shared>) -> Result<()> {
+    // Kept across device changes, so the packet numbers go on.
+    let capture = Arc::new(Mutex::new(Capture::new()?));
+    std::thread::Builder::new()
+        .name("audio".into())
+        .spawn(move || {
+            let mut input = Slot::new(Direction::Input);
+            let mut output = Slot::new(Direction::Output);
+            loop {
+                input.update(&shared, |device, config, failed| {
+                    open_input(device, config, failed, shared.clone(), capture.clone())
+                });
+                output.update(&shared, |device, config, failed| {
+                    open_output(device, config, failed, shared.clone())
+                });
+                std::thread::sleep(CHECK_INTERVAL);
+            }
+        })?;
+    Ok(())
+}
+
+struct Slot {
+    direction: Direction,
+    open: Option<Open>,
+    next_check: Instant,
+    wanted: Option<String>,
+}
+
+struct Open {
+    _stream: Stream,
+    name: String,
+    failed: Arc<AtomicBool>,
+}
+
+impl Slot {
+    fn new(direction: Direction) -> Self {
+        Self {
+            direction,
+            open: None,
+            next_check: Instant::now(),
+            wanted: None,
+        }
+    }
+
+    fn update(
+        &mut self,
+        shared: &Shared,
+        open: impl FnOnce(&Device, &SupportedStreamConfig, Arc<AtomicBool>) -> Result<Stream>,
+    ) {
+        // The microphone is only open while connected.
+        if !shared.is_online() {
+            self.open = None;
+            self.next_check = Instant::now();
+            return;
+        }
+        let wanted = {
+            let settings = shared.settings.lock().unwrap();
+            match self.direction {
+                Direction::Input => settings.input_device.clone(),
+                Direction::Output => settings.output_device.clone(),
+            }
+        };
+        if wanted != self.wanted {
+            self.wanted = wanted;
+            self.next_check = Instant::now();
+        }
+        if self.open.as_ref().is_some_and(|o| o.failed.load(Relaxed)) {
+            self.open = None;
+        }
+        if Instant::now() < self.next_check {
+            return;
+        }
+        self.next_check = Instant::now() + DEVICE_INTERVAL;
+
+        let result = self.reopen_if_needed(open);
+        let error = match self.direction {
+            Direction::Input => &shared.input_error,
+            Direction::Output => &shared.output_error,
+        };
+        *error.lock().unwrap() = result.err().map(|e| e.to_string());
+    }
+
+    fn reopen_if_needed(
+        &mut self,
+        open: impl FnOnce(&Device, &SupportedStreamConfig, Arc<AtomicBool>) -> Result<Stream>,
+    ) -> Result<()> {
+        let device = find_device(self.direction, self.wanted.as_deref())?;
+        let name = device.name()?;
+        if self.open.as_ref().is_some_and(|o| o.name == name) {
+            return Ok(());
+        }
+        self.open = None;
+        let config = default_config(&device, self.direction)?;
+        let failed = Arc::new(AtomicBool::new(false));
+        let stream = open(&device, &config, failed.clone())?;
+        stream.play()?;
+        self.open = Some(Open {
+            _stream: stream,
+            name,
+            failed,
+        });
+        Ok(())
+    }
+}
+
+fn default_config(device: &Device, direction: Direction) -> Result<SupportedStreamConfig> {
+    Ok(match direction {
+        Direction::Input => device.default_input_config()?,
+        Direction::Output => device.default_output_config()?,
+    })
+}
+
+fn find_device(direction: Direction, name: Option<&str>) -> Result<Device> {
+    let host = cpal::default_host();
+    let Some(name) = name else {
+        return match direction {
+            Direction::Input => host
+                .default_input_device()
+                .ok_or(anyhow!("no microphone found")),
+            Direction::Output => host
+                .default_output_device()
+                .ok_or(anyhow!("no speakers found")),
+        };
+    };
+    devices(direction)?
+        .into_iter()
+        .find(|d| d.name().is_ok_and(|n| n == name))
+        .ok_or_else(|| anyhow!("\"{name}\" is not connected"))
+}
+
+fn devices(direction: Direction) -> Result<Vec<Device>> {
+    let host = cpal::default_host();
+    Ok(match direction {
+        Direction::Input => host.input_devices()?.collect(),
+        Direction::Output => host.output_devices()?.collect(),
+    })
+}
+
+pub fn device_names(direction: Direction) -> Vec<String> {
+    let mut names: Vec<String> = devices(direction)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|d| d.name().ok())
+        .collect();
+    names.dedup();
+    names
+}
+
+/// Text for `--list-audio`. Opens no stream.
+pub fn describe_devices() -> String {
+    let mut text = String::new();
+    for (title, direction) in [("Input", Direction::Input), ("Output", Direction::Output)] {
+        let default = find_device(direction, None)
+            .and_then(|d| Ok(d.name()?))
+            .ok();
+        for device in devices(direction).unwrap_or_default() {
+            let name = device.name().unwrap_or_default();
+            let mark = if Some(&name) == default.as_ref() {
+                " (default)"
+            } else {
+                ""
+            };
+            let _ = match default_config(&device, direction) {
+                Ok(c) => writeln!(
+                    text,
+                    "{title}: {name}{mark}: {} Hz, {} channels, {}",
+                    c.sample_rate().0,
+                    c.channels(),
+                    c.sample_format()
+                ),
+                Err(e) => writeln!(text, "{title}: {name}{mark}: {e}"),
+            };
+        }
+    }
+    text
+}
+
+/// Calls `$build::<T>` with the sample type the device uses.
+macro_rules! for_format {
+    ($format:expr, $build:ident ( $($arg:expr),* )) => {
+        match $format {
+            SampleFormat::F32 => $build::<f32>($($arg),*),
+            SampleFormat::I16 => $build::<i16>($($arg),*),
+            SampleFormat::U16 => $build::<u16>($($arg),*),
+            SampleFormat::I32 => $build::<i32>($($arg),*),
+            SampleFormat::U8 => $build::<u8>($($arg),*),
+            other => bail!("unsupported sample format {other}"),
+        }
+    };
+}
+
+fn open_input(
+    device: &Device,
+    config: &SupportedStreamConfig,
+    failed: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    capture: Arc<Mutex<Capture>>,
+) -> Result<Stream> {
+    // The callback only hands samples over; encoding happens in its own thread,
+    // which ends when the stream and with it the sender is dropped.
+    let (sender, receiver) = sync_channel::<Vec<f32>>(64);
+    let stream = for_format!(
+        config.sample_format(),
+        input_stream(device, config, failed, sender)
+    )?;
+    std::thread::Builder::new()
+        .name("capture".into())
+        .spawn(move || capture_loop(receiver, &shared, &capture))?;
+    Ok(stream)
+}
+
+fn input_stream<T>(
+    device: &Device,
+    config: &SupportedStreamConfig,
+    failed: Arc<AtomicBool>,
+    sender: std::sync::mpsc::SyncSender<Vec<f32>>,
+) -> Result<Stream>
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let channels = config.channels() as usize;
+    let mut resampler = Resampler::new(config.sample_rate().0, SAMPLE_RATE);
+    Ok(device.build_input_stream(
+        &config.config(),
+        move |data: &[T], _| {
+            let mut mono = Vec::with_capacity(data.len() / channels * 2);
+            for frame in data.chunks_exact(channels) {
+                let sum: f32 = frame.iter().map(|s| f32::from_sample(*s)).sum();
+                resampler.push(sum / channels as f32, |s| mono.push(s));
+            }
+            let _ = sender.try_send(mono);
+        },
+        move |_| failed.store(true, Relaxed),
+        None,
+    )?)
+}
+
+fn capture_loop(receiver: Receiver<Vec<f32>>, shared: &Shared, capture: &Mutex<Capture>) {
+    while let Ok(samples) = receiver.recv() {
+        let (gate, denoise) = {
+            let s = shared.settings.lock().unwrap();
+            let gate = if shared.muted.load(Relaxed) || shared.deafened.load(Relaxed) {
+                Gate::Closed
+            } else {
+                match s.talk_mode {
+                    TalkMode::PushToTalk => Gate::PushToTalk {
+                        pressed: shared.talk_button.load(Relaxed)
+                            || (!shared.binding.load(Relaxed) && hotkey::is_down(s.talk_key)),
+                    },
+                    TalkMode::VoiceActivation => Gate::VoiceActivation {
+                        threshold_db: s.threshold_db,
+                    },
+                }
+            };
+            (gate, s.noise_suppression)
+        };
+        let session = shared.session.lock().unwrap().clone();
+        let mut capture = capture.lock().unwrap();
+        capture.push(&samples, gate, denoise, |seq, opus| {
+            if let Some(session) = &session {
+                session.send_voice(seq, opus);
+            }
+        });
+        shared.sending.store(capture.is_sending(), Relaxed);
+        shared.level_db.set(capture.level_db());
+    }
+    shared.sending.store(false, Relaxed);
+    shared.level_db.set(-100.0);
+}
+
+fn open_output(
+    device: &Device,
+    config: &SupportedStreamConfig,
+    failed: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+) -> Result<Stream> {
+    for_format!(
+        config.sample_format(),
+        output_stream(device, config, failed, shared)
+    )
+}
+
+fn output_stream<T>(
+    device: &Device,
+    config: &SupportedStreamConfig,
+    failed: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+) -> Result<Stream>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let channels = config.channels() as usize;
+    let mut resampler = Resampler::new(SAMPLE_RATE, config.sample_rate().0);
+    Ok(device.build_output_stream(
+        &config.config(),
+        move |data: &mut [T], _| {
+            let volume = if shared.deafened.load(Relaxed) {
+                0.0
+            } else {
+                shared.settings.lock().unwrap().volume
+            };
+            let mut mixer = shared.mixer.lock().unwrap();
+            for frame in data.chunks_mut(channels) {
+                let s = resampler.next(|| mixer.next_sample()) * volume;
+                // Surround devices: front left and right only, not the subwoofer and the rest.
+                let front = channels.min(2);
+                frame[..front].fill(T::from_sample(s.clamp(-1.0, 1.0)));
+                frame[front..].fill(T::EQUILIBRIUM);
+            }
+        },
+        move |_| failed.store(true, Relaxed),
+        None,
+    )?)
+}

@@ -1,0 +1,73 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod audio;
+mod controller;
+mod hotkey;
+mod settings;
+
+use std::{io::Write, process::ExitCode};
+
+use eframe::egui;
+use voxden_proto::APP_NAME;
+
+fn main() -> ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--list-audio") {
+        print!("{}", audio::describe_devices());
+        return ExitCode::SUCCESS;
+    }
+    log_panics();
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_inner_size([420.0, 620.0])
+            .with_min_inner_size([360.0, 420.0]),
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx)?))),
+    );
+    if let Err(e) = result {
+        fatal(&format!("{APP_NAME} could not start: {e}"));
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+/// The release build has no console, so a crash would otherwise leave no trace.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let path = settings::config_dir().join("crash.log");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{} {info}", env!("CARGO_PKG_VERSION"));
+        }
+        default(info);
+    }));
+}
+
+fn fatal(text: &str) {
+    eprintln!("{text}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (text, title) = (wide(text), wide(APP_NAME));
+        // SAFETY: both strings are NUL-terminated and live until the call returns.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_ICONERROR,
+            )
+        };
+    }
+}

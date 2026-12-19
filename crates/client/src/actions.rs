@@ -7,7 +7,7 @@ use voxden_core::room::Room;
 use voxden_proto::ChannelId;
 use voxden_remote::Action;
 
-use crate::{controller::Shared, settings::TalkMode};
+use crate::{controller::Shared, settings::TalkMode, sounds::Sound};
 
 /// All that exist once; `Channel` exists per channel.
 pub const FIXED: [Action; 6] = [
@@ -35,12 +35,22 @@ pub fn perform(action: &Action, shared: &Shared) {
     match action {
         Action::Talk => {}
         Action::ToggleMicrophone => {
-            let deafened = shared.deafened.load(Relaxed);
-            shared.set_status(!shared.muted.load(Relaxed), deafened);
+            let muted = !shared.muted.load(Relaxed);
+            shared.set_status(muted, shared.deafened.load(Relaxed));
+            shared.play(if muted {
+                Sound::MicrophoneMuted
+            } else {
+                Sound::MicrophoneOn
+            });
         }
         Action::ToggleSpeakers => {
-            let muted = shared.muted.load(Relaxed);
-            shared.set_status(muted, !shared.deafened.load(Relaxed));
+            let deafened = !shared.deafened.load(Relaxed);
+            shared.set_status(shared.muted.load(Relaxed), deafened);
+            shared.play(if deafened {
+                Sound::SpeakersMuted
+            } else {
+                Sound::SpeakersOn
+            });
         }
         Action::ToggleTalkMode => {
             let mut settings = shared.settings.lock().unwrap();

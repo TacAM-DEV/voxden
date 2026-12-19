@@ -680,8 +680,10 @@ impl App {
                 ui.label("Appearance");
                 self.appearance_choice(ui);
                 ui.separator();
-                let text = "Sounds when somebody connects or changes the channel";
+                let text = "Sounds for connections, channel changes and muting";
                 ui.checkbox(&mut self.settings.sounds, text);
+                let text = "Click when you or others start and stop talking";
+                ui.checkbox(&mut self.settings.talk_clicks, text);
             }
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),

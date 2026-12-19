@@ -176,9 +176,19 @@ impl Shared {
         }
     }
 
-    fn play(&self, sound: Sound) {
-        if self.settings.lock().unwrap().sounds {
-            self.mixer.lock().unwrap().play(sound.samples());
+    pub fn play(&self, sound: Sound) {
+        let wanted = {
+            let settings = self.settings.lock().unwrap();
+            match sound {
+                Sound::TalkStart | Sound::TalkEnd => settings.talk_clicks,
+                _ => settings.sounds,
+            }
+        };
+        // With muted speakers only the answer to muting them can be heard.
+        let audible = sound == Sound::SpeakersMuted || !self.deafened.load(Relaxed);
+        if wanted && audible {
+            let mut mixer = self.mixer.lock().unwrap();
+            mixer.play(sound.samples(), sound.is_urgent());
         }
     }
 
@@ -192,7 +202,13 @@ impl Shared {
         };
         if me.channel == sender.channel {
             let volume = self.settings.lock().unwrap().user_volume(&sender.nick);
-            self.mixer.lock().unwrap().push(packet, volume);
+            let change = self.mixer.lock().unwrap().push(packet, volume);
+            // Not for the echo of our own voice.
+            match change.filter(|_| sender.id != me.id) {
+                Some(true) => self.play(Sound::TalkStart),
+                Some(false) => self.play(Sound::TalkEnd),
+                None => {}
+            }
         }
     }
 }
@@ -231,12 +247,23 @@ impl Controller {
                 end = stay_connected(&shared, &ctx, options) => end,
                 _ = cancel.notified() => Phase::Offline { error: None },
             };
-            if let Some(session) = shared.drop_session() {
+            let session = shared.drop_session();
+            let was_connected =
+                session.is_some() || matches!(*shared.phase.lock().unwrap(), Phase::Reconnecting);
+            if let Some(session) = session {
                 session.disconnect();
             }
             match &end {
-                Phase::Offline { error: Some(e) } => shared.log(LogKind::Error, e.as_str()),
-                Phase::Offline { error: None } => shared.log(LogKind::Info, "Disconnected"),
+                Phase::Offline { error: Some(e) } => {
+                    shared.log(LogKind::Error, e.as_str());
+                    shared.play(Sound::Error);
+                }
+                Phase::Offline { error: None } => {
+                    shared.log(LogKind::Info, "Disconnected");
+                    if was_connected {
+                        shared.play(Sound::Disconnected);
+                    }
+                }
                 _ => {}
             }
             *shared.phase.lock().unwrap() = end;
@@ -277,6 +304,7 @@ async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOp
         shared.drop_session();
         *shared.phase.lock().unwrap() = Phase::Reconnecting;
         shared.log(LogKind::Error, format!("{reason}, reconnecting…"));
+        shared.play(Sound::ConnectionLost);
         ctx.request_repaint();
 
         let mut attempt = 0;

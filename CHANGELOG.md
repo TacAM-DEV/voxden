@@ -24,5 +24,7 @@ Each user's volume can be set from 0 to 200 %.
 
 A Stream Deck plugin offers all hotkey actions as keys that show the state.
 
-Short sounds tell when you or others connect, when you switch the channel and when
-somebody joins or leaves yours (*Settings > General* turns them off).
+Short sounds tell when you or others connect or disconnect, when the connection is lost or
+fails, when you switch the channel or somebody joins or leaves yours, when you mute or
+unmute, and when you talk while muted. Clicks for the start and end of talking are off at
+first. *Settings > General* has a switch for each.

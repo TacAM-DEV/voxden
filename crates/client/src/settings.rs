@@ -38,8 +38,10 @@ pub struct Settings {
     pub noise_suppression: bool,
     pub volume: f32,
     pub appearance: Appearance,
-    /// Tones when somebody connects or changes the channel.
+    /// Tones for what happens on the server and for muting.
     pub sounds: bool,
+    /// Clicks when somebody starts and stops talking.
+    pub talk_clicks: bool,
     /// Nickname to volume, without those at 100 %.
     pub user_volumes: BTreeMap<String, f32>,
     /// Address to certificate fingerprint of servers the user trusts.
@@ -63,6 +65,7 @@ impl Default for Settings {
             volume: 1.0,
             appearance: Appearance::System,
             sounds: true,
+            talk_clicks: false,
             user_volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),
         }

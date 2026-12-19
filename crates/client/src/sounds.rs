@@ -9,14 +9,31 @@ use voxden_proto::{ServerMsg, SAMPLE_RATE};
 pub enum Sound {
     /// You are connected to a server, also after a lost connection.
     Connected,
+    /// You left the server.
+    Disconnected,
+    /// The connection broke.
+    ConnectionLost,
+    /// Connecting failed.
+    Error,
     /// Somebody else connected to the server, in whatever channel.
     UserConnected,
+    /// Somebody else left the server, from whatever channel.
+    UserDisconnected,
     /// You switched to another channel.
     Switched,
     /// Somebody who was already on the server came into your channel.
     Joined,
-    /// Somebody left your channel.
+    /// Somebody went from your channel to another one.
     Left,
+    MicrophoneMuted,
+    MicrophoneOn,
+    SpeakersMuted,
+    SpeakersOn,
+    /// You talk, but nobody hears it.
+    TalkingWhileMuted,
+    /// You or somebody in your channel starts talking.
+    TalkStart,
+    TalkEnd,
 }
 
 impl Sound {
@@ -28,7 +45,7 @@ impl Sound {
             ServerMsg::UserMoved { id, .. } if *id == room.my_id => return Some(Self::Switched),
             ServerMsg::UserMoved { id, channel } => (channel_of(*id), Some(*channel)),
             ServerMsg::UserJoined(_) => return Some(Self::UserConnected),
-            ServerMsg::UserLeft { id } => (channel_of(*id), None),
+            ServerMsg::UserLeft { .. } => return Some(Self::UserDisconnected),
             _ => return None,
         };
         match (from == Some(mine), to == Some(mine)) {
@@ -38,20 +55,49 @@ impl Sound {
         }
     }
 
+    /// Answers to what the user does and bad news replace a sound that is still playing.
+    /// The others are skipped then, so that many changes at once do not pile up.
+    pub fn is_urgent(self) -> bool {
+        !matches!(
+            self,
+            Self::UserConnected
+                | Self::UserDisconnected
+                | Self::Switched
+                | Self::Joined
+                | Self::Left
+                | Self::TalkStart
+                | Self::TalkEnd
+        )
+    }
+
     /// 48 kHz mono samples.
     pub fn samples(self) -> Vec<f32> {
         let notes: &[f32] = match self {
             Self::Connected => &[440.0, 587.3, 880.0],
+            Self::Disconnected => &[880.0, 587.3, 440.0],
+            Self::ConnectionLost => &[440.0, 311.1, 220.0],
+            Self::Error => &[220.0, 220.0],
+            Self::UserDisconnected => &[392.0, 392.0],
+            Self::MicrophoneMuted => &[523.3, 349.2],
+            Self::MicrophoneOn => &[349.2, 523.3],
+            Self::SpeakersMuted => &[392.0, 261.6],
+            Self::SpeakersOn => &[261.6, 392.0],
+            Self::TalkingWhileMuted => &[987.8, 987.8, 987.8],
+            Self::TalkStart => &[1175.0],
+            Self::TalkEnd => &[784.0],
             Self::UserConnected => &[659.3, 659.3],
             Self::Switched => &[587.3, 880.0],
             Self::Joined => &[659.3],
             Self::Left => &[392.0],
         };
         const NOTE_SECONDS: f32 = 0.09;
-        const FADE_SECONDS: f32 = 0.18;
         const LOUDNESS: f32 = 0.15;
+        let (fade_seconds, decay) = match self {
+            Self::TalkStart | Self::TalkEnd => (0.05, 60.0),
+            _ => (0.18, 16.0),
+        };
         let rate = SAMPLE_RATE as f32;
-        let seconds = NOTE_SECONDS * notes.len() as f32 + FADE_SECONDS;
+        let seconds = NOTE_SECONDS * notes.len() as f32 + fade_seconds;
         let sample = |i: usize| {
             let now = i as f32 / rate;
             let note = |(n, hz): (usize, &f32)| {
@@ -60,7 +106,7 @@ impl Sound {
                     return 0.0;
                 }
                 // A fast start without a click, then it rings out.
-                let level = (t / 0.004).min(1.0) * (-t * 16.0).exp();
+                let level = (t / 0.004).min(1.0) * (-t * decay).exp();
                 level * ((t * hz * TAU).sin() + 0.25 * (t * hz * 2.0 * TAU).sin())
             };
             let end = ((seconds - now) / 0.02).min(1.0);
@@ -99,20 +145,37 @@ mod tests {
             let connected = ServerMsg::UserJoined(user(4, channel));
             assert_eq!(sound(connected), Some(Sound::UserConnected));
         }
-        assert_eq!(sound(ServerMsg::UserLeft { id: 2 }), Some(Sound::Left));
-        assert_eq!(sound(ServerMsg::UserLeft { id: 3 }), None);
+        for id in [2, 3] {
+            let left = ServerMsg::UserLeft { id };
+            assert_eq!(sound(left), Some(Sound::UserDisconnected));
+        }
     }
 
     #[test]
     fn short_quiet_and_without_clicks() {
-        for sound in [
-            Sound::Connected,
-            Sound::UserConnected,
-            Sound::Switched,
-            Sound::Joined,
-            Sound::Left,
-        ] {
+        use Sound::*;
+        let all = [
+            Connected,
+            Disconnected,
+            ConnectionLost,
+            Error,
+            UserConnected,
+            UserDisconnected,
+            Switched,
+            Joined,
+            Left,
+            MicrophoneMuted,
+            MicrophoneOn,
+            SpeakersMuted,
+            SpeakersOn,
+            TalkingWhileMuted,
+            TalkStart,
+            TalkEnd,
+        ];
+        for (i, sound) in all.into_iter().enumerate() {
             let samples = sound.samples();
+            let same = |other: &Sound| other.samples() == samples;
+            assert!(!all[i + 1..].iter().any(same), "{sound:?} is not unique");
             assert!(samples.len() < SAMPLE_RATE as usize / 2);
             let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             assert!((0.05..0.3).contains(&peak), "{sound:?}: {peak}");

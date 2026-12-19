@@ -11,6 +11,8 @@ struct Speaker {
     jitter: JitterBuffer,
     decoder: Decoder,
     volume: f32,
+    talking: bool,
+    newest: u32,
 }
 
 #[derive(Default)]
@@ -19,34 +21,62 @@ pub struct Mixer {
     ready: VecDeque<f32>,
     /// A sound of the program itself, played on top of the voices.
     sound: VecDeque<f32>,
+    /// Plays only sounds, no voices.
+    pub voices_muted: bool,
 }
 
 impl Mixer {
     /// `volume` is the gain for this speaker, 1.0 leaves the voice as it is.
-    pub fn push(&mut self, packet: VoicePacket, volume: f32) {
+    /// Returns whether the speaker starts (`true`) or stops talking with this packet.
+    pub fn push(&mut self, packet: VoicePacket, volume: f32) -> Option<bool> {
         let speaker = match self.speakers.entry(packet.sender) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 let Ok(decoder) = Decoder::new(SAMPLE_RATE, Channels::Mono) else {
-                    return;
+                    return None;
                 };
                 entry.insert(Speaker {
                     jitter: JitterBuffer::default(),
                     decoder,
                     volume,
+                    talking: false,
+                    newest: packet.seq.wrapping_sub(1),
                 })
             }
         };
         speaker.volume = volume;
+        // A packet that was overtaken by the end is not a new start.
+        let newer = packet.seq.wrapping_sub(speaker.newest) as i32 > 0;
+        let talking = !packet.is_end();
+        let change = newer && talking != speaker.talking;
+        if newer {
+            speaker.newest = packet.seq;
+            speaker.talking = talking;
+        }
         speaker.jitter.push(packet);
+        change.then_some(talking)
     }
 
-    /// Plays 48 kHz mono samples; ignored while another sound is still playing,
-    /// so that many changes at once do not pile up.
-    pub fn play(&mut self, samples: Vec<f32>) {
-        if self.sound.is_empty() {
-            self.sound = samples.into();
+    /// Plays 48 kHz mono samples; while another sound is still playing it is
+    /// ignored, or replaces that one if it is `urgent`.
+    pub fn play(&mut self, samples: Vec<f32>, urgent: bool) {
+        const FADE: usize = 240;
+        if !urgent && !self.sound.is_empty() {
+            return;
         }
+        let old = std::mem::replace(&mut self.sound, samples.into());
+        // Fade the old one out instead of cutting it off with a click.
+        for (i, (new, old)) in self.sound.iter_mut().zip(old).take(FADE).enumerate() {
+            *new += old * (1.0 - i as f32 / FADE as f32);
+        }
+    }
+
+    pub fn has_sound(&self) -> bool {
+        !self.sound.is_empty()
+    }
+
+    pub fn stop_sound(&mut self) {
+        self.sound.clear();
     }
 
     pub fn remove(&mut self, id: UserId) {
@@ -71,7 +101,8 @@ impl Mixer {
             self.mix_frame();
         }
         let sound = self.sound.pop_front().unwrap_or(0.0);
-        soft_limit(self.ready.pop_front().unwrap_or(0.0) + sound)
+        let voices = self.ready.pop_front().unwrap_or(0.0);
+        soft_limit(sound + if self.voices_muted { 0.0 } else { voices })
     }
 
     fn mix_frame(&mut self) {
@@ -134,11 +165,37 @@ mod tests {
     #[test]
     fn sounds_play_once_and_survive_a_channel_change() {
         let mut mixer = Mixer::default();
-        mixer.play(vec![0.1, 0.2]);
-        mixer.play(vec![0.3, 0.3]);
+        mixer.play(vec![0.1, 0.2], false);
+        mixer.play(vec![0.3, 0.3], false);
         mixer.clear();
         let out: Vec<f32> = (0..3).map(|_| mixer.next_sample()).collect();
         assert_eq!(out, [0.1, 0.2, 0.0]);
+        mixer.play(vec![0.1; 1000], false);
+        mixer.play(vec![0.3; 1000], true);
+        assert_eq!(mixer.next_sample(), 0.4);
+        assert_eq!((0..999).map(|_| mixer.next_sample()).last(), Some(0.3));
+        assert!(!mixer.has_sound());
+    }
+
+    #[test]
+    fn notices_who_starts_and_stops() {
+        let mut mixer = Mixer::default();
+        let mut push = |seq, end: bool| {
+            let opus = if end { Vec::new() } else { vec![1; 10] };
+            mixer.push(
+                VoicePacket {
+                    sender: 1,
+                    seq,
+                    opus,
+                },
+                1.0,
+            )
+        };
+        assert_eq!(push(5, false), Some(true));
+        assert_eq!(push(6, false), None);
+        assert_eq!(push(8, true), Some(false));
+        assert_eq!(push(7, false), None, "late");
+        assert_eq!(push(9, false), Some(true));
     }
 
     #[test]

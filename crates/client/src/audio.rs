@@ -22,7 +22,7 @@ use voxden_core::{
 };
 use voxden_proto::SAMPLE_RATE;
 
-use crate::{controller::Shared, settings::TalkMode};
+use crate::{controller::Shared, settings::TalkMode, sounds::Sound};
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(200);
 /// How often to look for a new default device, and the pause after a failure.
@@ -59,6 +59,7 @@ struct Slot {
     direction: Direction,
     open: Option<Open>,
     next_check: Instant,
+    needed_until: Instant,
     wanted: Option<String>,
 }
 
@@ -74,6 +75,7 @@ impl Slot {
             direction,
             open: None,
             next_check: Instant::now(),
+            needed_until: Instant::now(),
             wanted: None,
         }
     }
@@ -83,8 +85,19 @@ impl Slot {
         shared: &Shared,
         open: impl FnOnce(&Device, &SupportedStreamConfig, Arc<AtomicBool>) -> Result<Stream>,
     ) {
-        // The microphone is only open while connected.
-        if !shared.is_online() {
+        // The microphone is only open while connected, the speakers also for the sounds
+        // around it.
+        let online = shared.is_online();
+        let sound = self.direction == Direction::Output && shared.mixer.lock().unwrap().has_sound();
+        if online || sound {
+            // Let the device play what it already has before it is closed.
+            self.needed_until = Instant::now() + Duration::from_secs(1);
+        }
+        let needed = match self.direction {
+            Direction::Input => online,
+            Direction::Output => Instant::now() < self.needed_until,
+        };
+        if !needed {
             self.open = None;
             self.next_check = Instant::now();
             return;
@@ -109,6 +122,10 @@ impl Slot {
         self.next_check = Instant::now() + DEVICE_INTERVAL;
 
         let result = self.reopen_if_needed(open);
+        if result.is_err() && self.direction == Direction::Output {
+            // It would come much later, when it means nothing any more.
+            shared.mixer.lock().unwrap().stop_sound();
+        }
         let error = match self.direction {
             Direction::Input => &shared.input_error,
             Direction::Output => &shared.output_error,
@@ -272,25 +289,50 @@ where
     )?)
 }
 
+/// Notices when the user talks although the microphone is muted.
+#[derive(Default)]
+struct MutedWarning {
+    talked: f32,
+    pause: f32,
+}
+
+impl MutedWarning {
+    /// Returns whether to warn now: after a moment of talking, but not all the time.
+    fn update(&mut self, talking: bool, seconds: f32) -> bool {
+        const AFTER_SECONDS: f32 = 0.5;
+        const PAUSE_SECONDS: f32 = 15.0;
+        self.pause = (self.pause - seconds).max(0.0);
+        // Gaps between words do not start it all over.
+        let change = if talking { seconds } else { -seconds };
+        self.talked = (self.talked + change).clamp(0.0, AFTER_SECONDS);
+        let warn = self.talked >= AFTER_SECONDS && self.pause == 0.0;
+        if warn {
+            self.talked = 0.0;
+            self.pause = PAUSE_SECONDS;
+        }
+        warn
+    }
+}
+
 fn capture_loop(receiver: Receiver<Vec<f32>>, shared: &Shared, capture: &Mutex<Capture>) {
+    let mut warning = MutedWarning::default();
+    let mut was_sending = false;
     while let Ok(samples) = receiver.recv() {
-        let (gate, denoise) = {
+        let (gate, open_gate, denoise) = {
             let s = shared.settings.lock().unwrap();
-            let gate = if shared.muted.load(Relaxed) || shared.deafened.load(Relaxed) {
-                Gate::Closed
-            } else {
-                match s.talk_mode {
-                    TalkMode::PushToTalk => Gate::PushToTalk {
-                        pressed: shared.talk_button.load(Relaxed)
-                            || shared.talk_key.load(Relaxed)
-                            || shared.talk_remote.load(Relaxed),
-                    },
-                    TalkMode::VoiceActivation => Gate::VoiceActivation {
-                        threshold_db: s.threshold_db,
-                    },
-                }
+            let open_gate = match s.talk_mode {
+                TalkMode::PushToTalk => Gate::PushToTalk {
+                    pressed: shared.talk_button.load(Relaxed)
+                        || shared.talk_key.load(Relaxed)
+                        || shared.talk_remote.load(Relaxed),
+                },
+                TalkMode::VoiceActivation => Gate::VoiceActivation {
+                    threshold_db: s.threshold_db,
+                },
             };
-            (gate, s.noise_suppression)
+            let muted = shared.muted.load(Relaxed) || shared.deafened.load(Relaxed);
+            let gate = if muted { Gate::Closed } else { open_gate };
+            (gate, open_gate, s.noise_suppression)
         };
         let session = shared.session.lock().unwrap().clone();
         let mut capture = capture.lock().unwrap();
@@ -299,8 +341,28 @@ fn capture_loop(receiver: Receiver<Vec<f32>>, shared: &Shared, capture: &Mutex<C
                 session.send_voice(seq, opus);
             }
         });
-        shared.sending.store(capture.is_sending(), Relaxed);
-        shared.level_db.set(capture.level_db());
+        let (sending, level_db) = (capture.is_sending(), capture.level_db());
+        drop(capture);
+        shared.sending.store(sending, Relaxed);
+        shared.level_db.set(level_db);
+
+        if sending != was_sending {
+            was_sending = sending;
+            shared.play(if sending {
+                Sound::TalkStart
+            } else {
+                Sound::TalkEnd
+            });
+        }
+        let would_send = match open_gate {
+            Gate::Closed => false,
+            Gate::PushToTalk { pressed } => pressed,
+            Gate::VoiceActivation { threshold_db } => level_db >= threshold_db,
+        };
+        let seconds = samples.len() as f32 / SAMPLE_RATE as f32;
+        if warning.update(gate == Gate::Closed && would_send, seconds) {
+            shared.play(Sound::TalkingWhileMuted);
+        }
     }
     shared.sending.store(false, Relaxed);
     shared.level_db.set(-100.0);
@@ -332,12 +394,9 @@ where
     Ok(device.build_output_stream(
         &config.config(),
         move |data: &mut [T], _| {
-            let volume = if shared.deafened.load(Relaxed) {
-                0.0
-            } else {
-                shared.settings.lock().unwrap().volume
-            };
+            let volume = shared.settings.lock().unwrap().volume;
             let mut mixer = shared.mixer.lock().unwrap();
+            mixer.voices_muted = shared.deafened.load(Relaxed);
             for frame in data.chunks_mut(channels) {
                 let s = resampler.next(|| mixer.next_sample()) * volume;
                 // Surround devices: front left and right only, not the subwoofer and the rest.
@@ -349,4 +408,23 @@ where
         move |_| failed.store(true, Relaxed),
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warns_when_talking_while_muted() {
+        let mut warning = MutedWarning::default();
+        let mut run = |talking, seconds: f32| {
+            let steps = (seconds / 0.02) as usize;
+            (0..steps).filter(|_| warning.update(talking, 0.02)).count()
+        };
+        assert_eq!(run(true, 0.3), 0, "a cough");
+        assert_eq!(run(false, 5.0), 0);
+        assert_eq!(run(true, 2.0), 1);
+        assert_eq!(run(true, 10.0), 0, "not all the time");
+        assert_eq!(run(true, 10.0), 1);
+    }
 }

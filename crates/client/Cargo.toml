@@ -18,5 +18,8 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }
 
+[target.'cfg(not(windows))'.dependencies]
+x11rb = { version = "0.13", features = ["xinput"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

@@ -17,7 +17,7 @@ use voxden_core::{
 };
 use voxden_proto::ServerMsg;
 
-use crate::settings::Settings;
+use crate::settings::{Settings, TalkMode};
 
 #[derive(Debug, Clone)]
 pub enum Phase {
@@ -73,8 +73,14 @@ pub struct Shared {
     pub deafened: AtomicBool,
     /// The talk button in the window is held down.
     pub talk_button: AtomicBool,
-    /// A new push-to-talk key is being chosen, so ignore the old one.
-    pub binding: AtomicBool,
+    /// The hotkey for talking is held down.
+    pub talk_key: AtomicBool,
+    /// A new hotkey is being chosen, so ignore them all.
+    pub recording: AtomicBool,
+    /// The user types into a text field of the window, so only talking may react to keys.
+    pub typing: AtomicBool,
+    /// Changed by a hotkey; the window takes it over into its settings.
+    pub new_talk_mode: Mutex<Option<TalkMode>>,
 
     // Written by the audio threads for display.
     pub sending: AtomicBool,
@@ -97,7 +103,10 @@ impl Shared {
             muted: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
             talk_button: AtomicBool::new(false),
-            binding: AtomicBool::new(false),
+            talk_key: AtomicBool::new(false),
+            recording: AtomicBool::new(false),
+            typing: AtomicBool::new(false),
+            new_talk_mode: Mutex::default(),
             sending: AtomicBool::new(false),
             level_db,
             input_error: Mutex::default(),

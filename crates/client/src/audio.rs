@@ -22,7 +22,7 @@ use voxden_core::{
 };
 use voxden_proto::SAMPLE_RATE;
 
-use crate::{controller::Shared, hotkey, settings::TalkMode};
+use crate::{controller::Shared, settings::TalkMode};
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(200);
 /// How often to look for a new default device, and the pause after a failure.
@@ -281,8 +281,7 @@ fn capture_loop(receiver: Receiver<Vec<f32>>, shared: &Shared, capture: &Mutex<C
             } else {
                 match s.talk_mode {
                     TalkMode::PushToTalk => Gate::PushToTalk {
-                        pressed: shared.talk_button.load(Relaxed)
-                            || (!shared.binding.load(Relaxed) && hotkey::is_down(s.talk_key)),
+                        pressed: shared.talk_button.load(Relaxed) || shared.talk_key.load(Relaxed),
                     },
                     TalkMode::VoiceActivation => Gate::VoiceActivation {
                         threshold_db: s.threshold_db,

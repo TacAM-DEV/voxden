@@ -9,3 +9,7 @@ activation, mute, deafen, noise suppression and an echo test channel.
 
 The client has a classic layout: menu, tool bar, server tree, details, event log and
 status bar, with a light and a dark theme. VoxDen has a logo.
+
+Hotkeys can be chosen for push to talk, muting, the talk mode and changing the channel,
+also as key combinations. They work on Linux (X11) too, and `build-linux.sh` builds the
+Linux client.

@@ -5,7 +5,9 @@
 Self-hosted voice chat for small groups, written in Rust: one server, one small
 desktop client. **Status: first prototype (0.1.0).**
 
-- Channels, push to talk (works while a game has the focus) or voice activation
+- Channels, push to talk or voice activation
+- Hotkeys that work while a game has the focus
+- Client and server for Windows and Linux
 - Mute, deafen, noise suppression, choice of microphone and speakers
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
@@ -24,6 +26,16 @@ VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
 3. Double-click **Echo test**, hold the talk key (mouse button 4, see *Settings*) and speak:
    you hear yourself.
 
+## Hotkeys
+
+*Settings > Hotkeys*: push to talk, mute microphone, mute speakers, switch between push
+to talk and voice activation, next and previous channel, and switching to a certain
+channel. A hotkey is one key, a mouse button or a combination such as Ctrl + M.
+
+<p align="center"><img src="docs/images/hotkeys.png" alt="The hotkey settings with a key or combination for each action" width="820"></p>
+
+VoxDen only looks at the keys, so the game gets them as well.
+
 ## Run a server
 
 Linux, in a container (only Docker is needed):
@@ -38,7 +50,7 @@ The container starts again after a crash or a reboot. If the server runs in WSL,
 to the printed address, not to `127.0.0.1`: Windows does not forward UDP from there to
 WSL. The address can change when WSL restarts, and other PCs cannot reach it.
 
-Windows, without Docker: `voxden-server.exe [DATA_DIR]`.
+Without Docker: `voxden-server [DATA_DIR]`.
 
 Clients need **UDP port 9990**: open it in the firewall and forward it in the router.
 
@@ -57,15 +69,16 @@ docker compose cp voxden-server.toml voxden:/data/ && docker compose restart
 
 ## Client files
 
-`%APPDATA%\VoxDen\settings.json` holds the settings and the trusted fingerprints. The
+`%APPDATA%\VoxDen\settings.json` (Linux: `~/.config/VoxDen/settings.json`) holds the settings and the trusted fingerprints. The
 password is not stored. If the client crashes, the reason is in `crash.log` next to it.
 
 ## Known limits
 
 - No echo cancellation: use a headset.
-- Push to talk does not see keys while a program running **as administrator** has the
+- Windows: hotkeys do not work while a program running **as administrator** has the
   focus, unless VoxDen runs as administrator too.
-- The global key is Windows only; on Linux use the button or voice activation.
+- Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
+  are) has the focus; otherwise use the button or voice activation.
 - No permissions, text chat, volume per user, automatic reconnect or updates yet.
 - The programs are not signed, so Windows SmartScreen warns on the first start.
 
@@ -77,6 +90,7 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 ./dev.sh cargo test --workspace
 ./dev.sh cargo clippy --workspace --all-targets -- -D warnings
 ./build-windows.sh         # dist/windows/voxden.exe and voxden-server.exe
+./build-linux.sh           # dist/linux/voxden and voxden-server
 ```
 
 `assets/render.sh` renders the PNG and the Windows icon after a change of `assets/logo.svg`.
@@ -86,7 +100,7 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 | `crates/proto` | Wire protocol: control messages and voice packets |
 | `crates/server` | Server: users, channels, relaying voice (never decodes it) |
 | `crates/core` | Client without window and sound card: connection, Opus, jitter buffer, mixing |
-| `crates/client` | Desktop client: window (egui), sound cards (cpal), push-to-talk key |
+| `crates/client` | Desktop client: window (egui), sound cards (cpal), hotkeys |
 
 `crates/core/tests/end_to_end.rs` runs real clients against a real server over localhost.
 `cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD] [NICK]` joins a

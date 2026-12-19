@@ -1,8 +1,17 @@
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 use voxden_core::net::with_default_port;
 use voxden_proto::APP_NAME;
+
+use crate::{
+    actions::Action,
+    hotkey::{Hotkey, DEFAULT_TALK_KEY},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TalkMode {
@@ -20,8 +29,7 @@ pub struct Settings {
     pub input_device: Option<String>,
     pub output_device: Option<String>,
     pub talk_mode: TalkMode,
-    /// Windows virtual-key code.
-    pub talk_key: u16,
+    pub hotkeys: Vec<Hotkey>,
     pub threshold_db: f32,
     pub noise_suppression: bool,
     pub volume: f32,
@@ -38,7 +46,10 @@ impl Default for Settings {
             input_device: None,
             output_device: None,
             talk_mode: TalkMode::PushToTalk,
-            talk_key: crate::hotkey::DEFAULT_KEY,
+            hotkeys: vec![Hotkey {
+                action: Action::Talk,
+                keys: [DEFAULT_TALK_KEY].into(),
+            }],
             threshold_db: -45.0,
             noise_suppression: true,
             volume: 1.0,
@@ -68,6 +79,18 @@ impl Settings {
         fs::write(&temp, serde_json::to_string_pretty(self)?)?;
         fs::rename(temp, path)?;
         Ok(())
+    }
+
+    pub fn keys(&self, action: &Action) -> Option<&BTreeSet<u16>> {
+        let hotkey = self.hotkeys.iter().find(|h| h.action == *action)?;
+        (!hotkey.keys.is_empty()).then_some(&hotkey.keys)
+    }
+
+    pub fn set_keys(&mut self, action: Action, keys: BTreeSet<u16>) {
+        match self.hotkeys.iter_mut().find(|h| h.action == action) {
+            Some(hotkey) => hotkey.keys = keys,
+            None => self.hotkeys.push(Hotkey { action, keys }),
+        }
     }
 
     pub fn trusted(&self, address: &str) -> Option<String> {

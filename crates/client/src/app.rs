@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     sync::{atomic::Ordering::Relaxed, Arc},
     time::Duration,
 };
@@ -11,10 +12,12 @@ use voxden_core::{net::ConnectOptions, room::Room};
 use voxden_proto::{Channel, ChannelId, User, UserId, APP_NAME, MAX_NICK_CHARS};
 
 use crate::{
+    actions::Action,
     audio::{self, Direction},
     controller::{Controller, LogKind, Phase, Shared},
-    hotkey::{self, Binding},
+    hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
+    keys::Keyboard,
     settings::{Settings, TalkMode},
     theme::{self, bold, palette},
 };
@@ -25,6 +28,12 @@ enum Selection {
     Server,
     Channel(ChannelId),
     User(UserId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Voice,
+    Hotkeys,
 }
 
 pub struct App {
@@ -38,6 +47,11 @@ pub struct App {
     selection: Selection,
     show_connect: bool,
     show_settings: bool,
+    settings_tab: SettingsTab,
+    /// The hotkey that is being chosen right now.
+    recording: Option<(Action, Recorder)>,
+    /// `None` if the system does not tell which keys are down.
+    keyboard: Option<Keyboard>,
     show_about: bool,
     inputs: Vec<String>,
     outputs: Vec<String>,
@@ -61,6 +75,7 @@ impl App {
             egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
         let shared = Shared::new(settings.clone());
         audio::spawn(shared.clone())?;
+        hotkey::spawn(shared.clone(), ctx.clone())?;
         Ok(Self {
             controller: Controller::new(shared.clone(), ctx.clone())?,
             shared,
@@ -72,6 +87,9 @@ impl App {
             selection: Selection::Server,
             show_connect: true,
             show_settings: false,
+            settings_tab: SettingsTab::Voice,
+            recording: None,
+            keyboard: Keyboard::open(),
             show_about: false,
             inputs: Vec::new(),
             outputs: Vec::new(),
@@ -108,18 +126,6 @@ impl App {
         self.show_settings = true;
         self.inputs = audio::device_names(Direction::Input);
         self.outputs = audio::device_names(Direction::Output);
-    }
-
-    fn toggle_muted(&self) {
-        let deafened = self.shared.deafened.load(Relaxed);
-        let muted = self.shared.muted.load(Relaxed);
-        self.shared.set_status(!muted, deafened);
-    }
-
-    fn toggle_deafened(&self) {
-        let deafened = self.shared.deafened.load(Relaxed);
-        let muted = self.shared.muted.load(Relaxed);
-        self.shared.set_status(muted, !deafened);
     }
 
     fn join(&self, channel: ChannelId) {
@@ -162,11 +168,11 @@ impl App {
             });
             ui.menu_button("Self", |ui| {
                 if ui.selectable_label(muted, "Mute microphone").clicked() {
-                    self.toggle_muted();
+                    Action::ToggleMicrophone.perform(&self.shared);
                     ui.close_menu();
                 }
                 if ui.selectable_label(deafened, "Mute speakers").clicked() {
-                    self.toggle_deafened();
+                    Action::ToggleSpeakers.perform(&self.shared);
                     ui.close_menu();
                 }
             });
@@ -212,7 +218,7 @@ impl App {
                 "Mute microphone"
             };
             if tool(ui, Icon::Microphone, true, muted, text).clicked() {
-                self.toggle_muted();
+                Action::ToggleMicrophone.perform(&self.shared);
             }
             let text = if deafened {
                 "Unmute speakers"
@@ -220,7 +226,7 @@ impl App {
                 "Mute speakers (also stops your microphone)"
             };
             if tool(ui, Icon::Speaker, true, deafened, text).clicked() {
-                self.toggle_deafened();
+                Action::ToggleSpeakers.perform(&self.shared);
             }
             ui.separator();
             if tool(ui, Icon::Settings, true, false, "Settings").clicked() {
@@ -443,11 +449,11 @@ impl App {
                     TalkMode::PushToTalk => {
                         let button = egui::Button::new("Hold to talk").sense(Sense::drag());
                         talking = ui.add(button).is_pointer_button_down_on();
-                        if hotkey::SUPPORTED {
-                            let key = hotkey::name(self.settings.talk_key);
-                            format!("Push to talk: {key}")
-                        } else {
-                            "Push to talk".into()
+                        match self.settings.keys(&Action::Talk) {
+                            Some(keys) if self.keyboard.is_some() => {
+                                format!("Push to talk: {}", hotkey::names(keys))
+                            }
+                            _ => "Push to talk".into(),
                         }
                     }
                     TalkMode::VoiceActivation => "Voice activation".into(),
@@ -593,6 +599,19 @@ impl App {
     }
 
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let tab = &mut self.settings_tab;
+            ui.selectable_value(tab, SettingsTab::Voice, "Voice");
+            ui.selectable_value(tab, SettingsTab::Hotkeys, "Hotkeys");
+        });
+        ui.separator();
+        match self.settings_tab {
+            SettingsTab::Voice => self.voice_settings(ui),
+            SettingsTab::Hotkeys => self.hotkey_settings(ui),
+        }
+    }
+
+    fn voice_settings(&mut self, ui: &mut egui::Ui) {
         let dim = palette(ui).dim;
         let s = &mut self.settings;
         device_choice(ui, "Microphone", &self.inputs, &mut s.input_device);
@@ -618,19 +637,12 @@ impl App {
             );
         });
         match s.talk_mode {
-            TalkMode::PushToTalk if hotkey::SUPPORTED => {
-                let binding = self.shared.binding.load(Relaxed);
-                ui.horizontal(|ui| {
-                    ui.label("Key");
-                    let text = if binding {
-                        "Press a key or mouse button (Esc cancels)".into()
-                    } else {
-                        hotkey::name(s.talk_key)
-                    };
-                    if ui.button(text).clicked() {
-                        self.shared.binding.store(true, Relaxed);
-                    }
-                });
+            TalkMode::PushToTalk if self.keyboard.is_some() => {
+                let text = match s.keys(&Action::Talk) {
+                    Some(keys) => format!("Key: {} (change it under Hotkeys)", hotkey::names(keys)),
+                    None => "No key chosen yet, see Hotkeys".into(),
+                };
+                ui.label(RichText::new(text).small().color(dim));
             }
             TalkMode::PushToTalk => {}
             TalkMode::VoiceActivation => {
@@ -650,19 +662,98 @@ impl App {
         );
     }
 
-    fn poll_binding(&mut self, ctx: &egui::Context) {
-        if !self.shared.binding.load(Relaxed) {
+    fn hotkey_settings(&mut self, ui: &mut egui::Ui) {
+        if self.keyboard.is_none() {
+            ui.label("Hotkeys need Windows or a Linux desktop with X11.");
             return;
         }
-        match hotkey::poll_binding() {
-            Binding::Waiting => {
-                ctx.request_repaint_after(Duration::from_millis(15));
-                return;
+        let colors = palette(ui);
+        let channels = self.settings.hotkeys.iter().map(|h| h.action.clone());
+        let channels = channels.filter(|a| matches!(a, Action::Channel(_)));
+        let actions: Vec<Action> = Action::FIXED.into_iter().chain(channels).collect();
+        egui::Grid::new("hotkeys").num_columns(3).show(ui, |ui| {
+            for action in actions {
+                ui.label(action.name());
+                let recording = self.recording.as_ref().is_some_and(|(a, _)| *a == action);
+                let keys = self.settings.keys(&action);
+                let text = match keys {
+                    _ if recording => RichText::new("Press keys, Esc cancels").color(colors.good),
+                    Some(keys) => RichText::new(hotkey::names(keys)),
+                    None => RichText::new("not set").color(colors.dim),
+                };
+                let removable = keys.is_some() || matches!(action, Action::Channel(_));
+                let button = egui::Button::new(text).min_size(Vec2::new(170.0, 24.0));
+                if ui.add(button).clicked() {
+                    self.record(action.clone());
+                }
+                if removable && ui.small_button("✖").on_hover_text("Remove").clicked() {
+                    self.settings.hotkeys.retain(|h| h.action != action);
+                    self.recording = None;
+                }
+                ui.end_row();
             }
-            Binding::Cancelled => {}
-            Binding::Key(key) => self.settings.talk_key = key,
+        });
+        let names: Vec<Action> = {
+            let room = self.shared.room.lock().unwrap();
+            let all = room.channels.iter();
+            all.map(|c| Action::Channel(c.name.clone()))
+                .filter(|a| !self.settings.hotkeys.iter().any(|h| h.action == *a))
+                .collect()
+        };
+        ui.add_enabled_ui(!names.is_empty(), |ui| {
+            ui.menu_button("Add a channel…", |ui| {
+                for action in names {
+                    let Action::Channel(name) = &action else {
+                        continue;
+                    };
+                    if ui.button(name).clicked() {
+                        self.settings.set_keys(action.clone(), BTreeSet::new());
+                        self.record(action);
+                        ui.close_menu();
+                    }
+                }
+            });
+        });
+        let hotkeys = &self.settings.hotkeys;
+        for (i, a) in hotkeys.iter().enumerate() {
+            let same = |b: &&hotkey::Hotkey| b.keys == a.keys && !a.keys.is_empty();
+            if let Some(b) = hotkeys[i + 1..].iter().find(same) {
+                let (keys, a, b) = (hotkey::names(&a.keys), a.action.name(), b.action.name());
+                let text = format!("{keys} is used twice: {a}, {b}");
+                ui.colored_label(colors.warning, text);
+            }
         }
-        self.shared.binding.store(false, Relaxed);
+        let hint = "Hotkeys also work while a game has the focus, and the game sees them too.";
+        ui.label(RichText::new(hint).small().color(colors.dim));
+        if cfg!(not(windows)) && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let hint = "Wayland only lets hotkeys work while an X11 program has the focus.";
+            ui.colored_label(colors.warning, hint);
+        }
+    }
+
+    fn record(&mut self, action: Action) {
+        self.recording = Some((action, Recorder::default()));
+    }
+
+    fn poll_recording(&mut self, ctx: &egui::Context) {
+        if !self.show_settings || self.settings_tab != SettingsTab::Hotkeys {
+            self.recording = None;
+        }
+        if let (Some((action, recorder)), Some(keyboard)) =
+            (&mut self.recording, &mut self.keyboard)
+        {
+            match recorder.poll(keyboard) {
+                Recorded::Waiting => ctx.request_repaint_after(Duration::from_millis(15)),
+                Recorded::Cancelled => self.recording = None,
+                Recorded::Keys(keys) => {
+                    self.settings.set_keys(action.clone(), keys);
+                    self.recording = None;
+                }
+            }
+        }
+        self.shared
+            .recording
+            .store(self.recording.is_some(), Relaxed);
     }
 }
 
@@ -685,10 +776,12 @@ impl eframe::App for App {
         if !online {
             self.shared.talk_button.store(false, Relaxed);
         }
-        if !self.show_settings {
-            self.shared.binding.store(false, Relaxed);
+        if let Some(mode) = self.shared.new_talk_mode.lock().unwrap().take() {
+            self.settings.talk_mode = mode;
         }
-        self.poll_binding(ctx);
+        self.poll_recording(ctx);
+        let typing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
+        self.shared.typing.store(typing, Relaxed);
         let room = self.shared.room.lock().unwrap().clone();
 
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, online, idle));
@@ -752,8 +845,9 @@ impl eframe::App for App {
                 .collapsible(false)
                 .resizable(false)
                 .default_width(400.0)
-                .pivot(Align2::CENTER_CENTER)
-                .default_pos(ctx.screen_rect().center())
+                // The top stays where it is when the content grows.
+                .pivot(Align2::CENTER_TOP)
+                .default_pos(ctx.screen_rect().center_top() + Vec2::new(0.0, 80.0))
                 .show(ctx, |ui| self.settings_panel(ui));
             self.show_settings = open;
         }

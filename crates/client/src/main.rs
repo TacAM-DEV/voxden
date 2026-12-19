@@ -1,10 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod actions;
 mod app;
 mod audio;
 mod controller;
 mod hotkey;
 mod icons;
+mod keys;
 mod settings;
 mod theme;
 

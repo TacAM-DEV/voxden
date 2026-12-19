@@ -117,6 +117,7 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 ./build-windows.sh         # dist/windows/voxden.exe and voxden-server.exe
 ./build-linux.sh           # dist/linux/voxden and voxden-server
 ./build-streamdeck.sh      # dist/streamdeck/VoxDen.streamDeckPlugin
+./build-release.sh         # tests, then packs all downloads into dist/release
 ```
 
 `assets/render.sh` renders the PNG, the Windows icon and the plugin's icon after a change of `assets/logo.svg`.

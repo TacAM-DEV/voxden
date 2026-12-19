@@ -1,0 +1,14 @@
+VoxDen @VERSION@ - voice chat server
+
+Start voxden-server in a folder of its own. It creates there
+  voxden-server.toml   name, password, user limit and channels
+  cert.der, key.der    the identity of the server; keep key.der secret
+
+Set a password in voxden-server.toml and restart the server before others
+can reach it. Give your users the address, the password and the fingerprint
+that the server prints when it starts.
+
+Clients need UDP port 9990: open it in the firewall and forward it in the
+router.
+
+The licenses of the libraries in use are in THIRD-PARTY.txt.

@@ -1,0 +1,26 @@
+VoxDen @VERSION@ - voice chat client
+
+Start
+  Windows: start voxden.exe. Windows warns because the program is not signed:
+           choose "More info", then "Run anyway".
+  Linux:   start ./voxden. It needs a desktop with X11 or XWayland and ALSA.
+
+Connect
+  1. Enter the address you got from the owner of the server, your name and,
+     if there is one, the password.
+  2. At the first connection VoxDen shows the fingerprint of the server.
+     Compare it with the one you got from the owner, then trust it.
+  3. Double-click a channel to switch to it. "Echo test" plays your own
+     voice back to you.
+
+Talk
+  Hold mouse button 4, or choose another key in Settings > Hotkeys.
+  Settings > Voice has voice activation. Use a headset: there is no echo
+  cancellation.
+
+Settings and trusted servers are stored in
+  Windows: %APPDATA%\VoxDen
+  Linux:   ~/.config/VoxDen
+If VoxDen crashes, send the file crash.log from there to the owner.
+
+The licenses of the libraries in use are in THIRD-PARTY.txt.

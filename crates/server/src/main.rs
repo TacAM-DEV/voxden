@@ -46,8 +46,9 @@ async fn main() -> Result<()> {
     let endpoint = server.endpoint();
     tokio::spawn(async move {
         shutdown_signal().await;
-        info!("shutting down");
+        // First of all: logging fails when nobody reads the output any more.
         endpoint.close(0u8.into(), b"server shutting down");
+        info!("shutting down");
     });
     server.run().await;
     Ok(())

@@ -33,5 +33,5 @@ holds the checksums. A `README.txt` in each archive explains the first start.
 - On Windows, hotkeys do not work while a program running as administrator has the focus.
   Under Wayland they only work while an X11 program has it.
 - The server can read the voice data, so this is not end-to-end encryption.
-- There is no text chat yet, and there are no permissions: whoever can join can do
-  everything.
+- There is no text chat yet, and there are no permissions or channel passwords: whoever
+  can join the server can enter every channel.

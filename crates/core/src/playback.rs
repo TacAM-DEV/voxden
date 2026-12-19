@@ -17,6 +17,8 @@ struct Speaker {
 pub struct Mixer {
     speakers: HashMap<UserId, Speaker>,
     ready: VecDeque<f32>,
+    /// A sound of the program itself, played on top of the voices.
+    sound: VecDeque<f32>,
 }
 
 impl Mixer {
@@ -39,10 +41,16 @@ impl Mixer {
         speaker.jitter.push(packet);
     }
 
+    /// Plays 48 kHz mono samples; replaces a sound that is still playing.
+    pub fn play(&mut self, samples: Vec<f32>) {
+        self.sound = samples.into();
+    }
+
     pub fn remove(&mut self, id: UserId) {
         self.speakers.remove(&id);
     }
 
+    /// Forgets all voices.
     pub fn clear(&mut self) {
         self.speakers.clear();
         self.ready.clear();
@@ -59,7 +67,8 @@ impl Mixer {
         if self.ready.is_empty() {
             self.mix_frame();
         }
-        self.ready.pop_front().unwrap_or(0.0)
+        let sound = self.sound.pop_front().unwrap_or(0.0);
+        soft_limit(self.ready.pop_front().unwrap_or(0.0) + sound)
     }
 
     fn mix_frame(&mut self) {
@@ -79,7 +88,7 @@ impl Mixer {
                 }
             }
         }
-        self.ready.extend(mix.map(soft_limit));
+        self.ready.extend(mix);
     }
 }
 
@@ -117,6 +126,15 @@ mod tests {
             mixer.push(packet, 1.0);
         }
         assert!((0..FRAME * 20).all(|_| mixer.next_sample().is_finite()));
+    }
+
+    #[test]
+    fn sounds_play_once_and_survive_a_channel_change() {
+        let mut mixer = Mixer::default();
+        mixer.play(vec![0.1, 0.2]);
+        mixer.clear();
+        let out: Vec<f32> = (0..3).map(|_| mixer.next_sample()).collect();
+        assert_eq!(out, [0.1, 0.2, 0.0]);
     }
 
     #[test]

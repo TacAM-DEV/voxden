@@ -9,6 +9,7 @@ mod icons;
 mod keys;
 mod remote;
 mod settings;
+mod sounds;
 mod theme;
 
 use std::{io::Write, process::ExitCode};

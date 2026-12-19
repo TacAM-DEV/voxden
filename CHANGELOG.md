@@ -23,3 +23,6 @@ identity on its own.
 Each user's volume can be set from 0 to 200 %.
 
 A Stream Deck plugin offers all hotkey actions as keys that show the state.
+
+Short sounds tell when you switch the channel and when somebody joins or leaves yours
+(*Settings > General* turns them off).

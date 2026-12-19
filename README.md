@@ -14,6 +14,7 @@ desktop client. **Status: first prototype (0.1.0).**
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
 - Optional server password
+- Sounds when you switch the channel and when somebody joins or leaves yours
 - Reconnects by itself and returns to the same channel
 - Server tree, details and event log in one window, light or dark like the system
   (*View* or *Settings > General* to choose)

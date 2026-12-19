@@ -679,6 +679,9 @@ impl App {
             SettingsTab::General => {
                 ui.label("Appearance");
                 self.appearance_choice(ui);
+                ui.separator();
+                let text = "Sound when somebody joins or leaves your channel, or you switch";
+                ui.checkbox(&mut self.settings.sounds, text);
             }
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),

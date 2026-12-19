@@ -18,7 +18,10 @@ use voxden_core::{
 };
 use voxden_proto::ServerMsg;
 
-use crate::settings::{Settings, TalkMode};
+use crate::{
+    settings::{Settings, TalkMode},
+    sounds::Sound,
+};
 
 #[derive(Debug, Clone)]
 pub enum Phase {
@@ -158,6 +161,7 @@ impl Shared {
         if let Some(text) = describe(&room, &msg) {
             self.log(LogKind::Info, text);
         }
+        let sound = Sound::for_message(&room, &msg);
         room.apply(msg);
         if let Some(id) = gone {
             let mut mixer = self.mixer.lock().unwrap();
@@ -166,6 +170,9 @@ impl Shared {
             } else {
                 mixer.remove(id);
             }
+        }
+        if let Some(sound) = sound.filter(|_| self.settings.lock().unwrap().sounds) {
+            self.mixer.lock().unwrap().play(sound.samples());
         }
     }
 

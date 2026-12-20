@@ -1,0 +1,500 @@
+//! Looks for a new version and replaces the program with it. Only what is signed with the
+//! owner's key is ever started, wherever it was downloaded from.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use anyhow::{bail, ensure, Context, Result};
+use aws_lc_rs::{digest, signature};
+use eframe::egui;
+use serde::Deserialize;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Where the files of the latest release are. Another one can be built in.
+const SOURCE: &str = match option_env!("VOXDEN_UPDATE_URL") {
+    Some(url) => url,
+    None => "https://github.com/TacAM-DEV/voxden/releases/latest/download",
+};
+/// The public part of the key that signs updates, in hexadecimal.
+const KEY: &str = match option_env!("VOXDEN_UPDATE_KEY") {
+    Some(key) => key,
+    None => include_str!("../../../release/update-key.pub"),
+};
+/// A line with the signature in hexadecimal, then the signed JSON.
+const MANIFEST: &str = "update.txt";
+const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
+
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_PROGRAM_BYTES: u64 = 200 * 1024 * 1024;
+/// A new version that ends with an error within this time is taken back.
+const TRIAL: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct File {
+    name: String,
+    size: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct Manifest {
+    /// So that nothing else signed with the same key can pass as an update.
+    product: String,
+    version: String,
+    files: BTreeMap<String, File>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub version: String,
+    file: File,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum State {
+    #[default]
+    Idle,
+    Checking,
+    /// There is nothing newer.
+    Current,
+    Available(Offer),
+    /// How much of it is there, from 0 to 1.
+    Loading(f32),
+    Starting,
+    /// The new version runs, this one can go.
+    Done,
+    Failed(String),
+}
+
+pub struct Updater {
+    state: Arc<Mutex<State>>,
+    ctx: egui::Context,
+    /// Read at the start, as the file is renamed later.
+    program: Option<PathBuf>,
+}
+
+impl Updater {
+    pub fn new(ctx: egui::Context) -> Self {
+        let program = std::env::current_exe().ok();
+        if let Some(program) = program.clone() {
+            std::thread::spawn(move || clean_up(&program));
+        }
+        Self {
+            state: Arc::default(),
+            ctx,
+            program,
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state.lock().unwrap().clone()
+    }
+
+    /// The program is about to be replaced.
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self.state(),
+            State::Loading(_) | State::Starting | State::Done
+        )
+    }
+
+    pub fn forget(&self) {
+        *self.state.lock().unwrap() = State::Idle;
+    }
+
+    /// `quiet` = the user did not ask, so do not bother them with errors.
+    pub fn check(&self, quiet: bool) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if matches!(
+                *state,
+                State::Checking | State::Loading(_) | State::Starting | State::Done
+            ) {
+                return;
+            }
+            *state = State::Checking;
+        }
+        self.work(move |_| {
+            let found = load_manifest(SOURCE, KEY).and_then(|m| offer(&m, VERSION));
+            match found {
+                Ok(Some(offer)) => State::Available(offer),
+                _ if quiet => State::Idle,
+                Ok(None) => State::Current,
+                Err(e) => State::Failed(format!("Could not look for a new version: {e:#}")),
+            }
+        });
+    }
+
+    /// Call it only while not connected: the program ends when it worked.
+    pub fn install(&self, offer: Offer) {
+        let Some(program) = self.program.clone() else {
+            return;
+        };
+        *self.state.lock().unwrap() = State::Loading(0.0);
+        self.work(move |show| {
+            let result = download(SOURCE, &offer.file, &program, &|part| {
+                show(State::Loading(part))
+            })
+            .and_then(|new| {
+                show(State::Starting);
+                replace(&program, &new, start, TRIAL)
+            });
+            match result {
+                Ok(()) => State::Done,
+                Err(e) => State::Failed(format!("Update failed, nothing has changed: {e:#}")),
+            }
+        });
+    }
+
+    fn work(&self, job: impl FnOnce(&dyn Fn(State)) -> State + Send + 'static) {
+        let (state, ctx) = (self.state.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let show = |new| {
+                *state.lock().unwrap() = new;
+                ctx.request_repaint();
+            };
+            let end = job(&show);
+            show(end);
+        });
+    }
+}
+
+fn get(source: &str, name: &str) -> Result<ureq::Body> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(provider)
+        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
+        // The tests have a server of their own.
+        .https_only(!cfg!(test) && !source.starts_with("http://127.0.0.1"))
+        .user_agent("voxden")
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(15 * 60)))
+        .build()
+        .into();
+    let response = agent.get(format!("{source}/{name}")).call();
+    Ok(response
+        .with_context(|| format!("cannot load {name}"))?
+        .into_body())
+}
+
+fn load_manifest(source: &str, key: &str) -> Result<Manifest> {
+    let mut body = get(source, MANIFEST)?;
+    let text = body
+        .with_config()
+        .limit(MAX_MANIFEST_BYTES)
+        .read_to_string()?;
+    check_manifest(&text, key)
+}
+
+fn check_manifest(text: &str, key: &str) -> Result<Manifest> {
+    let (signature, signed) = text.split_once('\n').context("this is not an update")?;
+    let key = unhex(key.trim()).context("no valid key for updates is built in")?;
+    let signature = unhex(signature.trim()).context("the update is not signed")?;
+    signature::UnparsedPublicKey::new(&signature::ED25519, key)
+        .verify(signed.as_bytes(), &signature)
+        .ok()
+        .context("the signature of the update is wrong")?;
+    let manifest: Manifest = serde_json::from_str(signed)?;
+    ensure!(manifest.product == "voxden", "this is for another program");
+    Ok(manifest)
+}
+
+/// `None` if there is nothing newer for this system.
+fn offer(manifest: &Manifest, current: &str) -> Result<Option<Offer>> {
+    let new = numbers(&manifest.version).context("the update has no valid version")?;
+    let current = numbers(current).context("this program has no valid version")?;
+    let file = manifest.files.get(PLATFORM);
+    let Some(file) = file.filter(|_| new > current) else {
+        return Ok(None);
+    };
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    ensure!(file.name.chars().all(is_plain), "bad file name");
+    ensure!(file.size <= MAX_PROGRAM_BYTES, "the update is too large");
+    Ok(Some(Offer {
+        version: manifest.version.clone(),
+        file: file.clone(),
+    }))
+}
+
+fn numbers(version: &str) -> Option<[u32; 3]> {
+    let parts: Vec<u32> = version
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    parts.try_into().ok()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.as_bytes();
+    if digits.is_empty() || !digits.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+    digits.chunks(2).map(byte).collect()
+}
+
+/// "voxden.exe" to "voxden.exe.new", in the same folder so that it can be renamed.
+fn beside(program: &Path, suffix: &str) -> PathBuf {
+    let mut name = program.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Returns the file only if its content is the signed one.
+fn download(source: &str, file: &File, program: &Path, show: &dyn Fn(f32)) -> Result<PathBuf> {
+    let path = beside(program, ".new");
+    let result = (|| {
+        let mut out = fs::File::create(&path)
+            .with_context(|| format!("cannot write to the folder of {}", program.display()))?;
+        let mut body = get(source, &file.name)?.into_reader();
+        let mut digest = digest::Context::new(&digest::SHA256);
+        let mut buffer = vec![0; 64 * 1024];
+        let mut size = 0;
+        loop {
+            let count = body.read(&mut buffer).context("the download broke off")?;
+            if count == 0 {
+                break;
+            }
+            size += count as u64;
+            ensure!(size <= file.size, "the download is larger than announced");
+            digest.update(&buffer[..count]);
+            out.write_all(&buffer[..count])?;
+            show(size as f32 / file.size as f32);
+        }
+        let is_signed = unhex(&file.sha256).is_some_and(|h| h == digest.finish().as_ref());
+        ensure!(is_signed, "the download is damaged");
+        #[cfg(unix)]
+        fs::set_permissions(&path, fs::metadata(program)?.permissions())?;
+        out.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&path);
+    }
+    result.map(|()| path)
+}
+
+/// Puts `new` in the place of `program` and starts it. If any of that fails, everything is
+/// as before. A running program can be renamed on Windows too, but not deleted: the new
+/// version does that.
+fn replace(
+    program: &Path,
+    new: &Path,
+    start: impl Fn(&Path) -> std::io::Result<Child>,
+    trial: Duration,
+) -> Result<()> {
+    let old = beside(program, ".old");
+    let _ = fs::remove_file(&old);
+    fs::rename(program, &old).context("cannot rename the program")?;
+    let result = (|| {
+        fs::rename(new, program).context("cannot put the new version in place")?;
+        let mut child = start(program).context("the new version does not start")?;
+        let begin = Instant::now();
+        while begin.elapsed() < trial {
+            // Ending without an error is what it does when the user closes it at once.
+            if child.try_wait()?.is_some_and(|status| !status.success()) {
+                bail!("the new version ended right after the start");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // Over the new one, if it got that far.
+        if cfg!(windows) {
+            let _ = fs::remove_file(program);
+        }
+        fs::rename(&old, program).with_context(|| {
+            format!("the old version is now called {}, rename it", old.display())
+        })?;
+        let _ = fs::remove_file(new);
+    }
+    result
+}
+
+fn start(program: &Path) -> std::io::Result<Child> {
+    Command::new(program)
+        .args(std::env::args_os().skip(1))
+        .spawn()
+}
+
+/// Deletes the version before this one as soon as it has ended.
+fn clean_up(program: &Path) {
+    let old = beside(program, ".old");
+    for _ in 0..20 {
+        if !old.exists() || fs::remove_file(&old).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    use std::net::TcpListener;
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn sha256(content: &[u8]) -> String {
+        hex(digest::digest(&digest::SHA256, content).as_ref())
+    }
+
+    fn signed(key: &Ed25519KeyPair, version: &str, name: &str, content: &[u8]) -> String {
+        let file = format!(
+            r#"{{"name":"{name}","size":{},"sha256":"{}"}}"#,
+            content.len(),
+            sha256(content)
+        );
+        let json = format!(
+            r#"{{"product":"voxden","version":"{version}","files":{{"windows":{file},"linux":{file}}}}}"#
+        );
+        format!("{}\n{json}", hex(key.sign(json.as_bytes()).as_ref()))
+    }
+
+    /// Serves files over HTTP until the test ends.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 2048];
+                let count = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..count]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default();
+                let found = files.iter().find(|(name, _)| path[1..] == **name);
+                let (status, body) = match found {
+                    Some((_, body)) => ("200 OK", body.as_slice()),
+                    None => ("404 Not Found", &b""[..]),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&[head.as_bytes(), body].concat());
+            }
+        });
+        address
+    }
+
+    fn key() -> (Ed25519KeyPair, String) {
+        let key = Ed25519KeyPair::generate().unwrap();
+        let public = hex(key.public_key().as_ref());
+        (key, public)
+    }
+
+    #[test]
+    fn only_signed_updates_count() {
+        let (key, public) = key();
+        let text = signed(&key, "0.2.0", "voxden-0.2.0", b"program");
+        assert_eq!(check_manifest(&text, &public).unwrap().version, "0.2.0");
+        let changed = text.replace("0.2.0", "0.9.0");
+        assert!(check_manifest(&changed, &public).is_err());
+        let (_, other) = self::key();
+        assert!(check_manifest(&text, &other).is_err());
+        assert!(check_manifest(&text, "").is_err());
+        assert!(check_manifest("nothing", &public).is_err());
+        assert!(check_manifest(text.split_once('\n').unwrap().1, &public).is_err());
+    }
+
+    #[test]
+    fn the_built_in_key_is_valid() {
+        assert_eq!(
+            unhex(include_str!("../../../release/update-key.pub").trim())
+                .unwrap()
+                .len(),
+            32
+        );
+    }
+
+    #[test]
+    fn only_newer_versions_are_offered() {
+        let (key, public) = key();
+        let offered = |version: &str, current: &str| {
+            let text = signed(&key, version, "voxden", b"program");
+            offer(&check_manifest(&text, &public).unwrap(), current)
+        };
+        assert!(offered("0.2.0", "0.1.9").unwrap().is_some());
+        assert!(offered("0.10.0", "0.9.0").unwrap().is_some());
+        assert!(offered("0.2.0", "0.2.0").unwrap().is_none());
+        assert!(offered("0.1.0", "0.2.0").unwrap().is_none(), "no way back");
+        assert!(offered("new", "0.2.0").is_err());
+    }
+
+    #[test]
+    fn downloads_are_checked() {
+        let (key, public) = key();
+        let content = vec![7; 200_000];
+        let text = signed(&key, "0.2.0", "voxden-new", &content);
+        let files = |program: Vec<u8>| {
+            serve(vec![
+                (MANIFEST, text.clone().into_bytes()),
+                ("voxden-new", program),
+            ])
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("voxden");
+        fs::write(&program, "old").unwrap();
+        let load = |source: &str| {
+            let found = offer(&load_manifest(source, &public)?, "0.1.0")?;
+            download(source, &found.unwrap().file, &program, &|_| {})
+        };
+        let new = load(&files(content.clone())).unwrap();
+        assert_eq!(fs::read(&new).unwrap(), content);
+        let mut other = content.clone();
+        other[5] = 8;
+        for wrong in [other, content[1..].to_vec(), [content, vec![1]].concat()] {
+            assert!(load(&files(wrong)).is_err());
+            assert!(!new.exists());
+        }
+        assert!(load(&serve(vec![])).is_err());
+        assert_eq!(fs::read(&program).unwrap(), b"old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_version_is_taken_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("voxden");
+        let new = beside(&program, ".new");
+        let script = |path: &Path, text: &str| {
+            fs::write(path, text).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let run = || {
+            // Starting a shell avoids "text file busy" while other tests fork.
+            let start = |p: &Path| Command::new("sh").arg(p).spawn();
+            replace(&program, &new, start, Duration::from_millis(500))
+        };
+        script(&program, "old");
+        script(&new, "exit 3");
+        assert!(run().is_err());
+        assert_eq!(fs::read(&program).unwrap(), b"old");
+        assert!(!new.exists() && !beside(&program, ".old").exists());
+
+        script(&new, "sleep 1");
+        run().unwrap();
+        assert_eq!(fs::read(&program).unwrap(), b"sleep 1");
+        clean_up(&program);
+        assert!(!beside(&program, ".old").exists());
+
+        // Without a new file everything stays.
+        assert!(run().is_err());
+        assert_eq!(fs::read(&program).unwrap(), b"sleep 1");
+    }
+}

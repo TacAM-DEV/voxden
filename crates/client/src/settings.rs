@@ -39,6 +39,8 @@ pub struct Settings {
     pub noise_suppression: bool,
     pub volume: f32,
     pub appearance: Appearance,
+    /// Look for a new version of the program at the start.
+    pub check_updates: bool,
     /// Tones for what happens on the server and for muting.
     pub sounds: bool,
     pub sound_volume: f32,
@@ -69,6 +71,7 @@ impl Default for Settings {
             noise_suppression: true,
             volume: 1.0,
             appearance: Appearance::System,
+            check_updates: true,
             sounds: true,
             sound_volume: 1.0,
             talk_clicks: false,

@@ -18,6 +18,16 @@ Talk
   Settings > Voice has voice activation. Use a headset: there is no echo
   cancellation.
 
+Updates
+  VoxDen asks at the start when there is a new version. Settings > General
+  turns that off. The folder of the program has to be writable for you.
+
+Your identity
+  Servers know you by the file identity.key in the folder below, not by your
+  name. Keep a copy of it and give it to nobody. Coming from a TeamSpeak 3
+  server? The key you got from the owner gives you your old rights back:
+  Connection > Use a key.
+
 Settings and trusted servers are stored in
   Windows: %APPDATA%\VoxDen
   Linux:   ~/.config/VoxDen

@@ -70,6 +70,8 @@ pub struct Shared {
     pub phase: Mutex<Phase>,
     pub room: Mutex<Room>,
     pub session: Mutex<Option<Session>>,
+    /// The server speaks another version, so a new one of this program may help.
+    pub other_version: AtomicBool,
     /// Answers of the server that only concern the window.
     pub answers: Mutex<VecDeque<ServerMsg>>,
     /// Passwords of channels that were entered since the start, never saved.
@@ -109,6 +111,7 @@ impl Shared {
             phase: Mutex::new(Phase::Offline { error: None }),
             room: Mutex::default(),
             session: Mutex::default(),
+            other_version: AtomicBool::new(false),
             answers: Mutex::default(),
             channel_passwords: Mutex::default(),
             log: Mutex::default(),
@@ -338,7 +341,11 @@ impl Controller {
 async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOptions) -> Phase {
     let mut connected = match connect(&options).await {
         Ok(connected) => connected,
-        Err(e) => return give_up(e, options),
+        Err(e) => {
+            let other = matches!(e, ConnectError::OtherVersion);
+            shared.other_version.store(other, Relaxed);
+            return give_up(e, options);
+        }
     };
     loop {
         let reason = match run_session(shared, ctx, connected).await {
@@ -368,7 +375,11 @@ async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOp
             match connect(&options).await {
                 Ok(connected) => break connected,
                 // Never trust a new identity without asking, not even here.
-                Err(e) if !e.is_temporary() => return give_up(e, options),
+                Err(e) if !e.is_temporary() => {
+                    let other = matches!(e, ConnectError::OtherVersion);
+                    shared.other_version.store(other, Relaxed);
+                    return give_up(e, options);
+                }
                 Err(_) => {}
             }
         };

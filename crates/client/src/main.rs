@@ -12,6 +12,7 @@ mod remote;
 mod settings;
 mod sounds;
 mod theme;
+mod update;
 
 use std::{io::Write, process::ExitCode};
 

@@ -3,7 +3,7 @@
 <h1 align="center">VoxDen</h1>
 
 Self-hosted voice chat for small groups, written in Rust: one server, one small
-desktop client. **Status: first prototype (0.1.0).**
+desktop client. **Status: early version (0.2.0).**
 
 - **[Takes over your TeamSpeak 3 server](#move-from-teamspeak-3)**: channels, groups,
   members, rights and bans
@@ -20,6 +20,7 @@ desktop client. **Status: first prototype (0.1.0).**
 - Sounds for connecting, disconnecting, channel changes and muting, and a warning when you
   talk while muted
 - Reconnects by itself and returns to the same channel
+- The client updates itself, after asking
 - Server tree, details and event log in one window, light or dark like the system
   (*View* or *Settings > General* to choose)
 
@@ -143,6 +144,17 @@ right with its number, skip, negate and grant. You only see what you may do.
 A ban is for the identity and, if wanted, the IP address. Anybody can make a new identity,
 so against strangers set a server password as well.
 
+## Updates
+
+At the start the client looks for a new version in the releases on GitHub and offers it.
+*Update and restart* loads it, replaces the program and starts it; that is only possible
+while you are not connected. Updates are signed, and the client only accepts those signed
+with the project's key. If the new version does not start, the old one comes back.
+
+*Settings > General* turns the question at the start off, *Help > Look for a new version*
+asks by hand. The folder of the program has to be writable for you. The server does not
+update itself: `git pull && ./start-server.sh`, or replace the program.
+
 ## Client files
 
 `%APPDATA%\VoxDen\settings.json` (Linux: `~/.config/VoxDen/settings.json`) holds the settings and the trusted fingerprints. The
@@ -157,7 +169,7 @@ password is not stored. If the client crashes, the reason is in `crash.log` next
   installed, otherwise it is dark.
 - Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
   are) has the focus; otherwise use the button or voice activation.
-- No text chat or updates yet.
+- No text chat yet.
 - The programs are not signed, so Windows SmartScreen warns on the first start.
 
 ## Development
@@ -172,6 +184,12 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 ./build-streamdeck.sh      # dist/streamdeck/VoxDen.streamDeckPlugin
 ./build-release.sh         # tests, then packs all downloads into dist/release
 ```
+
+`build-release.sh` signs the update with a key that is not in the repository
+(`~/.config/voxden-release/update-key.pem`); `release/update-key.pub` is its public part. A
+fork needs its own: delete the public part, run `release/new-update-key.sh` and change the
+address in `crates/client/src/update.rs`. Running clients only see a release that is public,
+not marked as a pre-release and has `update.txt` and both `voxden-*` programs.
 
 `assets/render.sh` renders the PNG, the Windows icon and the plugin's icon after a change of `assets/logo.svg`.
 

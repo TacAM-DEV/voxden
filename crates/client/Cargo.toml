@@ -12,6 +12,9 @@ anyhow.workspace = true
 serde.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+aws-lc-rs.workspace = true
+rustls.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 getrandom = "0.4"
 cpal = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -19,6 +22,7 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 
 [dev-dependencies]
 voxden-server.workspace = true
+tempfile = "3"
 
 [build-dependencies]
 winresource = { version = "0.1", default-features = false }

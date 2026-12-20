@@ -15,6 +15,10 @@ an account. Servers know people by it, also after a change of the nickname. *Set
 Identity* shows it and explains how to keep a copy and use it on another PC. The volume
 of a user now belongs to the identity instead of the nickname.
 
+The client updates itself: it looks for a new version at the start, asks, and replaces
+itself while not connected. Updates are signed. The step from 0.1.0 to this version still
+has to be done by hand.
+
 The server has rights, built like those of TeamSpeak 3: server groups, channel groups,
 rights of single users and channels, power against needed power, skip and negate. They
 decide who may join, talk, kick, ban, move others, manage channels and change groups and

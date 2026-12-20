@@ -37,9 +37,13 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
   for dir in *-linux; do
     tar czf "../$dir.tar.gz" --owner=0 --group=0 "$dir"
   done
+  # What running clients load to update themselves.
+  cp ../../windows/voxden.exe "../voxden-$version-windows.exe"
+  cp ../../linux/voxden "../voxden-$version-linux"
   cp ../../streamdeck/VoxDen.streamDeckPlugin "../VoxDen-$version.streamDeckPlugin"
-  cd .. && rm -r tmp
-  sha256sum VoxDen* > SHA256SUMS' sh "$version"
+  cd .. && rm -r tmp' sh "$version"
+release/sign-update.sh "$version" dist/release
+(cd dist/release && sha256sum VoxDen* voxden* update.txt > SHA256SUMS)
 ls -lh dist/release
 echo
 echo "Release text: release/notes-$version.md. Nothing has been published."

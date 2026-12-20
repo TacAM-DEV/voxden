@@ -29,6 +29,7 @@ use crate::{
     settings::{Appearance, Settings, TalkMode},
     sounds::Sound,
     theme::{self, bold, palette},
+    update::{self, State, Updater},
 };
 
 /// What the right side of the window describes.
@@ -59,6 +60,7 @@ pub struct App {
     /// A file that was dropped on the window, until the user decides.
     dropped_identity: Option<(PathBuf, Arc<ClientIdentity>)>,
     admin: Admin,
+    updater: Updater,
     logo: TextureHandle,
     selection: Selection,
     show_connect: bool,
@@ -104,6 +106,10 @@ impl App {
             shared.log(LogKind::Error, text.as_str());
             text
         });
+        let updater = Updater::new(ctx.clone());
+        if settings.check_updates {
+            updater.check(true);
+        }
         Ok(Self {
             controller: Controller::new(shared.clone(), ctx.clone())?,
             shared,
@@ -114,6 +120,7 @@ impl App {
             identity,
             dropped_identity: None,
             admin: Admin::default(),
+            updater,
             logo: ctx.load_texture("logo", image, options),
             selection: Selection::Server,
             show_connect: true,
@@ -227,6 +234,10 @@ impl App {
                 }
             });
             ui.menu_button("Help", |ui| {
+                if ui.button("Look for a new version").clicked() {
+                    self.updater.check(false);
+                    ui.close_menu();
+                }
                 if ui.button(format!("About {APP_NAME}")).clicked() {
                     self.show_about = true;
                     ui.close_menu();
@@ -250,6 +261,60 @@ impl App {
             theme::set_appearance(ui.ctx(), self.settings.appearance);
         }
         changed
+    }
+
+    fn poll_updates(&mut self, ctx: &egui::Context) {
+        if self.shared.other_version.swap(false, Relaxed) {
+            self.updater.check(false);
+        }
+        if self.updater.state() == State::Done {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// What there is to say about updates and what the user can do.
+    fn update_line(&mut self, ui: &mut egui::Ui, idle: bool) {
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| match self.updater.state() {
+            State::Idle | State::Done => {}
+            State::Checking => {
+                ui.label("Looking for a new version…");
+            }
+            State::Current => {
+                let version = update::VERSION;
+                ui.label(format!("{APP_NAME} {version} is the newest version."));
+                close = ui.button("OK").clicked();
+            }
+            State::Available(offer) => {
+                ui.label(format!("{APP_NAME} {} is available.", offer.version));
+                // Never in the middle of a conversation.
+                let button = egui::Button::new("Update and restart");
+                let response = ui.add_enabled(idle, button);
+                if response
+                    .on_disabled_hover_text("Disconnect first")
+                    .clicked()
+                {
+                    self.save();
+                    self.close_connect();
+                    self.updater.install(offer);
+                }
+                close = ui.button("Later").clicked();
+            }
+            State::Loading(part) => {
+                ui.label("Loading the new version…");
+                ui.add(egui::ProgressBar::new(part).desired_width(200.0));
+            }
+            State::Starting => {
+                ui.label("Starting the new version…");
+            }
+            State::Failed(error) => {
+                ui.label(error);
+                close = ui.button("OK").clicked();
+            }
+        });
+        if close {
+            self.updater.forget();
+        }
     }
 
     fn tool_bar(&mut self, ui: &mut egui::Ui, idle: bool) {
@@ -662,8 +727,13 @@ impl App {
             if let Some(error) = error {
                 ui.colored_label(palette(ui).error, error);
             }
+            if self.updater.state() != State::Idle {
+                ui.add_space(4.0);
+                self.update_line(ui, !busy);
+            }
             ui.add_space(6.0);
             let ready = !busy
+                && !self.updater.is_busy()
                 && !self.settings.address.trim().is_empty()
                 && !self.settings.nick.trim().is_empty();
             ui.horizontal(|ui| {
@@ -761,7 +831,7 @@ impl App {
             ui.vertical_centered(|ui| {
                 self.logo(ui, 80.0);
                 ui.label(RichText::new(APP_NAME).font(bold(22.0)));
-                ui.label(concat!("Version ", env!("CARGO_PKG_VERSION")));
+                ui.label(format!("Version {}", update::VERSION));
                 ui.label("Self-hosted voice chat for small groups");
                 ui.add_space(4.0);
                 ui.button("Close").clicked()
@@ -795,6 +865,14 @@ impl App {
                 let response = ui.horizontal(|ui| {
                     setting_label(ui, "Volume");
                     volume_slider(ui, volume)
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let text = "Look for a new version at the start";
+                    ui.checkbox(&mut self.settings.check_updates, text);
+                    if ui.button("Look now").clicked() {
+                        self.updater.check(false);
+                    }
                 });
                 // Let the user hear the choice.
                 if response.inner.drag_stopped() || response.inner.lost_focus() {
@@ -1067,6 +1145,15 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("tools")
             .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
             .show(ctx, |ui| self.tool_bar(ui, idle));
+        self.poll_updates(ctx);
+        // The dialog for connecting covers the bar, so it shows the line itself.
+        let is_covered = self.show_connect && !online;
+        if self.updater.state() != State::Idle && !is_covered {
+            let frame = Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4));
+            egui::TopBottomPanel::top("update")
+                .frame(frame.fill(ctx.style().visuals.selection.bg_fill))
+                .show(ctx, |ui| self.update_line(ui, idle));
+        }
         egui::TopBottomPanel::bottom("status")
             .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
             .show(ctx, |ui| self.status_bar(ui, &phase, &room));

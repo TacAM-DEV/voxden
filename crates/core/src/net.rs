@@ -18,7 +18,7 @@ use rustls::{
 use tokio::sync::mpsc;
 use voxden_proto::{
     read_msg, write_msg, ChannelId, ClientMsg, RejectReason, ServerMsg, VoicePacket, ALPN,
-    DEFAULT_PORT,
+    CLOSE_REMOVED, DEFAULT_PORT, MAX_SERVER_MSG,
 };
 
 use crate::{identity::ClientIdentity, room::Room};
@@ -65,8 +65,18 @@ impl ConnectError {
 pub enum Event {
     Control(ServerMsg),
     Voice(VoicePacket),
-    /// Always the last event. `None` if this side ended the connection.
-    Disconnected(Option<String>),
+    /// Always the last event.
+    Disconnected(End),
+}
+
+/// Why a connection ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// By this side.
+    Mine,
+    /// Kicked or banned: do not connect again without being asked to.
+    Removed(String),
+    Lost(String),
 }
 
 /// Cheap to clone; every method returns at once.
@@ -77,12 +87,16 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn join(&self, channel: ChannelId) {
-        let _ = self.control.send(ClientMsg::Join { channel });
+    pub fn join(&self, channel: ChannelId, password: Option<String>) {
+        self.send(ClientMsg::Join { channel, password });
+    }
+
+    pub fn send(&self, msg: ClientMsg) {
+        let _ = self.control.send(msg);
     }
 
     pub fn set_status(&self, muted: bool, deafened: bool) {
-        let _ = self.control.send(ClientMsg::SetStatus { muted, deafened });
+        self.send(ClientMsg::SetStatus { muted, deafened });
     }
 
     pub fn send_voice(&self, seq: u32, opus: &[u8]) {
@@ -162,7 +176,8 @@ async fn connect_inner(
     };
     write_msg(&mut send, &hello).await.map_err(failed)?;
     let mut room = Room::default();
-    match read_msg::<_, ServerMsg>(&mut recv).await.map_err(failed)? {
+    let answer = read_msg::<_, ServerMsg>(&mut recv, MAX_SERVER_MSG).await;
+    match answer.map_err(failed)? {
         ServerMsg::Rejected(reason) => return Err(reason.into()),
         welcome @ ServerMsg::Welcome { .. } => room.apply(welcome),
         _ => {
@@ -177,7 +192,7 @@ async fn connect_inner(
     let task_conn = conn.clone();
     tokio::spawn(async move {
         let reader = async {
-            while let Ok(msg) = read_msg(&mut recv).await {
+            while let Ok(msg) = read_msg(&mut recv, MAX_SERVER_MSG).await {
                 if events.send(Event::Control(msg)).await.is_err() {
                     break;
                 }
@@ -205,16 +220,21 @@ async fn connect_inner(
         }
         // The streams fail just before the connection knows why; wait for the reason.
         let reason = tokio::time::timeout(Duration::from_secs(1), task_conn.closed()).await;
-        let text = match reason {
-            Ok(quinn::ConnectionError::LocallyClosed) => None,
-            Ok(quinn::ConnectionError::TimedOut) | Err(_) => Some("connection lost".into()),
+        let end = match reason {
+            Ok(quinn::ConnectionError::LocallyClosed) => End::Mine,
+            Ok(quinn::ConnectionError::TimedOut) | Err(_) => End::Lost("connection lost".into()),
             Ok(quinn::ConnectionError::ApplicationClosed(c)) if !c.reason.is_empty() => {
-                Some(String::from_utf8_lossy(&c.reason).into_owned())
+                let reason = String::from_utf8_lossy(&c.reason).into_owned();
+                if c.error_code == VarInt::from_u32(CLOSE_REMOVED) {
+                    End::Removed(reason)
+                } else {
+                    End::Lost(reason)
+                }
             }
-            Ok(e) => Some(e.to_string()),
+            Ok(e) => End::Lost(e.to_string()),
         };
         task_conn.close(VarInt::from_u32(0), b"");
-        let _ = events.send(Event::Disconnected(text)).await;
+        let _ = events.send(Event::Disconnected(end)).await;
     });
     Ok((Session { conn, control }, room, receiver))
 }

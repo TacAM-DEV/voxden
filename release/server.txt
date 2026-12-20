@@ -1,8 +1,13 @@
 VoxDen @VERSION@ - voice chat server
 
 Start voxden-server in a folder of its own. It creates there
-  voxden-server.toml   name, password, user limit and channels
+  voxden-server.toml   name, password and user limit
+  voxden.db            channels, groups, rights and bans
   cert.der, key.der    the identity of the server; keep key.der secret
+
+On the first start it prints a one-time key. Enter it in the client under
+Connection > Use a key to become the first admin. "voxden-server admin-key"
+prints a new one.
 
 Set a password in voxden-server.toml and restart the server before others
 can reach it. Give your users the address, the password and the fingerprint

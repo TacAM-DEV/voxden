@@ -10,6 +10,16 @@ an account. Servers know people by it, also after a change of the nickname. *Set
 Identity* shows it and explains how to keep a copy and use it on another PC. The volume
 of a user now belongs to the identity instead of the nickname.
 
+The server has rights, built like those of TeamSpeak 3: server groups, channel groups,
+rights of single users and channels, power against needed power, skip and negate. They
+decide who may join, talk, kick, ban, move others, manage channels and change groups and
+rights. The first start prints a one-time key for the first admin.
+
+Channels can be inside of others and have a topic, a description, a password, a user limit
+and a needed talk power. Temporary ones vanish when the last user leaves. Channels, groups,
+rights and bans are stored in `voxden.db`. The channels from an existing
+`voxden-server.toml` are taken over once; after that they are changed in the client.
+
 ## 0.1.0 – 2026-12-20
 
 First prototype: server and desktop client with channels, push to talk, voice

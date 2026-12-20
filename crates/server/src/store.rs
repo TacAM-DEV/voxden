@@ -1,0 +1,882 @@
+//! What the server remembers: channels, groups, people with groups, rights, bans and
+//! one-time keys, in one SQLite file. A copy of everything but the keys is in memory;
+//! it is read again after every change, so the two cannot drift apart.
+
+use std::{
+    collections::HashMap,
+    fs::File,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{bail, ensure, Context, Result};
+use aws_lc_rs::{digest, pbkdf2, rand};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use voxden_proto::{rights, Channel, ChannelId, Group, GroupId, GroupKind, Uid, Value};
+
+use crate::{
+    config::ChannelConfig,
+    rights::{On, PersonId, Rules},
+};
+
+pub const DB_FILE: &str = "voxden.db";
+const LOCK_FILE: &str = "voxden.lock";
+const SCHEMA_VERSION: i64 = 1;
+const SCHEMA: &str = "
+CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+CREATE TABLE channels (
+    id INTEGER PRIMARY KEY, parent INTEGER NOT NULL, sort INTEGER NOT NULL,
+    name TEXT NOT NULL, topic TEXT NOT NULL, description TEXT NOT NULL,
+    password BLOB, max_users INTEGER NOT NULL, echo INTEGER NOT NULL,
+    temporary INTEGER NOT NULL
+) STRICT;
+CREATE TABLE groups (id INTEGER PRIMARY KEY, channel INTEGER NOT NULL, name TEXT NOT NULL) STRICT;
+-- Only people with groups or rights of their own. Without uid: imported, waits for its key.
+CREATE TABLE people (
+    id INTEGER PRIMARY KEY, uid TEXT UNIQUE, nick TEXT NOT NULL, ts3_uid TEXT
+) STRICT;
+-- channel 0: a server group.
+CREATE TABLE members (
+    person INTEGER NOT NULL, group_id INTEGER NOT NULL, channel INTEGER NOT NULL,
+    PRIMARY KEY (person, group_id, channel)
+) STRICT;
+CREATE TABLE rights (
+    layer INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, name TEXT NOT NULL,
+    value INTEGER NOT NULL, negate INTEGER NOT NULL, skip INTEGER NOT NULL,
+    PRIMARY KEY (layer, a, b, name)
+) STRICT;
+CREATE TABLE bans (
+    id INTEGER PRIMARY KEY, uid TEXT, ip TEXT, nick TEXT NOT NULL, reason TEXT NOT NULL,
+    by TEXT NOT NULL, until INTEGER NOT NULL
+) STRICT;
+-- Only the hash of a key: the file does not help to become admin.
+CREATE TABLE keys (hash BLOB PRIMARY KEY, group_id INTEGER, person INTEGER) STRICT;
+";
+
+#[derive(Debug, Clone)]
+pub struct Person {
+    pub uid: Option<Uid>,
+    pub nick: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BanRow {
+    pub id: u32,
+    pub uid: Option<String>,
+    pub ip: Option<String>,
+    pub nick: String,
+    pub reason: String,
+    pub by: String,
+    pub until: u64,
+}
+
+impl BanRow {
+    pub fn is_over(&self) -> bool {
+        self.until != 0 && self.until <= now()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Data {
+    /// Parents before their children, then in the order to show.
+    pub channels: Vec<Channel>,
+    pub passwords: HashMap<ChannelId, Vec<u8>>,
+    pub groups: Vec<Group>,
+    pub people: HashMap<PersonId, Person>,
+    pub by_uid: HashMap<Uid, PersonId>,
+    pub bans: Vec<BanRow>,
+    pub rules: Rules,
+    pub default_channel: ChannelId,
+    /// Who creates a channel gets this group in it.
+    pub channel_admin_group: GroupId,
+}
+
+pub struct Store {
+    db: Connection,
+    data: Data,
+    /// The key for the first admin, if this store is new.
+    pub first_key: Option<String>,
+    _lock: Option<File>,
+}
+
+impl std::ops::Deref for Store {
+    type Target = Data;
+    fn deref(&self) -> &Data {
+        &self.data
+    }
+}
+
+pub fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+impl Store {
+    /// For the server or an import: nobody else may have it open like this. `channels`
+    /// are used if the file does not exist yet.
+    pub fn open(dir: &Path, channels: &[ChannelConfig]) -> Result<Self> {
+        let path = dir.join(LOCK_FILE);
+        let lock =
+            File::create(&path).with_context(|| format!("cannot open {}", path.display()))?;
+        if lock.try_lock().is_err() {
+            bail!(
+                "a VoxDen server is running in {}: stop it first",
+                dir.display()
+            );
+        }
+        let mut store = Self::with(open_file(&dir.join(DB_FILE))?, channels)?;
+        store._lock = Some(lock);
+        Ok(store)
+    }
+
+    /// Gone when dropped.
+    pub fn in_memory(channels: &[ChannelConfig]) -> Result<Self> {
+        Self::with(Connection::open_in_memory()?, channels)
+    }
+
+    fn with(mut db: Connection, channels: &[ChannelConfig]) -> Result<Self> {
+        db.busy_timeout(Duration::from_secs(5))?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(
+            version <= SCHEMA_VERSION,
+            "{DB_FILE} belongs to a newer version of VoxDen"
+        );
+        let mut first_key = None;
+        if version == 0 {
+            let tx = db.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            let admins = fill(&tx, channels)?;
+            first_key = Some(new_key(&tx, KeyFor::Group(admins))?);
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
+        db.execute(
+            "DELETE FROM bans WHERE until != 0 AND until <= ?1",
+            [now() as i64],
+        )?;
+        let mut store = Self {
+            db,
+            data: Data::default(),
+            first_key,
+            _lock: None,
+        };
+        // Nobody is connected yet, so nobody is in a temporary channel.
+        store.change(|tx| {
+            let temporary: Vec<ChannelId> = tx
+                .prepare("SELECT id FROM channels WHERE temporary != 0")?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?;
+            temporary
+                .into_iter()
+                .try_for_each(|c| delete_channel(tx, c))
+        })?;
+        Ok(store)
+    }
+
+    /// All or nothing.
+    pub fn change<T>(&mut self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        let tx = self.db.transaction()?;
+        let result = f(&tx)?;
+        let data = load(&tx)?;
+        tx.commit()?;
+        self.data = data;
+        Ok(result)
+    }
+
+    pub fn person(&self, uid: &str) -> Option<PersonId> {
+        self.by_uid.get(uid).copied()
+    }
+
+    pub fn channel(&self, id: ChannelId) -> Option<&Channel> {
+        self.channels.iter().find(|c| c.id == id)
+    }
+
+    pub fn group(&self, id: GroupId) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    /// Turns a one-time key into what it stands for. `None` if there is no such key.
+    pub fn use_key(&mut self, key: &str, uid: &str, nick: &str) -> Result<Option<String>> {
+        let hash = key_hash(key);
+        let found: Option<(Option<GroupId>, Option<PersonId>)> = self
+            .db
+            .query_row(
+                "SELECT group_id, person FROM keys WHERE hash = ?1",
+                [&hash],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((group, imported)) = found else {
+            return Ok(None);
+        };
+        self.change(|tx| {
+            tx.execute("DELETE FROM keys WHERE hash = ?1", [&hash])?;
+            let me = person_for(tx, uid, nick)?;
+            if let Some(group) = group {
+                set_member(tx, me, group, 0, true)?;
+                let name = "SELECT name FROM groups WHERE id = ?1";
+                let name: String = tx.query_row(name, [group], |r| r.get(0))?;
+                return Ok(Some(format!("You are now in the group \"{name}\"")));
+            }
+            let imported = imported.context("broken key")?;
+            let name = "SELECT nick FROM people WHERE id = ?1";
+            let name: String = tx.query_row(name, [imported], |r| r.get(0))?;
+            merge(tx, imported, me)?;
+            Ok(Some(format!(
+                "You have the groups and rights of \"{name}\" now"
+            )))
+        })
+    }
+}
+
+fn open_file(path: &Path) -> Result<Connection> {
+    let is_new = !path.exists();
+    #[cfg(unix)]
+    if is_new {
+        // SQLite gives its other files the same access.
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        options
+            .open(path)
+            .with_context(|| format!("cannot write {}", path.display()))?;
+    }
+    let _ = is_new;
+    let db = Connection::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    db.pragma_update(None, "journal_mode", "WAL")?;
+    db.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(db)
+}
+
+/// Makes a key while the server may be running: for the admins, or for an imported person.
+pub fn make_key(dir: &Path, person: Option<&str>) -> Result<(String, String)> {
+    let path = dir.join(DB_FILE);
+    ensure!(
+        path.exists(),
+        "there is no {DB_FILE} in {}: start the server once",
+        dir.display()
+    );
+    let mut db = open_file(&path)?;
+    db.busy_timeout(Duration::from_secs(5))?;
+    let tx = db.transaction()?;
+    let result = match person {
+        None => {
+            // The group that can do most, however it is called.
+            let sql = "SELECT g.id, g.name FROM groups g
+                JOIN rights r ON r.layer = 0 AND r.a = g.id AND r.name = 'i_group_modify_power'
+                WHERE g.channel = 0 ORDER BY r.value DESC, g.id LIMIT 1";
+            let found = tx.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)));
+            let (group, name): (GroupId, String) = found
+                .optional()?
+                .context("there is no group that may change groups")?;
+            (
+                format!("the group \"{name}\""),
+                new_key(&tx, KeyFor::Group(group))?,
+            )
+        }
+        Some(wanted) => {
+            let sql =
+                "SELECT id, nick FROM people WHERE uid IS NULL AND (nick = ?1 OR ts3_uid = ?1)";
+            let mut found = tx.prepare(sql)?;
+            let found: Vec<(PersonId, String)> = found
+                .query_map([wanted], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            let (id, nick) = match found.as_slice() {
+                [one] => one.clone(),
+                [] => bail!("nobody called \"{wanted}\" waits for a key"),
+                _ => bail!("several people are called \"{wanted}\": use the TeamSpeak ID"),
+            };
+            tx.execute("DELETE FROM keys WHERE person = ?1", [id])?;
+            (format!("\"{nick}\""), new_key(&tx, KeyFor::Person(id))?)
+        }
+    };
+    tx.commit()?;
+    Ok(result)
+}
+
+/// Copies the file away before something big changes. Returns where to.
+pub fn backup(store: &Store, dir: &Path) -> Result<PathBuf> {
+    let path = (0..)
+        .map(|i| dir.join(format!("voxden-before-import-{}.db", now() + i)))
+        .find(|p| !p.exists())
+        .expect("there is always a free name");
+    let target = path.to_str().context("the path is not valid text")?;
+    store.db.execute("VACUUM INTO ?1", [target])?;
+    #[cfg(unix)]
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+    Ok(path)
+}
+
+fn load(db: &Connection) -> Result<Data> {
+    let mut data = Data::default();
+    let rules = &mut data.rules;
+
+    let mut query = db.prepare("SELECT name, value FROM settings")?;
+    let mut rows = query.query([])?;
+    while let Some(r) = rows.next()? {
+        let (name, value): (String, u32) = (r.get(0)?, r.get(1)?);
+        match name.as_str() {
+            "default_server_group" => rules.default_server_group = value,
+            "default_channel_group" => rules.default_channel_group = value,
+            "channel_admin_group" => data.channel_admin_group = value,
+            "default_channel" => data.default_channel = value,
+            _ => {}
+        }
+    }
+
+    let mut query = db.prepare("SELECT layer, a, b, name, value, negate, skip FROM rights")?;
+    let mut rows = query.query([])?;
+    while let Some(r) = rows.next()? {
+        let on = match r.get::<_, i64>(0)? {
+            0 => On::Group(r.get(1)?),
+            1 => On::Channel(r.get(1)?),
+            2 => On::Person(r.get(1)?),
+            3 => On::PersonInChannel(r.get(1)?, r.get(2)?),
+            other => bail!("unknown layer {other}"),
+        };
+        let value = Value {
+            value: r.get(4)?,
+            negate: r.get(5)?,
+            skip: r.get(6)?,
+        };
+        rules.values.entry(on).or_default().insert(r.get(3)?, value);
+    }
+
+    let mut query =
+        db.prepare("SELECT person, group_id, channel FROM members ORDER BY group_id")?;
+    let mut rows = query.query([])?;
+    while let Some(r) = rows.next()? {
+        let (person, group): (PersonId, GroupId) = (r.get(0)?, r.get(1)?);
+        match r.get(2)? {
+            0 => rules.server_groups.entry(person).or_default().push(group),
+            channel => {
+                rules.channel_groups.insert((person, channel), group);
+            }
+        }
+    }
+
+    let mut query = db.prepare("SELECT id, channel, name FROM groups ORDER BY id")?;
+    let defaults = [rules.default_server_group, rules.default_channel_group];
+    data.groups = query
+        .query_map([], |r| {
+            let id = r.get(0)?;
+            Ok(Group {
+                id,
+                kind: if r.get(1)? {
+                    GroupKind::Channel
+                } else {
+                    GroupKind::Server
+                },
+                name: r.get(2)?,
+                default: defaults.contains(&id),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut query = db.prepare("SELECT id, uid, nick FROM people")?;
+    let mut rows = query.query([])?;
+    while let Some(r) = rows.next()? {
+        let person = Person {
+            uid: r.get(1)?,
+            nick: r.get(2)?,
+        };
+        if let Some(uid) = &person.uid {
+            data.by_uid.insert(uid.clone(), r.get(0)?);
+        }
+        data.people.insert(r.get(0)?, person);
+    }
+
+    let mut query =
+        db.prepare("SELECT id, uid, ip, nick, reason, by, until FROM bans ORDER BY id")?;
+    data.bans = query
+        .query_map([], |r| {
+            Ok(BanRow {
+                id: r.get(0)?,
+                uid: r.get(1)?,
+                ip: r.get(2)?,
+                nick: r.get(3)?,
+                reason: r.get(4)?,
+                by: r.get(5)?,
+                until: r.get::<_, i64>(6)? as u64,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut query = db.prepare(
+        "SELECT id, parent, name, topic, description, password, max_users, echo, temporary
+         FROM channels ORDER BY sort, id",
+    )?;
+    let mut rows = query.query([])?;
+    let mut below: HashMap<ChannelId, Vec<Channel>> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let (id, parent) = (r.get(0)?, r.get(1)?);
+        let password: Option<Vec<u8>> = r.get(5)?;
+        let channel = Channel {
+            id,
+            parent,
+            name: r.get(2)?,
+            topic: r.get(3)?,
+            description: r.get(4)?,
+            echo: r.get(7)?,
+            default: id == data.default_channel,
+            temporary: r.get(8)?,
+            has_password: password.is_some(),
+            max_users: r.get(6)?,
+            needed_talk_power: rules.needed(On::Channel(id), "i_client_needed_talk_power"),
+        };
+        if let Some(password) = password {
+            data.passwords.insert(id, password);
+        }
+        rules.parents.insert(id, parent);
+        below.entry(parent).or_default().push(channel);
+    }
+    let mut open = below.remove(&0).unwrap_or_default();
+    open.reverse();
+    while let Some(channel) = open.pop() {
+        let mut children = below.remove(&channel.id).unwrap_or_default();
+        children.reverse();
+        data.channels.push(channel);
+        open.extend(children);
+    }
+    ensure!(
+        below.is_empty(),
+        "some channels are not connected to the others"
+    );
+    ensure!(
+        data.channels.iter().any(|c| c.default),
+        "there is no channel to start in"
+    );
+    Ok(data)
+}
+
+// Building blocks for `Store::change`.
+
+pub fn set_setting(tx: &Transaction, name: &str, value: u32) -> Result<()> {
+    let sql = "INSERT OR REPLACE INTO settings (name, value) VALUES (?1, ?2)";
+    tx.execute(sql, params![name, value])?;
+    Ok(())
+}
+
+fn layer(on: On) -> (i64, i64, i64) {
+    match on {
+        On::Group(g) => (0, g.into(), 0),
+        On::Channel(c) => (1, c.into(), 0),
+        On::Person(p) => (2, p, 0),
+        On::PersonInChannel(p, c) => (3, p, c.into()),
+    }
+}
+
+pub fn set_right(tx: &Transaction, on: On, name: &str, value: Option<Value>) -> Result<()> {
+    let (layer, a, b) = layer(on);
+    let Some(v) = value else {
+        let sql = "DELETE FROM rights WHERE layer = ?1 AND a = ?2 AND b = ?3 AND name = ?4";
+        tx.execute(sql, params![layer, a, b, name])?;
+        return Ok(());
+    };
+    tx.prepare_cached("INSERT OR REPLACE INTO rights VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?
+        .execute(params![layer, a, b, name, v.value, v.negate, v.skip])?;
+    Ok(())
+}
+
+pub fn new_group(tx: &Transaction, kind: GroupKind, name: &str) -> Result<GroupId> {
+    let sql = "INSERT INTO groups (channel, name) VALUES (?1, ?2)";
+    tx.execute(sql, params![kind == GroupKind::Channel, name])?;
+    Ok(tx.last_insert_rowid().try_into()?)
+}
+
+pub fn delete_group(tx: &Transaction, id: GroupId) -> Result<()> {
+    tx.execute("DELETE FROM groups WHERE id = ?1", [id])?;
+    tx.execute("DELETE FROM members WHERE group_id = ?1", [id])?;
+    tx.execute("DELETE FROM keys WHERE group_id = ?1", [id])?;
+    tx.execute("DELETE FROM rights WHERE layer = 0 AND a = ?1", [id])?;
+    Ok(())
+}
+
+pub fn set_member(
+    tx: &Transaction,
+    person: PersonId,
+    group: GroupId,
+    channel: ChannelId,
+    member: bool,
+) -> Result<()> {
+    if channel != 0 {
+        // Exactly one group in every channel.
+        let sql = "DELETE FROM members WHERE person = ?1 AND channel = ?2";
+        tx.execute(sql, params![person, channel])?;
+    }
+    let sql = if member {
+        "INSERT OR IGNORE INTO members (person, group_id, channel) VALUES (?1, ?2, ?3)"
+    } else {
+        "DELETE FROM members WHERE person = ?1 AND group_id = ?2 AND channel = ?3"
+    };
+    tx.execute(sql, params![person, group, channel])?;
+    Ok(())
+}
+
+/// The entry of somebody who is about to get a group or a right.
+pub fn person_for(tx: &Transaction, uid: &str, nick: &str) -> Result<PersonId> {
+    let sql = "INSERT INTO people (uid, nick) VALUES (?1, ?2)
+        ON CONFLICT (uid) DO UPDATE SET nick = excluded.nick RETURNING id";
+    Ok(tx.query_row(sql, [uid, nick], |r| r.get(0))?)
+}
+
+/// `to` gets everything `from` had; what `to` already has in the same place stays.
+fn merge(tx: &Transaction, from: PersonId, to: PersonId) -> Result<()> {
+    tx.execute(
+        "INSERT OR IGNORE INTO members (person, group_id, channel)
+         SELECT ?2, group_id, channel FROM members m WHERE person = ?1 AND (channel = 0
+            OR NOT EXISTS (SELECT 1 FROM members WHERE person = ?2 AND channel = m.channel))",
+        [from, to],
+    )?;
+    tx.execute("DELETE FROM members WHERE person = ?1", [from])?;
+    let sql = "UPDATE OR IGNORE rights SET a = ?2 WHERE layer IN (2, 3) AND a = ?1";
+    tx.execute(sql, [from, to])?;
+    tx.execute(
+        "DELETE FROM rights WHERE layer IN (2, 3) AND a = ?1",
+        [from],
+    )?;
+    tx.execute("DELETE FROM keys WHERE person = ?1", [from])?;
+    tx.execute("DELETE FROM people WHERE id = ?1", [from])?;
+    Ok(())
+}
+
+pub struct NewChannel<'a> {
+    pub parent: ChannelId,
+    pub sort: i64,
+    pub name: &'a str,
+    pub topic: &'a str,
+    pub description: &'a str,
+    pub max_users: u32,
+    pub echo: bool,
+    pub temporary: bool,
+}
+
+pub fn new_channel(tx: &Transaction, c: &NewChannel) -> Result<ChannelId> {
+    tx.execute(
+        "INSERT INTO channels (parent, sort, name, topic, description, max_users, echo, temporary)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            c.parent,
+            c.sort,
+            c.name,
+            c.topic,
+            c.description,
+            c.max_users,
+            c.echo,
+            c.temporary
+        ],
+    )?;
+    Ok(tx.last_insert_rowid().try_into()?)
+}
+
+/// Puts `channel` behind `after` (0 = first) among the channels with the same parent.
+pub fn sort_channel(tx: &Transaction, channel: ChannelId, after: ChannelId) -> Result<()> {
+    let sql = "SELECT id FROM channels WHERE id != ?1
+        AND parent = (SELECT parent FROM channels WHERE id = ?1) ORDER BY sort, id";
+    let mut order: Vec<ChannelId> = tx
+        .prepare(sql)?
+        .query_map([channel], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let at = match order.iter().position(|c| *c == after) {
+        Some(i) => i + 1,
+        None if after == 0 => 0,
+        None => order.len(),
+    };
+    order.insert(at, channel);
+    for (i, id) in order.iter().enumerate() {
+        let sql = "UPDATE channels SET sort = ?2 WHERE id = ?1";
+        tx.execute(sql, params![id, i as i64])?;
+    }
+    Ok(())
+}
+
+pub fn set_password(tx: &Transaction, channel: ChannelId, password: &str) -> Result<()> {
+    let hash = (!password.is_empty()).then(|| hash_password(password));
+    let sql = "UPDATE channels SET password = ?2 WHERE id = ?1";
+    tx.execute(sql, params![channel, hash.transpose()?])?;
+    Ok(())
+}
+
+/// With all channels inside of it.
+pub fn delete_channel(tx: &Transaction, id: ChannelId) -> Result<()> {
+    let mut children = tx.prepare_cached("SELECT id FROM channels WHERE parent = ?1")?;
+    let children: Vec<ChannelId> = children
+        .query_map([id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for child in children {
+        delete_channel(tx, child)?;
+    }
+    tx.execute("DELETE FROM channels WHERE id = ?1", [id])?;
+    tx.execute("DELETE FROM members WHERE channel = ?1", [id])?;
+    let sql = "DELETE FROM rights WHERE (layer = 1 AND a = ?1) OR (layer = 3 AND b = ?1)";
+    tx.execute(sql, [id])?;
+    Ok(())
+}
+
+pub enum KeyFor {
+    Group(GroupId),
+    Person(PersonId),
+}
+
+pub fn new_key(tx: &Transaction, what: KeyFor) -> Result<String> {
+    // Without characters that look alike. 20 of 32 are 100 bits.
+    const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut random = [0u8; 20];
+    rand::fill(&mut random).ok().context("no random numbers")?;
+    let letters = random.map(|b| LETTERS[usize::from(b % 32)] as char);
+    let groups: Vec<String> = letters.chunks(5).map(|c| c.iter().collect()).collect();
+    let key = groups.join("-");
+    let (group, person) = match what {
+        KeyFor::Group(g) => (Some(g), None),
+        KeyFor::Person(p) => (None, Some(p)),
+    };
+    let sql = "INSERT INTO keys (hash, group_id, person) VALUES (?1, ?2, ?3)";
+    tx.execute(sql, params![key_hash(&key), group, person])?;
+    Ok(key)
+}
+
+/// Upper and lower case, spaces and dashes do not matter when typing a key.
+fn key_hash(key: &str) -> Vec<u8> {
+    let key: String = key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    digest::digest(&digest::SHA256, key.as_bytes())
+        .as_ref()
+        .into()
+}
+
+const ROUNDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(60_000).unwrap();
+const SALT: usize = 16;
+
+fn hash_password(password: &str) -> Result<Vec<u8>> {
+    let mut stored = vec![0u8; SALT + 32];
+    let (salt, hash) = stored.split_at_mut(SALT);
+    rand::fill(salt).ok().context("no random numbers")?;
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        ROUNDS,
+        salt,
+        password.as_bytes(),
+        hash,
+    );
+    Ok(stored)
+}
+
+/// Slow on purpose: do not call it while others wait.
+pub fn is_password(stored: &[u8], password: &str) -> bool {
+    stored.len() > SALT && {
+        let (salt, hash) = stored.split_at(SALT);
+        let algorithm = pbkdf2::PBKDF2_HMAC_SHA256;
+        pbkdf2::verify(algorithm, ROUNDS, salt, password.as_bytes(), hash).is_ok()
+    }
+}
+
+/// The content of a new server. Returns the group of the admins.
+fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
+    let set = |group, values: &[(&str, i32)]| {
+        values.iter().try_for_each(|(name, value)| {
+            let value = Value {
+                value: *value,
+                ..Value::default()
+            };
+            set_right(tx, On::Group(group), name, Some(value))
+        })
+    };
+    let protected = |power| {
+        [
+            ("i_client_needed_move_power", power),
+            ("i_client_needed_kick_from_channel_power", power),
+            ("i_client_needed_kick_from_server_power", power),
+            ("i_client_needed_ban_power", power),
+        ]
+    };
+    // Who may join and change the group.
+    let closed = |power| {
+        [
+            ("i_group_needed_modify_power", 75),
+            ("i_group_needed_member_add_power", power),
+            ("i_group_needed_member_remove_power", power),
+        ]
+    };
+
+    let guests = new_group(tx, GroupKind::Server, "Guest")?;
+    set(guests, &protected(25))?;
+    set(guests, &closed(75))?;
+    set(
+        guests,
+        &[
+            ("b_channel_join_permanent", 1),
+            ("b_channel_join_temporary", 1),
+        ],
+    )?;
+
+    let members = new_group(tx, GroupKind::Server, "Member")?;
+    set(members, &protected(50))?;
+    set(members, &closed(75))?;
+    set(
+        members,
+        &[
+            ("b_channel_join_permanent", 1),
+            ("b_channel_join_temporary", 1),
+            ("i_channel_join_power", 50),
+            ("i_client_talk_power", 50),
+            ("b_channel_create_temporary", 1),
+            ("b_channel_create_child", 1),
+            ("b_channel_create_with_password", 1),
+            ("b_channel_create_with_topic", 1),
+            ("b_channel_create_with_description", 1),
+            ("b_channel_create_with_maxclients", 1),
+        ],
+    )?;
+
+    let admins = new_group(tx, GroupKind::Server, "Admin")?;
+    for (name, _) in rights::KNOWN {
+        // What channels ask for, and what would weaken the admins.
+        let not_for_a_group = name.starts_with("i_channel_needed_")
+            || *name == "i_client_needed_talk_power"
+            || *name == "b_channel_group_inheritance_end";
+        if !not_for_a_group {
+            let value = match *name {
+                "i_client_ban_max_bantime" => -1,
+                _ if rights::is_switch(name) => 1,
+                _ => 75,
+            };
+            set(admins, &[(name, value)])?;
+        }
+        set(admins, &[(&rights::grant_of(name), 75)])?;
+    }
+
+    let visitors = new_group(tx, GroupKind::Channel, "Guest")?;
+    set(visitors, &closed(50))?;
+    let owners = new_group(tx, GroupKind::Channel, "Channel Admin")?;
+    set(owners, &closed(50))?;
+    set(
+        owners,
+        &[
+            ("b_channel_modify_name", 1),
+            ("b_channel_modify_topic", 1),
+            ("b_channel_modify_description", 1),
+            ("b_channel_modify_password", 1),
+            ("b_channel_modify_maxclients", 1),
+            ("b_channel_modify_needed_talk_power", 1),
+            ("b_channel_delete_temporary", 1),
+            ("b_channel_delete_flag_force", 1),
+            ("i_channel_modify_power", 50),
+            ("i_channel_delete_power", 50),
+            ("i_client_talk_power", 60),
+            ("i_client_kick_from_channel_power", 50),
+            ("i_client_needed_kick_from_channel_power", 50),
+            ("i_group_member_add_power", 50),
+            ("i_group_member_remove_power", 50),
+        ],
+    )?;
+
+    set_setting(tx, "default_server_group", guests)?;
+    set_setting(tx, "default_channel_group", visitors)?;
+    set_setting(tx, "channel_admin_group", owners)?;
+    for (i, c) in channels.iter().enumerate() {
+        let id = new_channel(
+            tx,
+            &NewChannel {
+                parent: 0,
+                sort: i as i64,
+                name: &c.name,
+                topic: "",
+                description: "",
+                max_users: 0,
+                echo: c.echo,
+                temporary: false,
+            },
+        )?;
+        if i == 0 {
+            set_setting(tx, "default_channel", id)?;
+        }
+    }
+    Ok(admins)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn channels() -> Vec<ChannelConfig> {
+        ChannelConfig::defaults()
+    }
+
+    #[test]
+    fn everything_is_there_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), &channels()).unwrap();
+        let key = store.first_key.clone().unwrap();
+        assert!(Store::open(dir.path(), &channels()).is_err(), "locked");
+        let text = store.use_key(&key.to_lowercase().replace('-', " "), "uid", "Ann");
+        assert!(text.unwrap().unwrap().contains("Admin"));
+        assert_eq!(store.use_key(&key, "other", "Eve").unwrap(), None, "used");
+        store
+            .change(|tx| {
+                let new = |parent, temporary| NewChannel {
+                    parent,
+                    sort: 9,
+                    name: "New",
+                    topic: "",
+                    description: "",
+                    max_users: 0,
+                    echo: false,
+                    temporary,
+                };
+                let parent = new_channel(tx, &new(0, false))?;
+                set_password(tx, parent, "pw")?;
+                new_channel(tx, &new(parent, true))
+            })
+            .unwrap();
+        assert_eq!(store.channels.len(), channels().len() + 2);
+        assert_eq!(store.channels.last().unwrap().parent, 5);
+        drop(store);
+
+        let store = Store::open(dir.path(), &[]).unwrap();
+        assert!(store.first_key.is_none());
+        assert_eq!(
+            store.channels.len(),
+            channels().len() + 1,
+            "temporary one gone"
+        );
+        assert!(is_password(&store.passwords[&5], "pw"));
+        assert!(!is_password(&store.passwords[&5], "PW"));
+        let ann = store.person("uid");
+        assert_eq!(store.rules.of(ann, None, "i_client_ban_power"), 75);
+        assert_eq!(store.rules.of(None, None, "i_client_ban_power"), 0);
+
+        // The server keeps running while somebody makes a key.
+        let (group, key) = make_key(dir.path(), None).unwrap();
+        assert!(group.contains("Admin"));
+        let mut store = store;
+        assert!(store.use_key(&key, "ben", "Ben").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_failed_change_changes_nothing() {
+        let mut store = Store::in_memory(&channels()).unwrap();
+        let before = store.channels.clone();
+        let result = store.change(|tx| {
+            delete_channel(tx, 2)?;
+            delete_channel(tx, 1)
+        });
+        assert!(result.is_err(), "the channel to start in is gone");
+        assert_eq!(store.channels, before);
+        store.change(|tx| delete_channel(tx, 2)).unwrap();
+        assert_eq!(store.channels.len(), before.len() - 1);
+    }
+
+    #[test]
+    fn channels_are_sorted() {
+        let mut store = Store::in_memory(&channels()).unwrap();
+        let ids = |s: &Store| s.channels.iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(&store), [1, 2, 3, 4]);
+        store.change(|tx| sort_channel(tx, 4, 0)).unwrap();
+        assert_eq!(ids(&store), [4, 1, 2, 3]);
+        store.change(|tx| sort_channel(tx, 4, 2)).unwrap();
+        assert_eq!(ids(&store), [1, 2, 4, 3]);
+    }
+}

@@ -62,8 +62,8 @@ pub fn perform(action: &Action, shared: &Shared) {
         }
         Action::NextChannel | Action::PreviousChannel | Action::Channel(_) => {
             let target = target(action, &shared.room.lock().unwrap());
-            if let (Some(id), Some(session)) = (target, &*shared.session.lock().unwrap()) {
-                session.join(id);
+            if let Some(id) = target {
+                shared.join(id, None);
             }
         }
     }
@@ -93,20 +93,19 @@ mod tests {
         let channel = |id, name: &str| Channel {
             id,
             name: name.into(),
-            echo: false,
+            ..Channel::default()
         };
         let mut room = Room {
             my_id: 1,
-            server_name: String::new(),
             channels: vec![channel(10, "A"), channel(20, "B"), channel(30, "C")],
             users: vec![User {
                 id: 1,
                 nick: "Me".into(),
                 uid: "me".into(),
                 channel: 10,
-                muted: false,
-                deafened: false,
+                ..User::default()
             }],
+            ..Room::default()
         };
         assert_eq!(target(&Action::NextChannel, &room), Some(20));
         assert_eq!(target(&Action::PreviousChannel, &room), Some(30));

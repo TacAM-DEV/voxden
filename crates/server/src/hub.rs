@@ -1,0 +1,1278 @@
+//! Who is connected and what they ask for. Every request is checked here; what the
+//! client shows or hides is only for comfort.
+
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Mutex, MutexGuard},
+};
+
+use anyhow::Result;
+use quinn::{Connection, VarInt};
+use tokio::sync::mpsc;
+use tracing::{error, info};
+use voxden_proto::{
+    clean_line, clean_nick, rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group,
+    GroupId, GroupKind, LeftWhy, RejectReason, RightsOf, ServerMsg, Uid, User, UserId, Value,
+    VoicePacket, CLOSE_REMOVED, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+};
+
+use crate::{
+    rights::{On, PersonId},
+    store::{self, is_password, now, KeyFor, NewChannel, Store},
+};
+
+/// A client that is this many control messages behind is dropped.
+const CONTROL_QUEUE: usize = 256;
+const MAX_CHANNELS: usize = 1000;
+const MAX_GROUPS: usize = 200;
+const MAX_REASON_CHARS: usize = 200;
+
+struct Client {
+    user: User,
+    ip: IpAddr,
+    conn: Connection,
+    control: mpsc::Sender<ServerMsg>,
+    /// What this client was told last.
+    rights: Vec<(String, i32)>,
+}
+
+impl Client {
+    fn send(&self, msg: ServerMsg) {
+        if self.control.try_send(msg).is_err() {
+            // Its own task notices the closed connection and cleans up.
+            self.conn.close(VarInt::from_u32(1), b"too slow");
+        }
+    }
+}
+
+pub struct Hub {
+    pub name: String,
+    pub password: String,
+    pub max_users: usize,
+    state: Mutex<State>,
+}
+
+struct State {
+    next_id: UserId,
+    clients: HashMap<UserId, Client>,
+    store: Store,
+    /// What the clients were told last.
+    channels: Vec<Channel>,
+    groups: Vec<Group>,
+}
+
+/// Why a request was refused, for the user. `Done` = the answer was sent already.
+enum Refusal {
+    Text(String),
+    Done,
+}
+
+impl From<&str> for Refusal {
+    fn from(text: &str) -> Self {
+        Self::Text(text.into())
+    }
+}
+
+impl From<anyhow::Error> for Refusal {
+    fn from(e: anyhow::Error) -> Self {
+        error!("request failed: {e:#}");
+        Self::Text("the server could not do that, see its log".into())
+    }
+}
+
+type Answer = Result<(), Refusal>;
+
+const NO_RIGHT: &str = "you do not have the right to do that";
+
+fn allow(ok: bool) -> Answer {
+    if ok {
+        Ok(())
+    } else {
+        Err(NO_RIGHT.into())
+    }
+}
+
+/// For actions against others: without any power also those are safe who ask for none.
+fn beats(power: i32, needed: i32) -> Answer {
+    allow(power > 0 && power >= needed)
+}
+
+impl State {
+    fn broadcast(&self, msg: ServerMsg) {
+        for client in self.clients.values() {
+            client.send(msg.clone());
+        }
+    }
+
+    fn person(&self, id: UserId) -> Option<PersonId> {
+        self.store.person(&self.clients.get(&id)?.user.uid)
+    }
+
+    /// The value of a right for a connected user, in a channel or on the whole server.
+    fn right(&self, id: UserId, channel: Option<ChannelId>, name: &str) -> i32 {
+        self.store.rules.of(self.person(id), channel, name)
+    }
+
+    fn has(&self, id: UserId, channel: Option<ChannelId>, name: &str) -> Answer {
+        allow(self.right(id, channel, name) != 0)
+    }
+
+    fn user(&self, id: UserId) -> Result<&User, Refusal> {
+        let client = self.clients.get(&id);
+        client
+            .map(|c| &c.user)
+            .ok_or_else(|| "this user has left".into())
+    }
+
+    fn channel(&self, id: ChannelId) -> Result<&Channel, Refusal> {
+        self.store
+            .channel(id)
+            .ok_or_else(|| "this channel is gone".into())
+    }
+
+    fn group(&self, id: GroupId) -> Result<&Group, Refusal> {
+        self.store
+            .group(id)
+            .ok_or_else(|| "this group is gone".into())
+    }
+
+    fn users_in(&self, channel: ChannelId) -> usize {
+        let users = self.clients.values();
+        users.filter(|c| c.user.channel == channel).count()
+    }
+
+    /// Whether `id` beats `target` with a pair of rights such as kick and needed kick.
+    fn beats_user(&self, id: UserId, target: UserId, power: &str, needed: &str) -> Answer {
+        let channel = Some(self.user(target)?.channel);
+        beats(
+            self.right(id, channel, power),
+            self.right(target, channel, needed),
+        )
+    }
+
+    /// Tells everybody what is different since the last time. Called after every change.
+    fn sync(&mut self) {
+        self.drop_empty_channels();
+        if self.channels != self.store.channels {
+            self.channels = self.store.channels.clone();
+            // Users first, so nobody is ever shown in a channel that is gone.
+            let lost: Vec<UserId> = self
+                .clients
+                .values()
+                .filter(|c| self.store.channel(c.user.channel).is_none())
+                .map(|c| c.user.id)
+                .collect();
+            for id in lost {
+                self.relocate(id, self.store.default_channel, None, None);
+            }
+            self.broadcast(ServerMsg::Channels(self.channels.clone()));
+        }
+        if self.groups != self.store.groups {
+            self.groups = self.store.groups.clone();
+            self.broadcast(ServerMsg::Groups(self.groups.clone()));
+        }
+        let ids: Vec<UserId> = self.clients.keys().copied().collect();
+        for id in ids {
+            let fresh = self.describe(&self.clients[&id].user);
+            let rights = self.rights_of(id);
+            let client = self.clients.get_mut(&id).expect("from the list");
+            if client.rights != rights {
+                client.rights = rights.clone();
+                client.send(ServerMsg::MyRights(rights));
+            }
+            if client.user != fresh {
+                client.user = fresh.clone();
+                self.broadcast(ServerMsg::UserChanged(fresh));
+            }
+        }
+    }
+
+    /// The user with what follows from the groups and the channel.
+    fn describe(&self, user: &User) -> User {
+        let rules = &self.store.rules;
+        let person = self.store.person(&user.uid);
+        let power = rules.of(person, Some(user.channel), "i_client_talk_power");
+        let needed = rules.needed(On::Channel(user.channel), "i_client_needed_talk_power");
+        User {
+            can_talk: power >= needed,
+            groups: person
+                .and_then(|p| rules.server_groups.get(&p).cloned())
+                .unwrap_or_default(),
+            channel_group: rules
+                .own_channel_group(person, user.channel)
+                .filter(|g| *g != rules.default_channel_group),
+            ..user.clone()
+        }
+    }
+
+    fn rights_of(&self, id: UserId) -> Vec<(String, i32)> {
+        let channel = self.clients.get(&id).map(|c| c.user.channel);
+        rights::KNOWN
+            .iter()
+            .map(|(name, _)| (name.to_string(), self.right(id, channel, name)))
+            .filter(|(_, value)| *value != 0)
+            .collect()
+    }
+
+    fn drop_empty_channels(&mut self) {
+        loop {
+            let empty = self.store.channels.iter().find(|c| {
+                let is_leaf = self.store.channels.iter().all(|other| other.parent != c.id);
+                c.temporary && is_leaf && self.users_in(c.id) == 0
+            });
+            let Some(id) = empty.map(|c| c.id) else {
+                return;
+            };
+            if let Err(e) = self.store.change(|tx| store::delete_channel(tx, id)) {
+                error!("cannot remove an empty channel: {e:#}");
+                return;
+            }
+        }
+    }
+
+    fn relocate(
+        &mut self,
+        id: UserId,
+        channel: ChannelId,
+        by: Option<String>,
+        kicked: Option<String>,
+    ) {
+        if let Some(client) = self.clients.get_mut(&id) {
+            client.user.channel = channel;
+            self.broadcast(ServerMsg::UserMoved {
+                id,
+                channel,
+                by,
+                kicked,
+            });
+        }
+    }
+
+    /// The rules for being in a channel that hold for joining and for being moved.
+    fn may_enter(&self, id: UserId, channel: &Channel) -> Answer {
+        let at = Some(channel.id);
+        self.has(
+            id,
+            at,
+            if channel.temporary {
+                "b_channel_join_temporary"
+            } else {
+                "b_channel_join_permanent"
+            },
+        )?;
+        let needed = On::Channel(channel.id);
+        let needed = self
+            .store
+            .rules
+            .needed(needed, "i_channel_needed_join_power");
+        allow(self.right(id, at, "i_channel_join_power") >= needed)?;
+        let full =
+            channel.max_users != 0 && self.users_in(channel.id) >= channel.max_users as usize;
+        if full && self.right(id, at, "b_channel_join_ignore_maxclients") == 0 {
+            return Err("this channel is full".into());
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, id: UserId, why: LeftWhy) {
+        let Some(client) = self.clients.remove(&id) else {
+            return;
+        };
+        info!(id, nick = %client.user.nick, ?why, "left");
+        let text = match &why {
+            LeftWhy::Left => String::new(),
+            LeftWhy::Kicked { by, reason } => format!("{by} kicked you{}", because(reason)),
+            LeftWhy::Banned { by, reason } => format!("{by} banned you{}", because(reason)),
+        };
+        let code = VarInt::from_u32(if why == LeftWhy::Left {
+            0
+        } else {
+            CLOSE_REMOVED
+        });
+        client.conn.close(code, text.as_bytes());
+        self.broadcast(ServerMsg::UserLeft { id, why });
+        self.sync();
+    }
+
+    fn on(&self, target: &RightsOf) -> Result<On, Refusal> {
+        let person = |uid: &Uid| {
+            let found = self.store.person(uid);
+            found.ok_or_else(|| Refusal::from("this user has no rights of their own"))
+        };
+        Ok(match target {
+            RightsOf::Group(g) => On::Group(self.group(*g)?.id),
+            RightsOf::Channel(c) => On::Channel(self.channel(*c)?.id),
+            RightsOf::Person(uid) => On::Person(person(uid)?),
+            RightsOf::PersonInChannel(uid, c) => {
+                On::PersonInChannel(person(uid)?, self.channel(*c)?.id)
+            }
+        })
+    }
+
+    fn may_see_rights(&self, id: UserId, target: &RightsOf) -> Answer {
+        let name = match target {
+            RightsOf::Group(g) => match self.group(*g)?.kind {
+                GroupKind::Server => "b_virtualserver_servergroup_permission_list",
+                GroupKind::Channel => "b_virtualserver_channelgroup_permission_list",
+            },
+            RightsOf::Channel(_) => "b_virtualserver_channel_permission_list",
+            _ => "b_virtualserver_client_permission_list",
+        };
+        self.has(id, None, name)
+    }
+
+    fn send_rights(&self, id: UserId, target: RightsOf) -> Answer {
+        self.may_see_rights(id, &target)?;
+        // Nothing is stored yet about somebody without rights.
+        let values = self.on(&target).ok();
+        let values = values.and_then(|on| self.store.rules.values.get(&on));
+        let mut list: Vec<(String, Value)> = values
+            .into_iter()
+            .flatten()
+            .map(|(n, v)| (n.clone(), *v))
+            .collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        self.clients[&id].send(ServerMsg::Rights(target, list));
+        Ok(())
+    }
+
+    /// The same conditions as in TeamSpeak 3 for giving `name` the value `new`.
+    fn may_set_right(
+        &self,
+        id: UserId,
+        target: &RightsOf,
+        name: &str,
+        new: Option<Value>,
+    ) -> Answer {
+        let rules = &self.store.rules;
+        let channel = match target {
+            RightsOf::Channel(c) | RightsOf::PersonInChannel(_, c) => Some(*c),
+            _ => None,
+        };
+        let mine = |name: &str| self.right(id, channel, name);
+        match target {
+            RightsOf::Group(g) => beats(
+                mine("i_group_modify_power"),
+                rules.needed(On::Group(*g), "i_group_needed_modify_power"),
+            )?,
+            RightsOf::Channel(c) => beats(
+                mine("i_channel_permission_modify_power"),
+                rules.needed(On::Channel(*c), "i_channel_needed_permission_modify_power"),
+            )?,
+            RightsOf::Person(uid) | RightsOf::PersonInChannel(uid, _) => {
+                let needed = "i_client_needed_permission_modify_power";
+                let needed = rules.of(self.store.person(uid), channel, needed);
+                beats(mine("i_client_permission_modify_power"), needed)?
+            }
+        }
+        let grant = mine(&rights::grant_of(name));
+        let power = mine("i_permission_modify_power");
+        if grant == 0 || power < grant {
+            return Err("you cannot hand out this right".into());
+        }
+        let limit = match name {
+            "i_group_modify_power" => Some(mine("i_group_modify_power")),
+            "i_permission_modify_power" => Some(power),
+            _ if rights::is_grant(name) => Some(grant),
+            _ => None,
+        };
+        match (limit, new) {
+            (Some(limit), Some(new)) if new.value > limit => {
+                Err("you cannot hand out more than you have".into())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether somebody may put `target` into this group or take them out.
+    fn may_set_member(
+        &self,
+        id: UserId,
+        target: &Uid,
+        group: GroupId,
+        channel: Option<ChannelId>,
+        member: bool,
+    ) -> Answer {
+        let (power, needed) = if member {
+            (
+                "i_group_member_add_power",
+                "i_group_needed_member_add_power",
+            )
+        } else {
+            (
+                "i_group_member_remove_power",
+                "i_group_needed_member_remove_power",
+            )
+        };
+        let rules = &self.store.rules;
+        beats(
+            self.right(id, channel, power),
+            rules.needed(On::Group(group), needed),
+        )?;
+        if self.user(id)?.uid == *target {
+            return Ok(());
+        }
+        let needed = "i_client_needed_permission_modify_power";
+        let needed = rules.of(self.store.person(target), channel, needed);
+        let power = self.right(id, channel, "i_client_permission_modify_power");
+        // Channel admins have no power over people, but most people ask for none.
+        allow(power >= needed)
+    }
+
+    fn check_spec(&self, spec: &mut ChannelSpec) -> Answer {
+        spec.name = clean_line(&spec.name, MAX_CHANNEL_NAME_CHARS);
+        spec.topic = clean_line(&spec.topic, MAX_TOPIC_CHARS);
+        spec.description = spec
+            .description
+            .chars()
+            .take(MAX_DESCRIPTION_CHARS)
+            .collect();
+        if spec.name.is_empty() {
+            return Err("the channel needs a name".into());
+        }
+        if spec.parent != 0 {
+            self.channel(spec.parent)?;
+        }
+        Ok(())
+    }
+
+    fn create_channel(&mut self, id: UserId, mut spec: ChannelSpec) -> Answer {
+        self.check_spec(&mut spec)?;
+        if self.store.channels.len() >= MAX_CHANNELS {
+            return Err("there are too many channels".into());
+        }
+        let at = (spec.parent != 0).then_some(spec.parent);
+        let password = spec.password.as_deref().unwrap_or_default().to_string();
+        let kind = if spec.temporary {
+            "b_channel_create_temporary"
+        } else {
+            "b_channel_create_permanent"
+        };
+        for (wanted, name) in [
+            (true, kind),
+            (at.is_some(), "b_channel_create_child"),
+            (!password.is_empty(), "b_channel_create_with_password"),
+            (!spec.topic.is_empty(), "b_channel_create_with_topic"),
+            (
+                !spec.description.is_empty(),
+                "b_channel_create_with_description",
+            ),
+            (spec.max_users != 0, "b_channel_create_with_maxclients"),
+            (
+                spec.needed_talk_power != 0,
+                "b_channel_create_with_needed_talk_power",
+            ),
+            (spec.default, "b_channel_modify_make_default"),
+        ] {
+            if wanted {
+                self.has(id, at, name)?;
+            }
+        }
+        if spec.default && (spec.temporary || !password.is_empty()) {
+            return Err(DEFAULT_IS_OPEN.into());
+        }
+        let parent_is_temporary = at.is_some() && self.channel(spec.parent)?.temporary;
+        if parent_is_temporary && !spec.temporary {
+            return Err("a permanent channel cannot be inside a temporary one".into());
+        }
+        let user = self.user(id)?.clone();
+        let admins = self.store.channel_admin_group;
+        let channel = self.store.change(|tx| {
+            let channel = store::new_channel(
+                tx,
+                &NewChannel {
+                    parent: spec.parent,
+                    sort: 0,
+                    name: &spec.name,
+                    topic: &spec.topic,
+                    description: &spec.description,
+                    max_users: spec.max_users,
+                    echo: false,
+                    temporary: spec.temporary,
+                },
+            )?;
+            store::sort_channel(tx, channel, spec.after)?;
+            store::set_password(tx, channel, &password)?;
+            set_talk_power(tx, channel, spec.needed_talk_power)?;
+            if spec.default {
+                store::set_setting(tx, "default_channel", channel)?;
+            }
+            let person = store::person_for(tx, &user.uid, &user.nick)?;
+            store::set_member(tx, person, admins, channel, true)?;
+            Ok(channel)
+        })?;
+        info!(by = %user.nick, name = %spec.name, "channel created");
+        if spec.temporary {
+            // It would vanish at once. The others learn about the channel first.
+            self.channels = self.store.channels.clone();
+            self.broadcast(ServerMsg::Channels(self.channels.clone()));
+            self.relocate(id, channel, None, None);
+        }
+        Ok(())
+    }
+
+    fn edit_channel(&mut self, id: UserId, channel: ChannelId, mut spec: ChannelSpec) -> Answer {
+        self.check_spec(&mut spec)?;
+        let old = self.channel(channel)?.clone();
+        let at = Some(channel);
+        let needed = On::Channel(channel);
+        let needed = self
+            .store
+            .rules
+            .needed(needed, "i_channel_needed_modify_power");
+        allow(self.right(id, at, "i_channel_modify_power") >= needed)?;
+        let siblings = |parent| {
+            let all = self.store.channels.iter();
+            all.filter(move |c| c.parent == parent).map(|c| c.id)
+        };
+        let above = siblings(old.parent).take_while(|c| *c != channel).last();
+        let is_moved = spec.parent != old.parent;
+        let is_sorted = is_moved || spec.after != above.unwrap_or(0);
+        let password = spec.password.clone();
+        for (wanted, name) in [
+            (spec.name != old.name, "b_channel_modify_name"),
+            (spec.topic != old.topic, "b_channel_modify_topic"),
+            (
+                spec.description != old.description,
+                "b_channel_modify_description",
+            ),
+            (password.is_some(), "b_channel_modify_password"),
+            (
+                spec.max_users != old.max_users,
+                "b_channel_modify_maxclients",
+            ),
+            (
+                spec.needed_talk_power != old.needed_talk_power,
+                "b_channel_modify_needed_talk_power",
+            ),
+            (is_moved, "b_channel_modify_parent"),
+            (is_sorted, "b_channel_modify_sortorder"),
+            (
+                spec.temporary && !old.temporary,
+                "b_channel_modify_make_temporary",
+            ),
+            (
+                !spec.temporary && old.temporary,
+                "b_channel_modify_make_permanent",
+            ),
+            (
+                spec.default && !old.default,
+                "b_channel_modify_make_default",
+            ),
+        ] {
+            if wanted {
+                self.has(id, at, name)?;
+            }
+        }
+        let locked = match &password {
+            Some(p) => !p.is_empty(),
+            None => old.has_password,
+        };
+        if (spec.default || old.default) && (locked || spec.temporary) {
+            return Err(DEFAULT_IS_OPEN.into());
+        }
+        let mut up = spec.parent;
+        while up != 0 {
+            let parent = self.channel(up)?;
+            if up == channel {
+                return Err("a channel cannot be inside itself".into());
+            }
+            if parent.temporary && !spec.temporary {
+                return Err("a permanent channel cannot be inside a temporary one".into());
+            }
+            up = parent.parent;
+        }
+        let permanent_child = |c: &Channel| c.parent == channel && !c.temporary;
+        if spec.temporary && self.store.channels.iter().any(permanent_child) {
+            return Err("there are permanent channels inside of it".into());
+        }
+        self.store.change(|tx| {
+            tx.execute(
+                "UPDATE channels SET parent = ?2, name = ?3, topic = ?4, description = ?5,
+                 max_users = ?6, temporary = ?7 WHERE id = ?1",
+                rusqlite::params![
+                    channel,
+                    spec.parent,
+                    spec.name,
+                    spec.topic,
+                    spec.description,
+                    spec.max_users,
+                    spec.temporary
+                ],
+            )?;
+            if is_sorted {
+                store::sort_channel(tx, channel, spec.after)?;
+            }
+            if let Some(password) = &password {
+                store::set_password(tx, channel, password)?;
+            }
+            if spec.needed_talk_power != old.needed_talk_power {
+                set_talk_power(tx, channel, spec.needed_talk_power)?;
+            }
+            if spec.default {
+                store::set_setting(tx, "default_channel", channel)?;
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn delete_channel(&mut self, id: UserId, channel: ChannelId) -> Answer {
+        self.channel(channel)?;
+        let mut all = vec![channel];
+        // Parents come before their children in the list.
+        for c in &self.store.channels {
+            if all.contains(&c.parent) {
+                all.push(c.id);
+            }
+        }
+        for c in &all {
+            let c = self.channel(*c)?;
+            if c.default {
+                return Err("new users start in this channel, choose another one first".into());
+            }
+            let at = Some(c.id);
+            self.has(
+                id,
+                at,
+                if c.temporary {
+                    "b_channel_delete_temporary"
+                } else {
+                    "b_channel_delete_permanent"
+                },
+            )?;
+            let needed = On::Channel(c.id);
+            let needed = self
+                .store
+                .rules
+                .needed(needed, "i_channel_needed_delete_power");
+            allow(self.right(id, at, "i_channel_delete_power") >= needed)?;
+            if self.users_in(c.id) > 0 && self.right(id, at, "b_channel_delete_flag_force") == 0 {
+                return Err("there are users in this channel".into());
+            }
+        }
+        self.store.change(|tx| store::delete_channel(tx, channel))?;
+        Ok(())
+    }
+
+    fn set_member(
+        &mut self,
+        id: UserId,
+        uid: Uid,
+        group: GroupId,
+        channel: ChannelId,
+        member: bool,
+    ) -> Answer {
+        let found = self.group(group)?;
+        let at = match found.kind {
+            GroupKind::Server => None,
+            GroupKind::Channel => Some(self.channel(channel)?.id),
+        };
+        let is_default = found.default;
+        let person = self.store.person(&uid);
+        let online = self.clients.values().find(|c| c.user.uid == uid);
+        let nick = match (online, person) {
+            (Some(client), _) => client.user.nick.clone(),
+            (None, Some(person)) => self.store.people[&person].nick.clone(),
+            (None, None) => return Err("this user has left".into()),
+        };
+        if let Some(channel) = at {
+            // Choosing one channel group ends the one before.
+            let old = self.store.rules.channel_group(person, channel);
+            if old != group {
+                self.may_set_member(id, &uid, old, at, false)?;
+            }
+        } else if is_default {
+            return Err("everybody without another group is in this one".into());
+        }
+        self.may_set_member(id, &uid, group, at, member)?;
+        self.store.change(|tx| {
+            let person = store::person_for(tx, &uid, &nick)?;
+            // Being in the default channel group is the same as having none.
+            store::set_member(tx, person, group, at.unwrap_or(0), member && !is_default)
+        })?;
+        Ok(())
+    }
+
+    fn create_group(
+        &mut self,
+        id: UserId,
+        kind: GroupKind,
+        name: &str,
+        like: Option<GroupId>,
+    ) -> Answer {
+        self.has(
+            id,
+            None,
+            match kind {
+                GroupKind::Server => "b_virtualserver_servergroup_create",
+                GroupKind::Channel => "b_virtualserver_channelgroup_create",
+            },
+        )?;
+        let name = self.group_name(name, kind, None)?;
+        if self.store.groups.len() >= MAX_GROUPS {
+            return Err("there are too many groups".into());
+        }
+        let power = self.right(id, None, "i_group_modify_power");
+        let mut values = HashMap::new();
+        if let Some(like) = like {
+            let on = On::Group(self.group(like)?.id);
+            let rules = &self.store.rules;
+            // A copy of a group out of reach would be a way around its protection.
+            beats(power, rules.needed(on, "i_group_needed_modify_power"))?;
+            let add = rules.needed(on, "i_group_needed_member_add_power");
+            beats(self.right(id, None, "i_group_member_add_power"), add)?;
+            values = rules.values.get(&on).cloned().unwrap_or_default();
+        }
+        for (needed, own) in [
+            ("i_group_needed_modify_power", "i_group_modify_power"),
+            (
+                "i_group_needed_member_add_power",
+                "i_group_member_add_power",
+            ),
+            (
+                "i_group_needed_member_remove_power",
+                "i_group_member_remove_power",
+            ),
+        ] {
+            let value = self.right(id, None, own);
+            let value = Value {
+                value,
+                ..Value::default()
+            };
+            values.entry(needed.to_string()).or_insert(value);
+        }
+        self.store.change(|tx| {
+            let group = store::new_group(tx, kind, &name)?;
+            values
+                .iter()
+                .try_for_each(|(n, v)| store::set_right(tx, On::Group(group), n, Some(*v)))
+        })?;
+        Ok(())
+    }
+
+    fn group_name(
+        &self,
+        name: &str,
+        kind: GroupKind,
+        but: Option<GroupId>,
+    ) -> Result<String, Refusal> {
+        let name = clean_line(name, MAX_CHANNEL_NAME_CHARS);
+        let same = |g: &Group| g.name == name && g.kind == kind && Some(g.id) != but;
+        if name.is_empty() {
+            Err("the group needs a name".into())
+        } else if self.store.groups.iter().any(same) {
+            Err("there is a group with this name already".into())
+        } else {
+            Ok(name)
+        }
+    }
+
+    fn may_change_group(&self, id: UserId, group: GroupId) -> Answer {
+        let needed = On::Group(self.group(group)?.id);
+        let needed = self
+            .store
+            .rules
+            .needed(needed, "i_group_needed_modify_power");
+        beats(self.right(id, None, "i_group_modify_power"), needed)
+    }
+
+    fn delete_group(&mut self, id: UserId, group: GroupId) -> Answer {
+        let found = self.group(group)?.clone();
+        self.has(
+            id,
+            None,
+            match found.kind {
+                GroupKind::Server => "b_virtualserver_servergroup_delete",
+                GroupKind::Channel => "b_virtualserver_channelgroup_delete",
+            },
+        )?;
+        self.may_change_group(id, group)?;
+        if found.default || group == self.store.channel_admin_group {
+            return Err("the server needs this group".into());
+        }
+        self.store.change(|tx| store::delete_group(tx, group))?;
+        Ok(())
+    }
+
+    fn set_right(
+        &mut self,
+        id: UserId,
+        target: RightsOf,
+        name: &str,
+        value: Option<Value>,
+    ) -> Answer {
+        // Imported rights VoxDen does nothing with can be removed, but not added.
+        let on = self.on(&target).ok();
+        let exists = on.is_some_and(|on| self.store.rules.on(on, name).is_some());
+        if !exists && !rights::is_known(name) {
+            return Err("there is no such right".into());
+        }
+        self.may_set_right(id, &target, name, value)?;
+        let nick = |uid: &Uid| {
+            let found = self.clients.values().find(|c| c.user.uid == *uid);
+            found.map(|c| c.user.nick.clone())
+        };
+        let new_person = match (&target, on) {
+            (RightsOf::Person(uid) | RightsOf::PersonInChannel(uid, _), None) => {
+                Some((uid.clone(), nick(uid).ok_or("this user has left")?))
+            }
+            _ => None,
+        };
+        if on.is_none() && new_person.is_none() {
+            return Err("this is gone".into());
+        }
+        self.store.change(|tx| {
+            let on = match (&target, &new_person) {
+                (RightsOf::PersonInChannel(_, c), Some((uid, nick))) => {
+                    On::PersonInChannel(store::person_for(tx, uid, nick)?, *c)
+                }
+                (_, Some((uid, nick))) => On::Person(store::person_for(tx, uid, nick)?),
+                (_, None) => on.expect("checked above"),
+            };
+            store::set_right(tx, on, name, value)
+        })?;
+        if self.may_see_rights(id, &target).is_ok() {
+            self.send_rights(id, target)?;
+        }
+        Ok(())
+    }
+
+    fn ban(
+        &mut self,
+        id: UserId,
+        target: UserId,
+        seconds: u32,
+        address: bool,
+        reason: String,
+    ) -> Answer {
+        let at = Some(self.user(target)?.channel);
+        self.has(id, at, "b_client_ban_create")?;
+        self.beats_user(
+            id,
+            target,
+            "i_client_ban_power",
+            "i_client_needed_ban_power",
+        )?;
+        let longest = self.right(id, at, "i_client_ban_max_bantime");
+        if longest != -1 && (seconds == 0 || i64::from(seconds) > i64::from(longest)) {
+            return Err(Refusal::Text(format!(
+                "you can ban for {longest} seconds at most"
+            )));
+        }
+        let by = self.user(id)?.nick.clone();
+        let (user, ip) = {
+            let client = &self.clients[&target];
+            (client.user.clone(), client.ip)
+        };
+        let until = match seconds {
+            0 => 0,
+            s => now() + u64::from(s),
+        };
+        self.store.change(|tx| {
+            tx.execute(
+                "INSERT INTO bans (uid, ip, nick, reason, by, until)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                rusqlite::params![
+                    user.uid,
+                    address.then(|| ip.to_string()),
+                    user.nick,
+                    reason,
+                    by,
+                    until as i64
+                ],
+            )?;
+            Ok(())
+        })?;
+        // All connections of the same person. Others at the same address may be innocent.
+        let gone = self.clients.values().filter(|c| c.user.uid == user.uid);
+        let gone: Vec<UserId> = gone.map(|c| c.user.id).collect();
+        for target in gone {
+            let (by, reason) = (by.clone(), reason.clone());
+            self.remove(target, LeftWhy::Banned { by, reason });
+        }
+        Ok(())
+    }
+
+    fn notice(&self, id: UserId, good: bool, text: String) {
+        if let Some(client) = self.clients.get(&id) {
+            client.send(ServerMsg::Notice { good, text });
+        }
+    }
+
+    fn act(&mut self, id: UserId, msg: ClientMsg, password_ok: bool) -> Answer {
+        match msg {
+            ClientMsg::Hello { .. } => {}
+            ClientMsg::Join { channel, .. } => {
+                if self.user(id)?.channel == channel {
+                    return Ok(());
+                }
+                let target = self.channel(channel)?.clone();
+                self.may_enter(id, &target)?;
+                let ignores = self.right(id, Some(channel), "b_channel_join_ignore_password") != 0;
+                if target.has_password && !password_ok && !ignores {
+                    return Err("wrong channel password".into());
+                }
+                self.relocate(id, channel, None, None);
+            }
+            ClientMsg::SetStatus { muted, deafened } => {
+                let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+                if (client.user.muted, client.user.deafened) == (muted, deafened) {
+                    return Ok(());
+                }
+                client.user.muted = muted;
+                client.user.deafened = deafened;
+                self.broadcast(ServerMsg::UserStatus {
+                    id,
+                    muted,
+                    deafened,
+                });
+                // Nobody's rights depend on it.
+                return Err(Refusal::Done);
+            }
+            ClientMsg::KickFromChannel { user, reason } => {
+                self.beats_user(
+                    id,
+                    user,
+                    "i_client_kick_from_channel_power",
+                    "i_client_needed_kick_from_channel_power",
+                )?;
+                let start = self.store.default_channel;
+                if self.user(user)?.channel == start {
+                    return Err("this user is in the first channel already".into());
+                }
+                let by = Some(self.user(id)?.nick.clone());
+                let reason = clean_line(&reason, MAX_REASON_CHARS);
+                self.relocate(user, start, by, Some(reason));
+            }
+            ClientMsg::KickFromServer { user, reason } => {
+                self.beats_user(
+                    id,
+                    user,
+                    "i_client_kick_from_server_power",
+                    "i_client_needed_kick_from_server_power",
+                )?;
+                let by = self.user(id)?.nick.clone();
+                let reason = clean_line(&reason, MAX_REASON_CHARS);
+                self.remove(user, LeftWhy::Kicked { by, reason });
+            }
+            ClientMsg::Ban {
+                user,
+                seconds,
+                address,
+                reason,
+            } => {
+                let reason = clean_line(&reason, MAX_REASON_CHARS);
+                self.ban(id, user, seconds, address, reason)?;
+            }
+            ClientMsg::GetBans => self.send_bans(id)?,
+            ClientMsg::Unban(ban) => {
+                self.has(id, None, "b_client_ban_delete")?;
+                self.store.change(|tx| {
+                    tx.execute("DELETE FROM bans WHERE id = ?1", [ban])?;
+                    Ok(())
+                })?;
+                self.send_bans(id)?;
+            }
+            ClientMsg::Move { user, channel } => {
+                let target = self.channel(channel)?.clone();
+                if self.user(user)?.channel == channel {
+                    return Ok(());
+                }
+                self.beats_user(
+                    id,
+                    user,
+                    "i_client_move_power",
+                    "i_client_needed_move_power",
+                )?;
+                // Nobody can be brought to a place the mover could not go to.
+                self.may_enter(id, &target)?;
+                let by = Some(self.user(id)?.nick.clone());
+                self.relocate(user, channel, by, None);
+            }
+            ClientMsg::CreateChannel(spec) => self.create_channel(id, spec)?,
+            ClientMsg::EditChannel(channel, spec) => self.edit_channel(id, channel, spec)?,
+            ClientMsg::DeleteChannel(channel) => self.delete_channel(id, channel)?,
+            ClientMsg::SetMember {
+                uid,
+                group,
+                channel,
+                member,
+            } => self.set_member(id, uid, group, channel, member)?,
+            ClientMsg::CreateGroup { kind, name, like } => {
+                self.create_group(id, kind, &name, like)?
+            }
+            ClientMsg::RenameGroup(group, name) => {
+                self.may_change_group(id, group)?;
+                let name = self.group_name(&name, self.group(group)?.kind, Some(group))?;
+                self.store.change(|tx| {
+                    let sql = "UPDATE groups SET name = ?2 WHERE id = ?1";
+                    tx.execute(sql, rusqlite::params![group, name])?;
+                    Ok(())
+                })?;
+            }
+            ClientMsg::DeleteGroup(group) => self.delete_group(id, group)?,
+            ClientMsg::GetRights(target) => self.send_rights(id, target)?,
+            ClientMsg::SetRight(target, name, value) => self.set_right(id, target, &name, value)?,
+            ClientMsg::UseKey(key) => {
+                let user = self.user(id)?.clone();
+                match self.store.use_key(&key, &user.uid, &user.nick)? {
+                    Some(text) => {
+                        info!(nick = %user.nick, uid = %user.uid, "key used: {text}");
+                        self.notice(id, true, text);
+                    }
+                    None => return Err("this key is wrong or was used already".into()),
+                }
+            }
+            ClientMsg::CreateKey(group) => {
+                let found = self.group(group)?.clone();
+                self.has(id, None, "b_virtualserver_token_add")?;
+                if found.default || found.kind == GroupKind::Channel {
+                    return Err("keys are for server groups only".into());
+                }
+                let needed = On::Group(group);
+                let needed = self
+                    .store
+                    .rules
+                    .needed(needed, "i_group_needed_member_add_power");
+                beats(self.right(id, None, "i_group_member_add_power"), needed)?;
+                let key = self
+                    .store
+                    .change(|tx| store::new_key(tx, KeyFor::Group(group)))?;
+                self.clients[&id].send(ServerMsg::NewKey {
+                    group: found.name,
+                    key,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn send_bans(&self, id: UserId) -> Answer {
+        self.has(id, None, "b_client_ban_list")?;
+        let bans = self.store.bans.iter().filter(|b| !b.is_over());
+        let bans = bans.map(|b| {
+            let parts = [b.uid.clone(), b.ip.clone()];
+            Ban {
+                id: b.id,
+                nick: b.nick.clone(),
+                target: parts.into_iter().flatten().collect::<Vec<_>>().join(", "),
+                reason: b.reason.clone(),
+                by: b.by.clone(),
+                until: b.until,
+            }
+        });
+        self.clients[&id].send(ServerMsg::Bans(bans.collect()));
+        Ok(())
+    }
+}
+
+const DEFAULT_IS_OPEN: &str = "new users start in this channel, so it must be permanent and open";
+
+fn set_talk_power(tx: &rusqlite::Transaction, channel: ChannelId, power: i32) -> Result<()> {
+    let value = (power != 0).then_some(Value {
+        value: power,
+        ..Value::default()
+    });
+    let name = "i_client_needed_talk_power";
+    store::set_right(tx, On::Channel(channel), name, value)
+}
+
+fn because(reason: &str) -> String {
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
+    }
+}
+
+impl Hub {
+    pub fn new(name: String, password: String, max_users: usize, store: Store) -> Self {
+        Self {
+            name,
+            password,
+            max_users,
+            state: Mutex::new(State {
+                next_id: 0,
+                clients: HashMap::new(),
+                channels: store.channels.clone(),
+                groups: store.groups.clone(),
+                store,
+            }),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    pub fn join(
+        &self,
+        uid: &Uid,
+        nick: &str,
+        password: &str,
+        conn: &Connection,
+    ) -> Result<(UserId, mpsc::Receiver<ServerMsg>), RejectReason> {
+        let ip = conn.remote_address().ip().to_canonical();
+        let mut state = self.state();
+        let state = &mut *state;
+        let person = state.store.person(uid);
+        let can = |name| state.store.rules.of(person, None, name) != 0;
+        if !same_password(password, &self.password) && !can("b_virtualserver_join_ignore_password")
+        {
+            return Err(RejectReason::WrongPassword);
+        }
+        let address = ip.to_string();
+        let ban = state.store.bans.iter().find(|b| {
+            let hit = b.uid.as_ref() == Some(uid) || b.ip.as_ref() == Some(&address);
+            hit && !b.is_over()
+        });
+        if let Some(ban) = ban.filter(|_| !can("b_client_ignore_bans")) {
+            return Err(RejectReason::Banned(because(&ban.reason)));
+        }
+        let nick = clean_nick(nick).ok_or(RejectReason::BadNickname)?;
+        if state.clients.len() >= self.max_users {
+            return Err(RejectReason::ServerFull);
+        }
+        let taken = |n: &str| state.clients.values().any(|c| c.user.nick == n);
+        let nick = if taken(&nick) {
+            (2..)
+                .map(|i| format!("{nick} ({i})"))
+                .find(|n| !taken(n))
+                .expect("there is always a free number")
+        } else {
+            nick
+        };
+
+        state.next_id += 1;
+        let id = state.next_id;
+        let user = state.describe(&User {
+            id,
+            uid: uid.clone(),
+            nick,
+            channel: state.store.default_channel,
+            muted: false,
+            deafened: false,
+            can_talk: true,
+            groups: Vec::new(),
+            channel_group: None,
+        });
+        state.broadcast(ServerMsg::UserJoined(user.clone()));
+        info!(id, nick = %user.nick, uid = %user.uid, "joined");
+
+        let (control, receiver) = mpsc::channel(CONTROL_QUEUE);
+        let client = Client {
+            user,
+            ip,
+            conn: conn.clone(),
+            control,
+            rights: Vec::new(),
+        };
+        state.clients.insert(id, client);
+        let my_rights = state.rights_of(id);
+        // Queued under the lock, so no later change can overtake the snapshot.
+        let welcome = ServerMsg::Welcome {
+            your_id: id,
+            server_name: self.name.clone(),
+            channels: state.channels.clone(),
+            groups: state.groups.clone(),
+            users: state.clients.values().map(|c| c.user.clone()).collect(),
+            my_rights: my_rights.clone(),
+        };
+        let client = state.clients.get_mut(&id).expect("just added");
+        client.rights = my_rights;
+        client.send(welcome);
+        Ok((id, receiver))
+    }
+
+    pub fn leave(&self, id: UserId) {
+        self.state().remove(id, LeftWhy::Left);
+    }
+
+    pub fn handle(&self, id: UserId, msg: ClientMsg) {
+        // Checking a password takes a while on purpose, so not while holding the lock.
+        let mut password_ok = false;
+        if let ClientMsg::Join { channel, password } = &msg {
+            let stored = {
+                let state = self.state();
+                let ignores = "b_channel_join_ignore_password";
+                let stored = state.store.passwords.get(channel).cloned();
+                stored.filter(|_| state.right(id, Some(*channel), ignores) == 0)
+            };
+            if let Some(stored) = stored {
+                password_ok = password.as_ref().is_some_and(|p| is_password(&stored, p));
+                if !password_ok {
+                    if let Some(client) = self.state().clients.get(&id) {
+                        client.send(ServerMsg::NeedPassword {
+                            channel: *channel,
+                            wrong: password.is_some(),
+                        });
+                    }
+                    return;
+                }
+            }
+        }
+        let mut state = self.state();
+        match state.act(id, msg, password_ok) {
+            Ok(()) => state.sync(),
+            Err(Refusal::Done) => {}
+            Err(Refusal::Text(text)) => state.notice(id, false, text),
+        }
+    }
+
+    pub fn relay_voice(&self, sender: UserId, upstream: &[u8]) {
+        let Some(packet) = VoicePacket::relay(sender, upstream) else {
+            return;
+        };
+        let packet = bytes::Bytes::from(packet);
+        let state = self.state();
+        let Some(from) = state.clients.get(&sender) else {
+            return;
+        };
+        if from.user.muted || !from.user.can_talk {
+            return;
+        }
+        let channel = from.user.channel;
+        if state.channels.iter().any(|c| c.id == channel && c.echo) {
+            let _ = from.conn.send_datagram(packet);
+            return;
+        }
+        for (id, client) in &state.clients {
+            if *id != sender && client.user.channel == channel && !client.user.deafened {
+                let _ = client.conn.send_datagram(packet.clone());
+            }
+        }
+    }
+}
+
+/// Compares digests, so the time taken says nothing about the password.
+fn same_password(a: &str, b: &str) -> bool {
+    use aws_lc_rs::digest::{digest, SHA256};
+    let (a, b) = (digest(&SHA256, a.as_bytes()), digest(&SHA256, b.as_bytes()));
+    a.as_ref()
+        .iter()
+        .zip(b.as_ref())
+        .fold(0, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwords() {
+        assert!(same_password("", ""));
+        assert!(same_password("geheim", "geheim"));
+        assert!(!same_password("geheim", "geheiM"));
+        assert!(!same_password("", "geheim"));
+    }
+
+    #[test]
+    fn no_power_beats_nobody() {
+        assert!(beats(0, 0).is_err());
+        assert!(beats(50, 75).is_err());
+        assert!(beats(75, 75).is_ok());
+    }
+}

@@ -3,202 +3,32 @@
 
 mod auth;
 mod config;
+mod hub;
+mod rights;
+pub mod store;
 
 use std::{
-    collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
-use quinn::{crypto::rustls::QuicServerConfig, Connection, Endpoint, Incoming, VarInt};
-use tokio::sync::{mpsc, Semaphore};
-use tracing::{debug, info, warn};
-use voxden_proto::{
-    clean_nick, read_msg, write_msg, Channel, ChannelId, ClientMsg, RejectReason, ServerMsg, Uid,
-    User, UserId, VoicePacket, ALPN,
-};
+use quinn::{crypto::rustls::QuicServerConfig, Endpoint, Incoming, VarInt};
+use tokio::sync::Semaphore;
+use tracing::{debug, warn};
+use voxden_proto::{read_msg, write_msg, ClientMsg, RejectReason, ServerMsg, ALPN, MAX_CLIENT_MSG};
+
+use hub::Hub;
+use store::Store;
 
 pub use config::{ChannelConfig, Config, Identity};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections that have not logged in yet.
 const MAX_PENDING: usize = 64;
-/// A client that is this many control messages behind is dropped.
-const CONTROL_QUEUE: usize = 256;
 /// Small on purpose: under congestion old voice is worthless, so it must not queue up.
 const VOICE_SEND_BUFFER: usize = 16 * 1024;
-
-struct Client {
-    user: User,
-    conn: Connection,
-    control: mpsc::Sender<ServerMsg>,
-}
-
-struct Hub {
-    name: String,
-    password: String,
-    max_users: usize,
-    channels: Vec<Channel>,
-    state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    next_id: UserId,
-    clients: HashMap<UserId, Client>,
-}
-
-impl State {
-    fn broadcast(&self, msg: ServerMsg) {
-        for client in self.clients.values() {
-            if client.control.try_send(msg.clone()).is_err() {
-                // Its own task notices the closed connection and cleans up.
-                client.conn.close(VarInt::from_u32(1), b"too slow");
-            }
-        }
-    }
-}
-
-impl Hub {
-    fn join(
-        &self,
-        uid: &Uid,
-        nick: &str,
-        password: &str,
-        conn: &Connection,
-    ) -> Result<(UserId, mpsc::Receiver<ServerMsg>), RejectReason> {
-        if !same_password(password, &self.password) {
-            return Err(RejectReason::WrongPassword);
-        }
-        let nick = clean_nick(nick).ok_or(RejectReason::BadNickname)?;
-
-        let mut state = self.state.lock().unwrap();
-        if state.clients.len() >= self.max_users {
-            return Err(RejectReason::ServerFull);
-        }
-        let taken = |n: &str| state.clients.values().any(|c| c.user.nick == n);
-        let nick = if taken(&nick) {
-            (2..)
-                .map(|i| format!("{nick} ({i})"))
-                .find(|n| !taken(n))
-                .expect("there is always a free number")
-        } else {
-            nick
-        };
-
-        state.next_id += 1;
-        let user = User {
-            id: state.next_id,
-            uid: uid.clone(),
-            nick,
-            channel: self.channels[0].id,
-            muted: false,
-            deafened: false,
-        };
-        state.broadcast(ServerMsg::UserJoined(user.clone()));
-
-        let (control, receiver) = mpsc::channel(CONTROL_QUEUE);
-        let id = user.id;
-        info!(id, nick = %user.nick, uid = %user.uid, "joined");
-        state.clients.insert(
-            id,
-            Client {
-                user,
-                conn: conn.clone(),
-                control,
-            },
-        );
-        // Queued under the lock, so no later change can overtake the snapshot.
-        let welcome = ServerMsg::Welcome {
-            your_id: id,
-            server_name: self.name.clone(),
-            channels: self.channels.clone(),
-            users: state.clients.values().map(|c| c.user.clone()).collect(),
-        };
-        let _ = state.clients[&id].control.try_send(welcome);
-        Ok((id, receiver))
-    }
-
-    fn leave(&self, id: UserId) {
-        let mut state = self.state.lock().unwrap();
-        if let Some(client) = state.clients.remove(&id) {
-            info!(id, nick = %client.user.nick, "left");
-            state.broadcast(ServerMsg::UserLeft { id });
-        }
-    }
-
-    fn handle(&self, id: UserId, msg: ClientMsg) {
-        let mut state = self.state.lock().unwrap();
-        let Some(client) = state.clients.get_mut(&id) else {
-            return;
-        };
-        let news = match msg {
-            ClientMsg::Hello { .. } => return,
-            ClientMsg::Join { channel } => {
-                let exists = self.channels.iter().any(|c| c.id == channel);
-                if !exists || client.user.channel == channel {
-                    return;
-                }
-                client.user.channel = channel;
-                ServerMsg::UserMoved { id, channel }
-            }
-            ClientMsg::SetStatus { muted, deafened } => {
-                if (client.user.muted, client.user.deafened) == (muted, deafened) {
-                    return;
-                }
-                client.user.muted = muted;
-                client.user.deafened = deafened;
-                ServerMsg::UserStatus {
-                    id,
-                    muted,
-                    deafened,
-                }
-            }
-        };
-        state.broadcast(news);
-    }
-
-    fn relay_voice(&self, sender: UserId, upstream: &[u8]) {
-        let Some(packet) = VoicePacket::relay(sender, upstream) else {
-            return;
-        };
-        let packet = bytes::Bytes::from(packet);
-        let state = self.state.lock().unwrap();
-        let Some(from) = state.clients.get(&sender) else {
-            return;
-        };
-        if from.user.muted {
-            return;
-        }
-        let channel = from.user.channel;
-        if self.is_echo(channel) {
-            let _ = from.conn.send_datagram(packet);
-            return;
-        }
-        for (id, client) in &state.clients {
-            if *id != sender && client.user.channel == channel && !client.user.deafened {
-                let _ = client.conn.send_datagram(packet.clone());
-            }
-        }
-    }
-
-    fn is_echo(&self, id: ChannelId) -> bool {
-        self.channels.iter().any(|c| c.id == id && c.echo)
-    }
-}
-
-/// Compares digests, so the time taken says nothing about the password.
-fn same_password(a: &str, b: &str) -> bool {
-    use aws_lc_rs::digest::{digest, SHA256};
-    let (a, b) = (digest(&SHA256, a.as_bytes()), digest(&SHA256, b.as_bytes()));
-    a.as_ref()
-        .iter()
-        .zip(b.as_ref())
-        .fold(0, |acc, (x, y)| acc | (x ^ y))
-        == 0
-}
 
 /// Token bucket against clients that flood the server.
 struct RateLimit {
@@ -238,7 +68,7 @@ pub struct Server {
 
 impl Server {
     /// Must be called inside a tokio runtime.
-    pub fn bind(config: &Config, identity: Identity) -> Result<Self> {
+    pub fn bind(config: &Config, identity: Identity, store: Store) -> Result<Self> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut tls = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -257,25 +87,14 @@ impl Server {
 
         let endpoint = Endpoint::server(quic, config.bind)
             .with_context(|| format!("cannot listen on {}", config.bind))?;
-        let channels = config
-            .channels
-            .iter()
-            .zip(1..)
-            .map(|(c, id)| Channel {
-                id,
-                name: c.name.clone(),
-                echo: c.echo,
-            })
-            .collect();
         Ok(Self {
             endpoint,
-            hub: Arc::new(Hub {
-                name: config.name.clone(),
-                password: config.password.clone(),
-                max_users: config.max_users,
-                channels,
-                state: Mutex::default(),
-            }),
+            hub: Arc::new(Hub::new(
+                config.name.clone(),
+                config.password.clone(),
+                config.max_users,
+                store,
+            )),
         })
     }
 
@@ -316,7 +135,7 @@ async fn serve(
     let login = async {
         let conn = incoming.await?;
         let (send, mut recv) = conn.accept_bi().await?;
-        let hello: ClientMsg = read_msg(&mut recv).await?;
+        let hello: ClientMsg = read_msg(&mut recv, MAX_CLIENT_MSG).await?;
         anyhow::Ok((conn, send, recv, hello))
     };
     let (conn, mut send, mut recv, hello) = tokio::time::timeout(HELLO_TIMEOUT, login).await??;
@@ -346,7 +165,7 @@ async fn serve(
     let reader = async {
         let mut limit = RateLimit::new(10.0, 30.0);
         loop {
-            let msg = read_msg::<_, ClientMsg>(&mut recv).await?;
+            let msg = read_msg::<_, ClientMsg>(&mut recv, MAX_CLIENT_MSG).await?;
             anyhow::ensure!(limit.allow(), "too many control messages");
             hub.handle(id, msg);
         }
@@ -380,14 +199,6 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn passwords() {
-        assert!(same_password("", ""));
-        assert!(same_password("geheim", "geheim"));
-        assert!(!same_password("geheim", "geheiM"));
-        assert!(!same_password("", "geheim"));
-    }
 
     #[test]
     fn rate_limit_stops_a_flood() {

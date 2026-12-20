@@ -20,20 +20,7 @@ password = ""
 
 max_users = 64
 
-# New users start in the first channel.
-[[channels]]
-name = "Lobby"
-
-[[channels]]
-name = "Game 1"
-
-[[channels]]
-name = "Game 2"
-
-# An echo channel sends your own voice back to you, for testing alone.
-[[channels]]
-name = "Echo test"
-echo = true
+# Channels, groups and rights are changed in the client and stored in voxden.db.
 "#;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -44,6 +31,8 @@ pub struct Config {
     #[serde(default)]
     pub password: String,
     pub max_users: usize,
+    /// From 0.1.0: only used to fill a new database.
+    #[serde(default)]
     pub channels: Vec<ChannelConfig>,
 }
 
@@ -53,6 +42,22 @@ pub struct ChannelConfig {
     pub name: String,
     #[serde(default)]
     pub echo: bool,
+}
+
+impl ChannelConfig {
+    /// New users start in the first one.
+    pub fn defaults() -> Vec<Self> {
+        let channel = |name: &str, echo| Self {
+            name: name.into(),
+            echo,
+        };
+        vec![
+            channel("Lobby", false),
+            channel("Game 1", false),
+            channel("Game 2", false),
+            channel("Echo test", true),
+        ]
+    }
 }
 
 impl Config {
@@ -69,12 +74,16 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        let config: Self = toml::from_str(text)?;
-        ensure!(
-            !config.channels.is_empty(),
-            "at least one channel is needed"
-        );
-        Ok(config)
+        Ok(toml::from_str(text)?)
+    }
+
+    /// The channels of a new server.
+    pub fn first_channels(&self) -> Vec<ChannelConfig> {
+        if self.channels.is_empty() {
+            ChannelConfig::defaults()
+        } else {
+            self.channels.clone()
+        }
     }
 }
 

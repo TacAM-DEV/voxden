@@ -151,9 +151,7 @@ mod tests {
             id: 1,
             uid: uid.into(),
             nick: nick.into(),
-            channel: 1,
-            muted: false,
-            deafened: false,
+            ..User::default()
         };
         let mut settings = Settings::default();
         settings.set_user_volume(&user("a", "Ann"), 0.5);

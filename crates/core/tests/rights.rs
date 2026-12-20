@@ -1,0 +1,580 @@
+//! What the server allows and refuses, over real connections.
+
+use std::{sync::Arc, time::Duration};
+
+use tokio::{sync::mpsc::Receiver, time::timeout};
+use voxden_core::{
+    identity::ClientIdentity,
+    net::{connect, ConnectError, ConnectOptions, End, Event, Session},
+    room::Room,
+};
+use voxden_proto::{
+    ChannelSpec, ClientMsg, GroupId, GroupKind, RejectReason, RightsOf, ServerMsg, UserId, Value,
+};
+use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
+
+struct TestServer {
+    address: String,
+    fingerprint: String,
+    admin_key: String,
+}
+
+fn start(password: &str) -> TestServer {
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        password: password.into(),
+        ..Config::default()
+    };
+    let identity = Identity::generate().unwrap();
+    let fingerprint = identity.fingerprint();
+    let mut store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
+    let admin_key = store.first_key.take().unwrap();
+    let server = Server::bind(&config, identity, store).unwrap();
+    let address = server.local_addr().unwrap().to_string();
+    tokio::spawn(server.run());
+    TestServer {
+        address,
+        fingerprint,
+        admin_key,
+    }
+}
+
+struct Person {
+    session: Session,
+    room: Room,
+    events: Receiver<Event>,
+    options: ConnectOptions,
+}
+
+impl Person {
+    fn id(&self) -> UserId {
+        self.room.my_id
+    }
+
+    fn send(&self, msg: ClientMsg) {
+        self.session.send(msg);
+    }
+
+    /// Takes over messages until one fits.
+    async fn until(&mut self, what: &str, check: impl Fn(&Room, &ServerMsg) -> bool) -> ServerMsg {
+        loop {
+            let event = timeout(Duration::from_secs(3), self.events.recv()).await;
+            match event.unwrap_or_else(|_| panic!("{what} did not happen")) {
+                Some(Event::Control(msg)) => {
+                    self.room.apply(msg.clone());
+                    if check(&self.room, &msg) {
+                        return msg;
+                    }
+                }
+                Some(Event::Voice(_)) => {}
+                other => panic!("{what}: unexpected {other:?}"),
+            }
+        }
+    }
+
+    async fn refused(&mut self) -> String {
+        let answer = self.until("a refusal", |_, m| matches!(m, ServerMsg::Notice { .. }));
+        match answer.await {
+            ServerMsg::Notice { good: false, text } => text,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn end(&mut self) -> End {
+        loop {
+            match timeout(Duration::from_secs(3), self.events.recv()).await {
+                Ok(Some(Event::Disconnected(end))) => return end,
+                Ok(Some(_)) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn group(&self, name: &str, kind: GroupKind) -> GroupId {
+        let mut groups = self.room.groups.iter();
+        groups
+            .find(|g| g.name == name && g.kind == kind)
+            .unwrap()
+            .id
+    }
+}
+
+impl TestServer {
+    async fn try_join(
+        &self,
+        nick: &str,
+        password: &str,
+        identity: Arc<ClientIdentity>,
+    ) -> Result<Person, ConnectError> {
+        let options = ConnectOptions {
+            address: self.address.clone(),
+            nick: nick.into(),
+            password: password.into(),
+            trusted: Some(self.fingerprint.clone()),
+            identity,
+        };
+        let (session, room, events) = connect(&options).await?;
+        Ok(Person {
+            session,
+            room,
+            events,
+            options,
+        })
+    }
+
+    async fn join(&self, nick: &str) -> Person {
+        let identity = ClientIdentity::generate().unwrap();
+        self.try_join(nick, "", identity).await.unwrap()
+    }
+
+    async fn admin(&self) -> Person {
+        let mut admin = self.join("Admin").await;
+        admin.send(ClientMsg::UseKey(self.admin_key.clone()));
+        admin
+            .until("becoming admin", |r, _| r.can("b_client_ban_create"))
+            .await;
+        admin
+    }
+}
+
+fn spec(name: &str) -> ChannelSpec {
+    ChannelSpec {
+        name: name.into(),
+        ..ChannelSpec::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guests_can_do_nothing_to_others() {
+    let server = start("");
+    let mut guest = server.join("Guest").await;
+    let mut other = server.join("Other").await;
+    let target = other.id();
+    let uid = other.options.identity.uid().clone();
+    let admins = guest.group("Admin", GroupKind::Server);
+    let reason = String::new;
+    let mine = guest.options.identity.uid().clone();
+    let value = Some(Value {
+        value: 100,
+        ..Value::default()
+    });
+    for msg in [
+        ClientMsg::KickFromServer {
+            user: target,
+            reason: reason(),
+        },
+        ClientMsg::Ban {
+            user: target,
+            seconds: 1,
+            address: false,
+            reason: reason(),
+        },
+        ClientMsg::Move {
+            user: target,
+            channel: 2,
+        },
+        ClientMsg::GetBans,
+        ClientMsg::Unban(1),
+        ClientMsg::CreateChannel(spec("New")),
+        ClientMsg::CreateChannel(ChannelSpec {
+            temporary: true,
+            ..spec("New")
+        }),
+        ClientMsg::EditChannel(2, spec("New")),
+        ClientMsg::DeleteChannel(2),
+        ClientMsg::SetMember {
+            uid: uid.clone(),
+            group: admins,
+            channel: 0,
+            member: true,
+        },
+        ClientMsg::SetMember {
+            uid: mine.clone(),
+            group: admins,
+            channel: 0,
+            member: true,
+        },
+        ClientMsg::SetMember {
+            uid: mine.clone(),
+            group: guest.group("Channel Admin", GroupKind::Channel),
+            channel: 1,
+            member: true,
+        },
+        ClientMsg::CreateGroup {
+            kind: GroupKind::Server,
+            name: "Mine".into(),
+            like: Some(admins),
+        },
+        ClientMsg::RenameGroup(admins, "Hacked".into()),
+        ClientMsg::DeleteGroup(admins),
+        ClientMsg::GetRights(RightsOf::Group(admins)),
+        ClientMsg::SetRight(RightsOf::Person(mine), "i_client_ban_power".into(), value),
+        ClientMsg::SetRight(RightsOf::Channel(1), "i_client_ban_power".into(), value),
+        ClientMsg::UseKey("AAAAA-AAAAA-AAAAA-AAAAA".into()),
+        ClientMsg::CreateKey(admins),
+    ] {
+        let shown = format!("{msg:?}");
+        guest.send(msg);
+        let text = guest.refused().await;
+        assert!(!text.is_empty(), "{shown}");
+        assert!(!text.contains("see its log"), "{shown}");
+    }
+    assert!(other.events.try_recv().is_err(), "nobody else noticed");
+    other.session.join(2, None);
+    let moved = |r: &Room, _: &ServerMsg| r.me().unwrap().channel == 2;
+    other.until("joining", moved).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kick_ban_and_unban() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    admin.until("Ann joining", |r, _| r.users.len() == 2).await;
+
+    ann.session.join(2, None);
+    ann.until("joining", |r, _| r.me().unwrap().channel == 2)
+        .await;
+    admin.send(ClientMsg::KickFromChannel {
+        user: ann.id(),
+        reason: "wrong room".into(),
+    });
+    let kicked = ann
+        .until("the kick", |r, _| r.me().unwrap().channel == 1)
+        .await;
+    assert!(
+        matches!(kicked, ServerMsg::UserMoved { by: Some(by), kicked: Some(why), .. }
+            if by == "Admin" && why == "wrong room")
+    );
+
+    admin.send(ClientMsg::KickFromServer {
+        user: ann.id(),
+        reason: "bye".into(),
+    });
+    assert_eq!(
+        ann.end().await,
+        End::Removed("Admin kicked you: bye".into())
+    );
+
+    let identity = ann.options.identity.clone();
+    let mut ann = server.try_join("Ann", "", identity.clone()).await.unwrap();
+    admin
+        .until("Ann coming back", |r, _| r.users.len() == 2)
+        .await;
+    admin.send(ClientMsg::Ban {
+        user: ann.id(),
+        seconds: 0,
+        address: false,
+        reason: "spam".into(),
+    });
+    assert_eq!(
+        ann.end().await,
+        End::Removed("Admin banned you: spam".into())
+    );
+    let again = server.try_join("Renamed", "", identity.clone()).await;
+    assert!(matches!(
+        again.map(|_| ()),
+        Err(ConnectError::Rejected(RejectReason::Banned(text))) if text == ": spam"
+    ));
+
+    admin.send(ClientMsg::GetBans);
+    let bans = admin.until("the bans", |_, m| matches!(m, ServerMsg::Bans(_)));
+    let ServerMsg::Bans(bans) = bans.await else {
+        unreachable!()
+    };
+    assert_eq!((bans.len(), bans[0].nick.as_str()), (1, "Ann"));
+    admin.send(ClientMsg::Unban(bans[0].id));
+    let none = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Bans(b) if b.is_empty());
+    admin.until("lifting the ban", none).await;
+    server.try_join("Ann", "", identity).await.unwrap();
+
+    // Not even other admins of the same rank are out of reach, but nobody is above.
+    let own = admin.id();
+    admin.send(ClientMsg::KickFromChannel {
+        user: own,
+        reason: String::new(),
+    });
+    assert!(admin.refused().await.contains("first channel"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn channels_with_passwords_limits_and_owners() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+
+    admin.send(ClientMsg::CreateChannel(ChannelSpec {
+        password: Some("sesame".into()),
+        max_users: 1,
+        after: 1,
+        ..spec(" Secret\n ")
+    }));
+    let created = |r: &Room, _: &ServerMsg| r.channels.iter().any(|c| c.name == "Secret");
+    ann.until("the new channel", created).await;
+    assert_eq!(ann.room.channels[1].name, "Secret");
+    let secret = ann.room.channels[1].id;
+    for (password, wrong) in [(None, false), (Some("open".to_string()), true)] {
+        ann.session.join(secret, password);
+        let asked = ann.until("asking for the password", |_, m| {
+            matches!(m, ServerMsg::NeedPassword { .. })
+        });
+        assert_eq!(
+            asked.await,
+            ServerMsg::NeedPassword {
+                channel: secret,
+                wrong
+            }
+        );
+    }
+    ann.session.join(secret, Some("sesame".into()));
+    ann.until("joining", |r, _| r.me().unwrap().channel == secret)
+        .await;
+    let mut ben = server.join("Ben").await;
+    ben.session.join(secret, Some("sesame".into()));
+    assert!(ben.refused().await.contains("full"));
+    // Admins need neither the password nor a free place.
+    admin.session.join(secret, None);
+    admin
+        .until("joining", |r, _| r.me().unwrap().channel == secret)
+        .await;
+
+    // Members can make temporary channels and own them.
+    let members = admin.group("Member", GroupKind::Server);
+    admin.send(ClientMsg::SetMember {
+        uid: ben.options.identity.uid().clone(),
+        group: members,
+        channel: 0,
+        member: true,
+    });
+    ben.until("becoming a member", |r, _| {
+        r.can("b_channel_create_temporary")
+    })
+    .await;
+    ben.send(ClientMsg::CreateChannel(ChannelSpec {
+        temporary: true,
+        ..spec("Ben's")
+    }));
+    ben.until("being admin there", |r, _| r.can("b_channel_modify_name"))
+        .await;
+    let room = ben.room.me().unwrap().channel;
+    assert_eq!(ben.room.channel(room).unwrap().name, "Ben's");
+    ben.send(ClientMsg::EditChannel(
+        room,
+        ChannelSpec {
+            temporary: true,
+            ..spec("Ben's room")
+        },
+    ));
+    ben.until("renaming", |r, _| {
+        r.channel(room).is_some_and(|c| c.name == "Ben's room")
+    })
+    .await;
+    ben.send(ClientMsg::EditChannel(secret, spec("Mine")));
+    ben.refused().await;
+    ben.session.join(1, None);
+    ben.until("the empty channel vanishing", |r, _| {
+        r.channel(room).is_none()
+    })
+    .await;
+
+    // Users are not lost with their channel.
+    admin.send(ClientMsg::DeleteChannel(secret));
+    ann.until("being in the first channel", |r, _| {
+        r.channel(secret).is_none() && r.me().unwrap().channel == 1
+    })
+    .await;
+    admin.send(ClientMsg::DeleteChannel(1));
+    assert!(admin.refused().await.contains("start"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn channels_inside_of_channels() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    admin.send(ClientMsg::CreateChannel(ChannelSpec {
+        parent: 2,
+        ..spec("Inner")
+    }));
+    admin
+        .until("the channel", |r, _| r.channels.len() == 5)
+        .await;
+    assert_eq!(admin.room.channels[2].name, "Inner");
+    assert_eq!(admin.room.depth(&admin.room.channels[2]), 1);
+    let inner = admin.room.channels[2].id;
+    admin.send(ClientMsg::EditChannel(
+        2,
+        ChannelSpec {
+            parent: inner,
+            ..spec("Game 1")
+        },
+    ));
+    assert!(admin.refused().await.contains("inside itself"));
+    admin.send(ClientMsg::EditChannel(
+        inner,
+        ChannelSpec {
+            after: 4,
+            ..spec("Inner")
+        },
+    ));
+    admin
+        .until("moving it out", |r, _| {
+            r.channels.last().unwrap().id == inner && r.channels.last().unwrap().parent == 0
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn talk_power_decides_who_is_heard() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    admin.until("Ann joining", |r, _| r.users.len() == 2).await;
+    admin.send(ClientMsg::EditChannel(
+        1,
+        ChannelSpec {
+            needed_talk_power: 10,
+            default: true,
+            ..spec("Lobby")
+        },
+    ));
+    ann.until("silence", |r, _| !r.me().unwrap().can_talk).await;
+    admin
+        .until("silence", |r, _| r.users.iter().any(|u| !u.can_talk))
+        .await;
+    assert!(admin.room.me().unwrap().can_talk);
+    ann.session.send_voice(1, b"voice");
+    admin.session.send_voice(1, b"voice");
+    let heard = async {
+        loop {
+            match ann.events.recv().await {
+                Some(Event::Voice(p)) => return p.sender,
+                Some(_) => {}
+                None => panic!("disconnected"),
+            }
+        }
+    };
+    let sender = timeout(Duration::from_secs(3), heard).await.unwrap();
+    assert_eq!(sender, admin.id());
+    let quiet = timeout(Duration::from_millis(300), async {
+        loop {
+            if let Some(Event::Voice(_)) = admin.events.recv().await {
+                return;
+            }
+        }
+    });
+    assert!(quiet.await.is_err(), "Ann was heard");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_hands_out_more_than_allowed() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    admin.send(ClientMsg::CreateGroup {
+        kind: GroupKind::Server,
+        name: "Helper".into(),
+        like: None,
+    });
+    let exists = |r: &Room, _: &ServerMsg| r.groups.iter().any(|g| g.name == "Helper");
+    admin.until("the group", exists).await;
+    let helper = admin.group("Helper", GroupKind::Server);
+    // Enough to change low groups, but not to hand out the ban right.
+    for (name, value) in [
+        ("i_group_modify_power", 50),
+        ("i_permission_modify_power", 50),
+        ("i_group_member_add_power", 50),
+        ("b_virtualserver_servergroup_create", 1),
+        ("i_needed_modify_power_channel_create_temporary", 50),
+    ] {
+        let value = Some(Value {
+            value,
+            ..Value::default()
+        });
+        admin.send(ClientMsg::SetRight(
+            RightsOf::Group(helper),
+            name.into(),
+            value,
+        ));
+        admin
+            .until(name, |_, m| {
+                matches!(m, ServerMsg::Rights(_, list) if list.iter().any(|(n, _)| n == name))
+            })
+            .await;
+    }
+    admin.send(ClientMsg::SetMember {
+        uid: ann.options.identity.uid().clone(),
+        group: helper,
+        channel: 0,
+        member: true,
+    });
+    ann.until("becoming a helper", |r, _| {
+        r.right("i_group_modify_power") == 50
+    })
+    .await;
+
+    ann.send(ClientMsg::CreateGroup {
+        kind: GroupKind::Server,
+        name: "Friends".into(),
+        like: None,
+    });
+    let exists = |r: &Room, _: &ServerMsg| r.groups.iter().any(|g| g.name == "Friends");
+    ann.until("her group", exists).await;
+    let friends = ann.group("Friends", GroupKind::Server);
+    let value = Some(Value {
+        value: 1,
+        ..Value::default()
+    });
+    let set = |group, name: &str| ClientMsg::SetRight(RightsOf::Group(group), name.into(), value);
+    ann.send(set(friends, "b_client_ban_create"));
+    assert!(ann.refused().await.contains("hand out"));
+    ann.send(set(helper, "b_channel_create_temporary"));
+    ann.refused().await;
+    ann.send(ClientMsg::CreateGroup {
+        kind: GroupKind::Server,
+        name: "Admins too".into(),
+        like: Some(ann.group("Admin", GroupKind::Server)),
+    });
+    ann.refused().await;
+    ann.send(set(friends, "b_no_such_right"));
+    ann.refused().await;
+    ann.send(set(friends, "b_channel_create_temporary"));
+    ann.send(ClientMsg::GetRights(RightsOf::Group(friends)));
+    assert!(ann.refused().await.contains("right to do that"));
+    admin.send(ClientMsg::GetRights(RightsOf::Group(friends)));
+    admin
+        .until("the right", |_, m| {
+            matches!(m, ServerMsg::Rights(_, list)
+                if list.iter().any(|(n, _)| n == "b_channel_create_temporary"))
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admins_do_not_need_the_server_password() {
+    let server = start("secret");
+    let identity = ClientIdentity::generate().unwrap();
+    let mut admin = server
+        .try_join("A", "secret", identity.clone())
+        .await
+        .unwrap();
+    admin.send(ClientMsg::UseKey(server.admin_key.clone()));
+    admin
+        .until("becoming admin", |r, _| r.can("b_client_ban_create"))
+        .await;
+    server.try_join("B", "", identity).await.unwrap();
+
+    // A key for a friend.
+    let members = admin.group("Member", GroupKind::Server);
+    admin.send(ClientMsg::CreateKey(members));
+    let key = admin.until("the key", |_, m| matches!(m, ServerMsg::NewKey { .. }));
+    let ServerMsg::NewKey { key, .. } = key.await else {
+        unreachable!()
+    };
+    let other = ClientIdentity::generate().unwrap();
+    let mut ann = server.try_join("Ann", "secret", other).await.unwrap();
+    ann.send(ClientMsg::UseKey(key));
+    ann.until("becoming a member", |r, _| {
+        r.me().unwrap().groups == [members]
+    })
+    .await;
+}

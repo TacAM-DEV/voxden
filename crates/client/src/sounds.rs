@@ -43,7 +43,7 @@ impl Sound {
         let channel_of = |id| room.users.iter().find(|u| u.id == id).map(|u| u.channel);
         let (from, to) = match msg {
             ServerMsg::UserMoved { id, .. } if *id == room.my_id => return Some(Self::Switched),
-            ServerMsg::UserMoved { id, channel } => (channel_of(*id), Some(*channel)),
+            ServerMsg::UserMoved { id, channel, .. } => (channel_of(*id), Some(*channel)),
             ServerMsg::UserJoined(_) => return Some(Self::UserConnected),
             ServerMsg::UserLeft { .. } => return Some(Self::UserDisconnected),
             _ => return None,
@@ -119,7 +119,7 @@ impl Sound {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxden_proto::User;
+    use voxden_proto::{LeftWhy, User};
 
     #[test]
     fn changes_in_other_channels_are_silent() {
@@ -128,8 +128,7 @@ mod tests {
             nick: id.to_string(),
             uid: id.to_string(),
             channel,
-            muted: false,
-            deafened: false,
+            ..User::default()
         };
         let room = Room {
             my_id: 1,
@@ -137,7 +136,12 @@ mod tests {
             ..Room::default()
         };
         let sound = |msg| Sound::for_message(&room, &msg);
-        let moved = |id, channel| ServerMsg::UserMoved { id, channel };
+        let moved = |id, channel| ServerMsg::UserMoved {
+            id,
+            channel,
+            by: None,
+            kicked: None,
+        };
         assert_eq!(sound(moved(1, 20)), Some(Sound::Switched));
         assert_eq!(sound(moved(2, 20)), Some(Sound::Left));
         assert_eq!(sound(moved(3, 10)), Some(Sound::Joined));
@@ -147,7 +151,10 @@ mod tests {
             assert_eq!(sound(connected), Some(Sound::UserConnected));
         }
         for id in [2, 3] {
-            let left = ServerMsg::UserLeft { id };
+            let left = ServerMsg::UserLeft {
+                id,
+                why: LeftWhy::Left,
+            };
             assert_eq!(sound(left), Some(Sound::UserDisconnected));
         }
     }

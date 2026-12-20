@@ -4,6 +4,8 @@
 //! big-endian `u32` length followed by a postcard-encoded message. Voice
 //! travels in unreliable QUIC datagrams.
 
+pub mod rights;
+
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -19,23 +21,45 @@ pub const FRAME: usize = 960;
 
 pub const MAX_NICK_CHARS: usize = 32;
 pub const MAX_OPUS_BYTES: usize = 1000;
-const MAX_CONTROL_BYTES: usize = 256 * 1024;
+pub const MAX_CHANNEL_NAME_CHARS: usize = 40;
+pub const MAX_TOPIC_CHARS: usize = 255;
+pub const MAX_DESCRIPTION_CHARS: usize = 8192;
+/// What a server accepts from a client, even from one that has not logged in.
+pub const MAX_CLIENT_MSG: usize = 64 * 1024;
+/// What a client accepts from its server: all channels with their descriptions.
+pub const MAX_SERVER_MSG: usize = 16 * 1024 * 1024;
+
+/// A connection closed with this code was ended on purpose: do not come back by yourself.
+pub const CLOSE_REMOVED: u32 = 2;
 
 /// Who somebody is, on every server and after every change of the nickname.
 pub type Uid = String;
 /// One connection; the same person can have several.
 pub type UserId = u32;
 pub type ChannelId = u32;
+pub type GroupId = u32;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Channel {
     pub id: ChannelId,
+    /// 0 = top level. The list is sorted: parents first, then in the order to show.
+    pub parent: ChannelId,
     pub name: String,
+    pub topic: String,
+    pub description: String,
     /// The server sends your own voice back to you, for testing alone.
     pub echo: bool,
+    /// New users start here.
+    pub default: bool,
+    /// Vanishes when the last user leaves.
+    pub temporary: bool,
+    pub has_password: bool,
+    /// 0 = no limit.
+    pub max_users: u32,
+    pub needed_talk_power: i32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     pub id: UserId,
     pub uid: Uid,
@@ -43,13 +67,144 @@ pub struct User {
     pub channel: ChannelId,
     pub muted: bool,
     pub deafened: bool,
+    /// Enough power to talk in this channel.
+    pub can_talk: bool,
+    /// Server groups, without the default group.
+    pub groups: Vec<GroupId>,
+    /// `None` = the default channel group.
+    pub channel_group: Option<GroupId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GroupKind {
+    /// Counts on the whole server; a user can be in several.
+    Server,
+    /// Counts in one channel and the channels inside of it; a user is in one.
+    Channel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub kind: GroupKind,
+    pub name: String,
+    /// Everybody without another group is in it.
+    pub default: bool,
+}
+
+/// What a right is set on.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RightsOf {
+    Group(GroupId),
+    Channel(ChannelId),
+    Person(Uid),
+    PersonInChannel(Uid, ChannelId),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Value {
+    pub value: i32,
+    /// Of several server groups the lowest negated value counts instead of the highest.
+    pub negate: bool,
+    /// Channels and channel groups do not change this value.
+    pub skip: bool,
+}
+
+/// What a channel should be like, for creating and changing one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelSpec {
+    pub parent: ChannelId,
+    /// The channel above it on the same level, 0 = first.
+    pub after: ChannelId,
+    pub name: String,
+    pub topic: String,
+    pub description: String,
+    /// `None` = leave it as it is, empty = no password.
+    pub password: Option<String>,
+    pub max_users: u32,
+    pub needed_talk_power: i32,
+    pub temporary: bool,
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ban {
+    pub id: u32,
+    pub nick: String,
+    /// Identity, IP address or both.
+    pub target: String,
+    pub reason: String,
+    pub by: String,
+    /// Seconds since 1970, 0 = for ever.
+    pub until: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    Hello { nick: String, password: String },
-    Join { channel: ChannelId },
-    SetStatus { muted: bool, deafened: bool },
+    Hello {
+        nick: String,
+        password: String,
+    },
+    Join {
+        channel: ChannelId,
+        password: Option<String>,
+    },
+    SetStatus {
+        muted: bool,
+        deafened: bool,
+    },
+    KickFromChannel {
+        user: UserId,
+        reason: String,
+    },
+    KickFromServer {
+        user: UserId,
+        reason: String,
+    },
+    Ban {
+        user: UserId,
+        /// 0 = for ever.
+        seconds: u32,
+        /// Also the IP address, not only the identity.
+        address: bool,
+        reason: String,
+    },
+    GetBans,
+    Unban(u32),
+    Move {
+        user: UserId,
+        channel: ChannelId,
+    },
+    CreateChannel(ChannelSpec),
+    EditChannel(ChannelId, ChannelSpec),
+    DeleteChannel(ChannelId),
+    /// Puts somebody into a group or takes them out. `channel` is 0 for server groups.
+    SetMember {
+        uid: Uid,
+        group: GroupId,
+        channel: ChannelId,
+        member: bool,
+    },
+    CreateGroup {
+        kind: GroupKind,
+        name: String,
+        /// Start with the rights of this group.
+        like: Option<GroupId>,
+    },
+    RenameGroup(GroupId, String),
+    DeleteGroup(GroupId),
+    GetRights(RightsOf),
+    /// `None` removes it.
+    SetRight(RightsOf, String, Option<Value>),
+    UseKey(String),
+    CreateKey(GroupId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LeftWhy {
+    Left,
+    Kicked { by: String, reason: String },
+    Banned { by: String, reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,25 +213,53 @@ pub enum ServerMsg {
         your_id: UserId,
         server_name: String,
         channels: Vec<Channel>,
+        groups: Vec<Group>,
         users: Vec<User>,
+        my_rights: Vec<(String, i32)>,
     },
     Rejected(RejectReason),
     UserJoined(User),
     UserLeft {
         id: UserId,
+        why: LeftWhy,
     },
     UserMoved {
         id: UserId,
         channel: ChannelId,
+        /// Who moved them, `None` if they did it themselves.
+        by: Option<String>,
+        /// Only for a kick out of the channel.
+        kicked: Option<String>,
     },
     UserStatus {
         id: UserId,
         muted: bool,
         deafened: bool,
     },
+    /// Groups or the right to talk.
+    UserChanged(User),
+    Channels(Vec<Channel>),
+    Groups(Vec<Group>),
+    /// What you can do in your channel, without the rights that are 0.
+    MyRights(Vec<(String, i32)>),
+    Rights(RightsOf, Vec<(String, Value)>),
+    Bans(Vec<Ban>),
+    NewKey {
+        group: String,
+        key: String,
+    },
+    NeedPassword {
+        channel: ChannelId,
+        wrong: bool,
+    },
+    /// The answer to a request, for the log.
+    Notice {
+        good: bool,
+        text: String,
+    },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum RejectReason {
     #[error("wrong server password")]
     WrongPassword,
@@ -84,6 +267,8 @@ pub enum RejectReason {
     ServerFull,
     #[error("this nickname is not allowed")]
     BadNickname,
+    #[error("you are banned from this server{0}")]
+    Banned(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -101,7 +286,7 @@ pub async fn write_msg<W: AsyncWrite + Unpin, T: Serialize>(
     msg: &T,
 ) -> Result<(), FrameError> {
     let body = postcard::to_stdvec(msg)?;
-    if body.len() > MAX_CONTROL_BYTES {
+    if body.len() > MAX_SERVER_MSG {
         return Err(FrameError::TooLarge(body.len()));
     }
     let mut buf = Vec::with_capacity(4 + body.len());
@@ -114,9 +299,10 @@ pub async fn write_msg<W: AsyncWrite + Unpin, T: Serialize>(
 /// Not cancellation safe: run it in its own task, not in a `select!` branch.
 pub async fn read_msg<R: AsyncRead + Unpin, T: DeserializeOwned>(
     r: &mut R,
+    limit: usize,
 ) -> Result<T, FrameError> {
     let len = r.read_u32().await? as usize;
-    if len > MAX_CONTROL_BYTES {
+    if len > limit {
         return Err(FrameError::TooLarge(len));
     }
     let mut body = vec![0; len];
@@ -171,14 +357,19 @@ pub fn uid_of(public_key: &[u8]) -> Uid {
 
 /// Trims a nickname and removes control characters. `None` if nothing usable is left.
 pub fn clean_nick(raw: &str) -> Option<String> {
-    let nick: String = raw
+    let nick = clean_line(raw, MAX_NICK_CHARS);
+    (!nick.is_empty()).then_some(nick)
+}
+
+/// One line of text from somebody else: trimmed, without control characters, not too long.
+pub fn clean_line(raw: &str, max_chars: usize) -> String {
+    let text: String = raw
         .trim()
         .chars()
         .filter(|c| !c.is_control())
-        .take(MAX_NICK_CHARS)
+        .take(max_chars)
         .collect();
-    let nick = nick.trim().to_string();
-    (!nick.is_empty()).then_some(nick)
+    text.trim().to_string()
 }
 
 #[cfg(test)]
@@ -205,7 +396,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_frame_is_refused() {
         let data = u32::MAX.to_be_bytes();
-        let r: Result<ClientMsg, _> = read_msg(&mut &data[..]).await;
+        let r: Result<ClientMsg, _> = read_msg(&mut &data[..], MAX_CLIENT_MSG).await;
         assert!(matches!(r, Err(FrameError::TooLarge(_))));
     }
 }

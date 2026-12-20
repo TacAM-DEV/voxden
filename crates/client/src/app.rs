@@ -153,9 +153,7 @@ impl App {
     }
 
     fn join(&self, channel: ChannelId) {
-        if let Some(session) = &*self.shared.session.lock().unwrap() {
-            session.join(channel);
-        }
+        self.shared.join(channel, None);
     }
 
     fn is_speaking(&self, room: &Room, user: UserId) -> bool {
@@ -290,17 +288,18 @@ impl App {
         }
         let mine = room.me().map(|u| u.channel);
         for channel in &room.channels {
-            self.channel_row(ui, channel, mine == Some(channel.id));
+            let indent = 18.0 * (room.depth(channel) + 1) as f32;
+            self.channel_row(ui, channel, mine == Some(channel.id), indent);
             for user in room.users_in(channel.id) {
-                self.user_row(ui, room, user);
+                self.user_row(ui, room, user, indent + 22.0);
             }
         }
     }
 
-    fn channel_row(&mut self, ui: &mut egui::Ui, channel: &Channel, mine: bool) {
+    fn channel_row(&mut self, ui: &mut egui::Ui, channel: &Channel, mine: bool, indent: f32) {
         let color = palette(ui).channel;
         let row = Row {
-            indent: 18.0,
+            indent,
             text: &channel.name,
             bold: false,
             selected: self.selection == Selection::Channel(channel.id),
@@ -323,7 +322,7 @@ impl App {
         });
     }
 
-    fn user_row(&mut self, ui: &mut egui::Ui, room: &Room, user: &User) {
+    fn user_row(&mut self, ui: &mut egui::Ui, room: &Room, user: &User, indent: f32) {
         let colors = palette(ui);
         let speaking = self.is_speaking(room, user.id);
         let marks: &[Icon] = match (user.muted, user.deafened) {
@@ -333,7 +332,7 @@ impl App {
             (false, false) => &[],
         };
         let row = Row {
-            indent: 40.0,
+            indent,
             text: &user.nick,
             bold: user.id == room.my_id,
             selected: self.selection == Selection::User(user.id),

@@ -1,7 +1,7 @@
 //! State shared by the window, the network task and the audio threads.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         Arc, Mutex,
@@ -12,11 +12,11 @@ use std::{
 use eframe::egui;
 use tokio::sync::{mpsc, Notify};
 use voxden_core::{
-    net::{connect, ConnectError, ConnectOptions, Event, Session},
+    net::{connect, ConnectError, ConnectOptions, End, Event, Session},
     playback::Mixer,
     room::Room,
 };
-use voxden_proto::ServerMsg;
+use voxden_proto::{ChannelId, LeftWhy, ServerMsg};
 
 use crate::{
     settings::{Settings, TalkMode},
@@ -70,6 +70,10 @@ pub struct Shared {
     pub phase: Mutex<Phase>,
     pub room: Mutex<Room>,
     pub session: Mutex<Option<Session>>,
+    /// Answers of the server that only concern the window.
+    pub answers: Mutex<VecDeque<ServerMsg>>,
+    /// Passwords of channels that were entered since the start, never saved.
+    channel_passwords: Mutex<HashMap<ChannelId, String>>,
     /// What happened, for the lower part of the window.
     pub log: Mutex<VecDeque<LogLine>>,
     pub mixer: Mutex<Mixer>,
@@ -105,6 +109,8 @@ impl Shared {
             phase: Mutex::new(Phase::Offline { error: None }),
             room: Mutex::default(),
             session: Mutex::default(),
+            answers: Mutex::default(),
+            channel_passwords: Mutex::default(),
             log: Mutex::default(),
             mixer: Mutex::default(),
             settings: Mutex::new(settings),
@@ -125,6 +131,18 @@ impl Shared {
 
     pub fn is_online(&self) -> bool {
         self.session.lock().unwrap().is_some()
+    }
+
+    /// Without a password the one entered before is used.
+    pub fn join(&self, channel: ChannelId, password: Option<String>) {
+        let mut known = self.channel_passwords.lock().unwrap();
+        if let Some(password) = &password {
+            known.insert(channel, password.clone());
+        }
+        let password = password.or_else(|| known.get(&channel).cloned());
+        if let Some(session) = &*self.session.lock().unwrap() {
+            session.join(channel, password);
+        }
     }
 
     pub fn set_status(&self, muted: bool, deafened: bool) {
@@ -153,9 +171,24 @@ impl Shared {
     }
 
     fn handle_control(&self, msg: ServerMsg) {
+        match &msg {
+            ServerMsg::Notice { good, text } => {
+                let kind = if *good { LogKind::Good } else { LogKind::Error };
+                self.log(kind, text.as_str());
+                return;
+            }
+            ServerMsg::Rights(..)
+            | ServerMsg::Bans(_)
+            | ServerMsg::NewKey { .. }
+            | ServerMsg::NeedPassword { .. } => {
+                self.answers.lock().unwrap().push_back(msg);
+                return;
+            }
+            _ => {}
+        }
         let mut room = self.room.lock().unwrap();
         let gone = match &msg {
-            ServerMsg::UserLeft { id } | ServerMsg::UserMoved { id, .. } => Some(*id),
+            ServerMsg::UserLeft { id, .. } | ServerMsg::UserMoved { id, .. } => Some(*id),
             _ => None,
         };
         if let Some(text) = describe(&room, &msg) {
@@ -238,6 +271,9 @@ impl Controller {
 
     pub fn connect(&self, options: ConnectOptions) {
         *self.shared.phase.lock().unwrap() = Phase::Connecting;
+        // Never send a password to another server than the one it was entered for.
+        self.shared.channel_passwords.lock().unwrap().clear();
+        self.shared.answers.lock().unwrap().clear();
         let text = format!("Connecting to {}", options.address);
         self.shared.log(LogKind::Info, text);
         let cancel = Arc::new(Notify::new());
@@ -293,14 +329,19 @@ async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOp
         Err(e) => return give_up(e, options),
     };
     loop {
-        let Some(reason) = run_session(shared, ctx, connected).await else {
-            return Phase::Offline { error: None };
+        let reason = match run_session(shared, ctx, connected).await {
+            End::Mine => return Phase::Offline { error: None },
+            End::Removed(reason) => {
+                return Phase::Offline {
+                    error: Some(reason),
+                }
+            }
+            End::Lost(reason) => reason,
         };
         let channel = {
             let room = shared.room.lock().unwrap();
-            let mine = room.me().map(|me| me.channel);
-            let channel = room.channels.iter().find(|c| Some(c.id) == mine);
-            channel.map(|c| c.name.clone())
+            let channel = room.me().and_then(|me| room.channel(me.channel));
+            channel.map(|c| (c.id, c.name.clone()))
         };
         shared.drop_session();
         *shared.phase.lock().unwrap() = Phase::Reconnecting;
@@ -319,14 +360,15 @@ async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOp
                 Err(_) => {}
             }
         };
-        // Back to where the user was; by name, as the server may have a new configuration.
+        // Back to where the user was. By name if the channel was made again.
         let (session, room, _) = &connected;
-        if let Some(c) = room
-            .channels
-            .iter()
-            .find(|c| Some(&c.name) == channel.as_ref())
-        {
-            session.join(c.id);
+        if let Some((id, name)) = channel {
+            let named = || room.channels.iter().find(|c| c.name == name);
+            let found = room.channel(id).filter(|c| c.name == name).or_else(named);
+            if let Some(c) = found.filter(|c| !c.default) {
+                let password = shared.channel_passwords.lock().unwrap().get(&c.id).cloned();
+                session.join(c.id, password);
+            }
         }
     }
 }
@@ -352,12 +394,12 @@ fn retry_delay(attempt: u32) -> Duration {
     })
 }
 
-/// Runs until the connection ends; returns why, `None` if this side ended it.
+/// Runs until the connection ends; returns why.
 async fn run_session(
     shared: &Shared,
     ctx: &egui::Context,
     (session, room, mut events): (Session, Room, mpsc::Receiver<Event>),
-) -> Option<String> {
+) -> End {
     let text = format!("Connected to \"{}\"", room.server_name);
     shared.log(LogKind::Good, text);
     shared.play(Sound::Connected);
@@ -375,10 +417,10 @@ async fn run_session(
                 shared.handle_control(msg);
                 ctx.request_repaint();
             }
-            Event::Disconnected(reason) => return reason,
+            Event::Disconnected(end) => return end,
         }
     }
-    None
+    End::Mine
 }
 
 /// The log line for a message that is about to be applied to `room`.
@@ -394,11 +436,43 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
             u.nick,
             channel(u.channel)
         )),
-        ServerMsg::UserLeft { id } => Some(format!("\"{}\" disconnected", user(*id)?.nick)),
-        ServerMsg::UserMoved { id, channel: to } if *id == room.my_id => {
-            Some(format!("You switched to \"{}\"", channel(*to)))
+        ServerMsg::UserLeft { id, why } => {
+            let nick = &user(*id)?.nick;
+            Some(match why {
+                LeftWhy::Left => format!("\"{nick}\" disconnected"),
+                LeftWhy::Kicked { by, reason } => {
+                    format!("\"{nick}\" was kicked by \"{by}\"{}", because(reason))
+                }
+                LeftWhy::Banned { by, reason } => {
+                    format!("\"{nick}\" was banned by \"{by}\"{}", because(reason))
+                }
+            })
         }
-        ServerMsg::UserMoved { id, channel: to } => {
+        ServerMsg::UserMoved {
+            id,
+            channel: to,
+            by: Some(by),
+            kicked,
+        } => {
+            let who = if *id == room.my_id {
+                "You were".into()
+            } else {
+                format!("\"{}\" was", user(*id)?.nick)
+            };
+            Some(match kicked {
+                Some(reason) => format!(
+                    "{who} kicked out of the channel by \"{by}\"{}",
+                    because(reason)
+                ),
+                None => format!("{who} moved to \"{}\" by \"{by}\"", channel(*to)),
+            })
+        }
+        ServerMsg::UserMoved {
+            id, channel: to, ..
+        } if *id == room.my_id => Some(format!("You switched to \"{}\"", channel(*to))),
+        ServerMsg::UserMoved {
+            id, channel: to, ..
+        } => {
             let user = user(*id)?;
             Some(format!(
                 "\"{}\" switched from \"{}\" to \"{}\"",
@@ -408,6 +482,14 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
             ))
         }
         _ => None,
+    }
+}
+
+fn because(reason: &str) -> String {
+    if reason.is_empty() {
+        String::new()
+    } else {
+        format!(": {reason}")
     }
 }
 
@@ -422,34 +504,50 @@ mod tests {
         let channel = |id, name: &str| Channel {
             id,
             name: name.into(),
-            echo: false,
+            ..Channel::default()
         };
         let user = |id, nick: &str| User {
             id,
             uid: nick.into(),
             nick: nick.into(),
             channel: 1,
-            muted: false,
-            deafened: false,
+            ..User::default()
         };
         let room = Room {
             my_id: 1,
             server_name: "S".into(),
             channels: vec![channel(1, "Lobby"), channel(2, "Game")],
             users: vec![user(1, "Me"), user(2, "Ann")],
+            ..Room::default()
         };
         let line = |msg| describe(&room, &msg);
-        let moved = |id| ServerMsg::UserMoved { id, channel: 2 };
+        let moved = |id| ServerMsg::UserMoved {
+            id,
+            channel: 2,
+            by: None,
+            kicked: None,
+        };
+        let kicked = ServerMsg::UserMoved {
+            id: 1,
+            channel: 1,
+            by: Some("Ann".into()),
+            kicked: Some("too loud".into()),
+        };
+        assert_eq!(
+            line(kicked).unwrap(),
+            "You were kicked out of the channel by \"Ann\": too loud"
+        );
+        let left = |id| ServerMsg::UserLeft {
+            id,
+            why: LeftWhy::Left,
+        };
         assert_eq!(line(moved(1)).unwrap(), "You switched to \"Game\"");
         assert_eq!(
             line(moved(2)).unwrap(),
             "\"Ann\" switched from \"Lobby\" to \"Game\""
         );
-        assert_eq!(
-            line(ServerMsg::UserLeft { id: 2 }).unwrap(),
-            "\"Ann\" disconnected"
-        );
-        assert_eq!(line(ServerMsg::UserLeft { id: 9 }), None);
+        assert_eq!(line(left(2)).unwrap(), "\"Ann\" disconnected");
+        assert_eq!(line(left(9)), None);
     }
 
     fn wait_for(what: &str, check: impl Fn() -> bool) {
@@ -464,7 +562,7 @@ mod tests {
 
     #[test]
     fn reconnects_to_the_same_channel() {
-        use voxden_server::{Config, Identity, Server};
+        use voxden_server::{store::Store, Config, Identity, Server};
         let dir = std::env::temp_dir().join(format!("voxden-reconnect-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -476,7 +574,8 @@ mod tests {
                 bind,
                 ..Config::default()
             };
-            let server = Server::bind(&config, identity).unwrap();
+            let store = Store::open(&dir, &config.first_channels()).unwrap();
+            let server = Server::bind(&config, identity, store).unwrap();
             let (address, endpoint) = (server.local_addr().unwrap(), server.endpoint());
             (address, endpoint, fingerprint, runtime.spawn(server.run()))
         };
@@ -504,7 +603,7 @@ mod tests {
             let last = room.channels.last().unwrap();
             (last.id, last.name.clone())
         };
-        shared.session.lock().unwrap().as_ref().unwrap().join(id);
+        shared.join(id, None);
         wait_for("changing the channel", || is(&name));
 
         endpoint.close(0u8.into(), b"server shutting down");

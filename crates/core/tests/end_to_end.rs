@@ -11,7 +11,7 @@ use voxden_core::{
     room::Room,
 };
 use voxden_proto::{RejectReason, ServerMsg, FRAME};
-use voxden_server::{Config, Identity, Server};
+use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
 
 struct TestServer {
     address: String,
@@ -27,7 +27,9 @@ fn start(password: &str, max_users: usize) -> TestServer {
     };
     let identity = Identity::generate().unwrap();
     let fingerprint = identity.fingerprint();
-    let server = Server::bind(&config, identity).unwrap();
+    let store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
+
+    let server = Server::bind(&config, identity, store).unwrap();
     let address = server.local_addr().unwrap().to_string();
     tokio::spawn(server.run());
     TestServer {
@@ -113,7 +115,7 @@ async fn voice_reaches_only_the_same_channel() {
     let (_ben, _, mut ben_events) = server.join("Ben").await;
     let (cleo, _, mut cleo_events) = server.join("Cleo").await;
     let other = room.channels[1].id;
-    cleo.join(other);
+    cleo.join(other, None);
     while !matches!(control(&mut cleo_events).await, ServerMsg::UserMoved { channel, .. } if channel == other)
     {
     }
@@ -142,7 +144,7 @@ async fn echo_channel_and_server_side_mute() {
     let server = start("", 10);
     let (me, room, mut events) = server.join("Me").await;
     let echo = room.channels.iter().find(|c| c.echo).unwrap().id;
-    me.join(echo);
+    me.join(echo, None);
     control(&mut events).await;
 
     let time = Duration::from_millis(1000);
@@ -221,7 +223,9 @@ async fn joining_leaving_and_duplicate_names() {
     assert_eq!(room.users.len(), 2);
     assert!(matches!(control(&mut events).await, ServerMsg::UserJoined(u) if u.nick == "Anna (2)"));
     second.disconnect();
-    assert!(matches!(control(&mut events).await, ServerMsg::UserLeft { id } if id == room.my_id));
+    assert!(
+        matches!(control(&mut events).await, ServerMsg::UserLeft { id, .. } if id == room.my_id)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

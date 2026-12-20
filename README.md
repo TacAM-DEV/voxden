@@ -76,8 +76,13 @@ Without Docker: `voxden-server [DATA_DIR]`.
 
 Clients need **UDP port 9990**: open it in the firewall and forward it in the router.
 
-`voxden-server.toml` in the data folder holds name, address, password, user limit and
-channels; restart the server after a change. **Set a password before you open the port
+On its first start the server prints a **one-time key for the first admin**: connect, then
+enter it under *Connection > Use a key*. Lost it? `voxden-server [DATA_DIR] admin-key`
+prints a new one, in Docker `docker compose exec voxden voxden-server /data admin-key`.
+
+`voxden-server.toml` in the data folder holds name, address, password and user limit;
+restart the server after a change. Channels, groups, rights and bans are in `voxden.db`
+and changed in the client. **Set a password before you open the port
 to the internet.** Keep `cert.der` and `key.der` (the server's identity, `key.der` is
 secret): with new ones every client warns that the server has changed.
 
@@ -96,6 +101,24 @@ There is no account: servers know you by this key, whatever your nickname is. Ke
 in a safe place, as nobody can restore it, and give it to nobody. To use it on another PC,
 drop the file onto the VoxDen window there. *Settings > Identity* shows the public part.
 
+## Groups and rights
+
+The rights work like those of TeamSpeak 3 and have the same names:
+
+- **Server groups** count on the whole server, and a user can be in several. New servers
+  have *Guest* (everybody without another group), *Member* and *Admin*.
+- **Channel groups** count in one channel and the channels inside of it. Who creates a
+  channel is *Channel Admin* there.
+- Single users and channels can have rights of their own.
+- A right is a switch (`b_...`) or a number (`i_...`). To kick somebody, for example, your
+  kick power has to be at least as high as the power that user's groups ask for.
+- Later layers override earlier ones: server groups, user, channel, channel group, user in
+  this channel. *Skip* protects a value from the channel and its groups; *negate* makes the
+  lowest value of several server groups count instead of the highest.
+
+A ban is for the identity and, if wanted, the IP address. Anybody can make a new identity,
+so against strangers set a server password as well.
+
 ## Client files
 
 `%APPDATA%\VoxDen\settings.json` (Linux: `~/.config/VoxDen/settings.json`) holds the settings and the trusted fingerprints. The
@@ -110,7 +133,7 @@ password is not stored. If the client crashes, the reason is in `crash.log` next
   installed, otherwise it is dark.
 - Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
   are) has the focus; otherwise use the button or voice activation.
-- No permissions, text chat or updates yet.
+- No text chat or updates yet.
 - The programs are not signed, so Windows SmartScreen warns on the first start.
 
 ## Development

@@ -667,7 +667,7 @@ impl Admin {
                             GroupKind::Channel => "New channel group",
                         },
                     );
-                    line(ui, name, "Name", MAX_CHANNEL_NAME_CHARS, false);
+                    focus(&line(ui, name, "Name", MAX_CHANNEL_NAME_CHARS, false));
                     let chosen = like.and_then(|id| room.group(id));
                     ui.label("Start with the rights of");
                     egui::ComboBox::from_id_salt("Start with the rights of")
@@ -861,7 +861,7 @@ impl ChannelForm {
             },
         );
         ui.label("Name");
-        line(ui, &mut spec.name, "", MAX_CHANNEL_NAME_CHARS, false);
+        focus(&line(ui, &mut spec.name, "", MAX_CHANNEL_NAME_CHARS, false));
         ui.label("Topic");
         line(ui, &mut spec.topic, "", MAX_TOPIC_CHARS, false);
         ui.label("Description");

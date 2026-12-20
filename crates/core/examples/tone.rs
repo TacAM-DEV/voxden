@@ -5,6 +5,7 @@ use std::{f32::consts::TAU, time::Duration};
 
 use voxden_core::{
     capture::{Capture, Gate},
+    identity::ClientIdentity,
     net::{connect, ConnectOptions},
 };
 use voxden_proto::FRAME;
@@ -20,6 +21,7 @@ async fn main() -> anyhow::Result<()> {
         password: args.next().unwrap_or_default(),
         nick: args.next().unwrap_or_else(|| "Tone".into()),
         trusted: Some(fingerprint),
+        identity: ClientIdentity::generate()?,
     };
     let (session, _room, mut events) = connect(&options).await?;
     let connection = tokio::spawn(async move { while events.recv().await.is_some() {} });

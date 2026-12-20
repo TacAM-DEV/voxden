@@ -89,6 +89,13 @@ docker compose cp voxden:/data/voxden-server.toml .
 docker compose cp voxden-server.toml voxden:/data/ && docker compose restart
 ```
 
+## Your identity
+
+On the first start the client makes a key pair, `identity.key` in its folder (see below).
+There is no account: servers know you by this key, whatever your nickname is. Keep a copy
+in a safe place, as nobody can restore it, and give it to nobody. To use it on another PC,
+drop the file onto the VoxDen window there. *Settings > Identity* shows the public part.
+
 ## Client files
 
 `%APPDATA%\VoxDen\settings.json` (Linux: `~/.config/VoxDen/settings.json`) holds the settings and the trusted fingerprints. The
@@ -104,7 +111,6 @@ password is not stored. If the client crashes, the reason is in `crash.log` next
 - Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
   are) has the focus; otherwise use the button or voice activation.
 - No permissions, text chat or updates yet.
-- The volume of a user is remembered by nickname, as there are no accounts yet.
 - The programs are not signed, so Windows SmartScreen warns on the first start.
 
 ## Development

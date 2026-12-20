@@ -1,6 +1,7 @@
 //! VoxDen server: keeps the list of channels and users and relays voice packets.
 //! It never decodes audio.
 
+mod auth;
 mod config;
 
 use std::{
@@ -15,8 +16,8 @@ use quinn::{crypto::rustls::QuicServerConfig, Connection, Endpoint, Incoming, Va
 use tokio::sync::{mpsc, Semaphore};
 use tracing::{debug, info, warn};
 use voxden_proto::{
-    clean_nick, read_msg, write_msg, Channel, ChannelId, ClientMsg, RejectReason, ServerMsg, User,
-    UserId, VoicePacket, ALPN,
+    clean_nick, read_msg, write_msg, Channel, ChannelId, ClientMsg, RejectReason, ServerMsg, Uid,
+    User, UserId, VoicePacket, ALPN,
 };
 
 pub use config::{ChannelConfig, Config, Identity};
@@ -63,6 +64,7 @@ impl State {
 impl Hub {
     fn join(
         &self,
+        uid: &Uid,
         nick: &str,
         password: &str,
         conn: &Connection,
@@ -89,6 +91,7 @@ impl Hub {
         state.next_id += 1;
         let user = User {
             id: state.next_id,
+            uid: uid.clone(),
             nick,
             channel: self.channels[0].id,
             muted: false,
@@ -98,7 +101,7 @@ impl Hub {
 
         let (control, receiver) = mpsc::channel(CONTROL_QUEUE);
         let id = user.id;
-        info!(id, nick = %user.nick, "joined");
+        info!(id, nick = %user.nick, uid = %user.uid, "joined");
         state.clients.insert(
             id,
             Client {
@@ -237,9 +240,9 @@ impl Server {
     /// Must be called inside a tokio runtime.
     pub fn bind(config: &Config, identity: Identity) -> Result<Self> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        let mut tls = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
-            .with_no_client_auth()
+            .with_client_cert_verifier(auth::AnyKey::new(provider))
             .with_single_cert(vec![identity.cert], identity.key)?;
         tls.alpn_protocols = vec![ALPN.to_vec()];
 
@@ -321,7 +324,9 @@ async fn serve(
         anyhow::bail!("expected Hello");
     };
 
-    let (id, mut control) = match hub.join(&nick, &password, &conn) {
+    let uid = auth::uid(&conn)?;
+
+    let (id, mut control) = match hub.join(&uid, &nick, &password, &conn) {
         Ok(joined) => joined,
         Err(reason) => {
             warn!(%peer, "rejected: {reason}");

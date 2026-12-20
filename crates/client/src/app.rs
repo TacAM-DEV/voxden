@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    path::{Path, PathBuf},
     sync::{atomic::Ordering::Relaxed, Arc},
     time::Duration,
 };
@@ -8,7 +9,7 @@ use eframe::egui::{
     self, Align, Align2, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
     TextureHandle, Vec2,
 };
-use voxden_core::{net::ConnectOptions, room::Room};
+use voxden_core::{identity::ClientIdentity, net::ConnectOptions, room::Room};
 use voxden_proto::{Channel, ChannelId, User, UserId, APP_NAME, MAX_NICK_CHARS};
 use voxden_remote::Action;
 
@@ -38,6 +39,7 @@ enum SettingsTab {
     General,
     Voice,
     Hotkeys,
+    Identity,
 }
 
 pub struct App {
@@ -47,6 +49,10 @@ pub struct App {
     saved: Settings,
     save_error: Option<String>,
     password: String,
+    /// The error says why there is none; without one there is no connection.
+    identity: Result<Arc<ClientIdentity>, String>,
+    /// A file that was dropped on the window, until the user decides.
+    dropped_identity: Option<(PathBuf, Arc<ClientIdentity>)>,
     logo: TextureHandle,
     selection: Selection,
     show_connect: bool,
@@ -87,6 +93,11 @@ impl App {
                 format!("Stream Deck plugin will not work: {e}"),
             );
         }
+        let identity = ClientIdentity::load_or_create(&identity_file()).map_err(|e| {
+            let text = format!("No identity: {e:#}");
+            shared.log(LogKind::Error, text.as_str());
+            text
+        });
         Ok(Self {
             controller: Controller::new(shared.clone(), ctx.clone())?,
             shared,
@@ -94,6 +105,8 @@ impl App {
             settings,
             save_error: None,
             password: String::new(),
+            identity,
+            dropped_identity: None,
             logo: ctx.load_texture("logo", image, options),
             selection: Selection::Server,
             show_connect: true,
@@ -342,14 +355,14 @@ impl App {
         if user.id != room.my_id {
             response.context_menu(|ui| {
                 ui.label("Volume");
-                self.user_volume(ui, &user.nick);
+                self.user_volume(ui, user);
             });
         }
     }
 
     /// How loud this user is for us; nobody else notices.
-    fn user_volume(&mut self, ui: &mut egui::Ui, nick: &str) {
-        let mut volume = self.settings.user_volume(nick);
+    fn user_volume(&mut self, ui: &mut egui::Ui, user: &User) {
+        let mut volume = self.settings.user_volume(user);
         ui.horizontal(|ui| {
             let mut changed = volume_slider(ui, &mut volume).changed();
             if ui
@@ -360,7 +373,7 @@ impl App {
                 changed = true;
             }
             if changed {
-                self.settings.set_user_volume(nick, volume);
+                self.settings.set_user_volume(user, volume);
             }
         });
     }
@@ -402,12 +415,13 @@ impl App {
                         ("Channel", channel_name(user.channel).to_string()),
                         ("Microphone", on_off(user.muted)),
                         ("Speakers", on_off(user.deafened)),
+                        ("Identity", short_uid(&user.uid)),
                     ],
                 );
                 if !me {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Volume, only for you").color(palette(ui).dim));
-                    self.user_volume(ui, &user.nick);
+                    self.user_volume(ui, user);
                 }
             }
             Selection::Server => {
@@ -577,6 +591,16 @@ impl App {
             });
             submit &= ready;
         });
+        let identity = match &self.identity {
+            Ok(identity) => identity.clone(),
+            Err(e) if submit => {
+                let error = Some(e.clone());
+                *self.shared.phase.lock().unwrap() = Phase::Offline { error };
+                return;
+            }
+            Err(_) if cancel || modal.should_close() => return self.close_connect(),
+            Err(_) => return,
+        };
         if submit {
             self.save();
             self.controller.connect(ConnectOptions {
@@ -584,6 +608,7 @@ impl App {
                 nick: self.settings.nick.clone(),
                 password: self.password.clone(),
                 trusted: self.settings.trusted(&self.settings.address),
+                identity,
             });
         } else if cancel || (!busy && modal.should_close()) {
             if busy {
@@ -622,11 +647,7 @@ impl App {
             }
             ui.add_space(4.0);
             ui.label(RichText::new(&options.address).font(bold(14.0)));
-            let grouped: Vec<&str> = (0..fingerprint.len())
-                .step_by(16)
-                .map(|i| &fingerprint[i..i + 16])
-                .collect();
-            ui.label(RichText::new(grouped.join("\n")).monospace());
+            ui.label(RichText::new(grouped(fingerprint)).monospace());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let text = if changed {
@@ -674,6 +695,7 @@ impl App {
             ui.selectable_value(tab, SettingsTab::General, "General");
             ui.selectable_value(tab, SettingsTab::Voice, "Voice");
             ui.selectable_value(tab, SettingsTab::Hotkeys, "Hotkeys");
+            ui.selectable_value(tab, SettingsTab::Identity, "Identity");
         });
         ui.separator();
         match self.settings_tab {
@@ -699,6 +721,7 @@ impl App {
             }
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),
+            SettingsTab::Identity => self.identity_settings(ui),
         }
     }
 
@@ -815,6 +838,85 @@ impl App {
         if cfg!(not(windows)) && std::env::var_os("WAYLAND_DISPLAY").is_some() {
             let hint = "Wayland only lets hotkeys work while an X11 program has the focus.";
             ui.colored_label(colors.warning, hint);
+        }
+    }
+
+    fn identity_settings(&mut self, ui: &mut egui::Ui) {
+        let dim = palette(ui).dim;
+        match &self.identity {
+            Ok(identity) => {
+                ui.label("Servers know you by this, not by your nickname:");
+                ui.label(RichText::new(grouped(identity.uid())).monospace());
+            }
+            Err(e) => {
+                ui.colored_label(palette(ui).error, e);
+            }
+        }
+        ui.separator();
+        ui.label(
+            "Your rights on a server belong to the file identity.key. Keep a copy of it in a \
+             safe place, and give it to nobody: whoever has it is you.",
+        );
+        if ui.button("Show the file").clicked() {
+            if let Err(e) = open_folder(&voxden_remote::config_dir()) {
+                let text = format!("Cannot open the folder: {e}");
+                self.shared.log(LogKind::Error, text);
+            }
+        }
+        let hint = "On another PC: drop the file onto this window to use it there.";
+        ui.label(RichText::new(hint).color(dim));
+    }
+
+    /// An identity file was dropped onto the window: ask before using it.
+    fn identity_drop(&mut self, ctx: &egui::Context, idle: bool) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
+        if let Some(path) = dropped {
+            let read = std::fs::metadata(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|m| {
+                    anyhow::ensure!(m.len() < 10_000, "this is not a VoxDen identity");
+                    ClientIdentity::from_pem(&std::fs::read_to_string(&path)?)
+                });
+            match read {
+                Ok(identity) => self.dropped_identity = Some((path, identity)),
+                Err(e) => self.shared.log(LogKind::Error, format!("{e:#}")),
+            }
+        }
+        let Some((path, identity)) = self.dropped_identity.clone() else {
+            return;
+        };
+        let mut done = false;
+        dialog(ctx, "identity").show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.label(RichText::new("Use this identity?").font(bold(18.0)));
+            ui.label(RichText::new(grouped(identity.uid())).monospace());
+            ui.label(
+                "Servers will know you as this one from now on. The identity you use now is \
+                 kept in the same folder.",
+            );
+            if !idle {
+                ui.colored_label(palette(ui).warning, "Disconnect first.");
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(idle, egui::Button::new("Use it")).clicked() {
+                    match ClientIdentity::replace(&identity_file(), &path) {
+                        Ok(identity) => {
+                            self.identity = Ok(identity);
+                            self.shared.log(LogKind::Good, "Identity changed");
+                        }
+                        Err(e) => {
+                            let text = format!("Identity not changed: {e:#}");
+                            self.shared.log(LogKind::Error, text);
+                        }
+                    }
+                    done = true;
+                }
+                done |= ui.button("Cancel").clicked();
+            });
+        });
+        if done {
+            self.dropped_identity = None;
         }
     }
 
@@ -946,6 +1048,7 @@ impl eframe::App for App {
         if self.show_about {
             self.about_dialog(ctx);
         }
+        self.identity_drop(ctx, idle);
         self.apply_settings(ctx);
     }
 
@@ -955,6 +1058,35 @@ impl eframe::App for App {
         }
         self.controller.shutdown();
     }
+}
+
+fn identity_file() -> PathBuf {
+    voxden_remote::config_dir().join("identity.key")
+}
+
+/// A fingerprint in lines of 16 characters, easier to compare.
+fn grouped(hex: &str) -> String {
+    let lines: Vec<String> = hex
+        .as_bytes()
+        .chunks(16)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect();
+    lines.join("\n")
+}
+
+/// Enough to tell people with the same nickname apart.
+fn short_uid(uid: &str) -> String {
+    uid.chars().take(16).collect()
+}
+
+fn open_folder(path: &Path) -> std::io::Result<()> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program).arg(path).spawn()?;
+    Ok(())
 }
 
 fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {

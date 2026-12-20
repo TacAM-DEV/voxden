@@ -102,6 +102,7 @@ mod tests {
             users: vec![User {
                 id: 1,
                 nick: "Me".into(),
+                uid: "me".into(),
                 channel: 10,
                 muted: false,
                 deafened: false,

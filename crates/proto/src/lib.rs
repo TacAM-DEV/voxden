@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// The product name. Everything user-visible takes it from here.
 pub const APP_NAME: &str = "VoxDen";
 /// Bump the number on every incompatible protocol change.
-pub const ALPN: &[u8] = b"voxden/1";
+pub const ALPN: &[u8] = b"voxden/2";
 pub const DEFAULT_PORT: u16 = 9990;
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -21,6 +21,9 @@ pub const MAX_NICK_CHARS: usize = 32;
 pub const MAX_OPUS_BYTES: usize = 1000;
 const MAX_CONTROL_BYTES: usize = 256 * 1024;
 
+/// Who somebody is, on every server and after every change of the nickname.
+pub type Uid = String;
+/// One connection; the same person can have several.
 pub type UserId = u32;
 pub type ChannelId = u32;
 
@@ -35,6 +38,7 @@ pub struct Channel {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     pub id: UserId,
+    pub uid: Uid,
     pub nick: String,
     pub channel: ChannelId,
     pub muted: bool,
@@ -157,6 +161,12 @@ impl VoicePacket {
             opus: data[8..].to_vec(),
         })
     }
+}
+
+/// The name of a key pair: the hash of its public key (DER, SubjectPublicKeyInfo).
+pub fn uid_of(public_key: &[u8]) -> Uid {
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, public_key);
+    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Trims a nickname and removes control characters. `None` if nothing usable is left.

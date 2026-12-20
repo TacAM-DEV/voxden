@@ -126,6 +126,7 @@ mod tests {
         let user = |id, channel| User {
             id,
             nick: id.to_string(),
+            uid: id.to_string(),
             channel,
             muted: false,
             deafened: false,

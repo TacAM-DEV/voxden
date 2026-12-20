@@ -5,6 +5,7 @@ use std::{f32::consts::TAU, time::Duration};
 use tokio::{sync::mpsc::Receiver, time::timeout};
 use voxden_core::{
     capture::{Capture, Gate},
+    identity::ClientIdentity,
     net::{connect, ConnectError, ConnectOptions, Event, Session},
     playback::Mixer,
     room::Room,
@@ -42,6 +43,7 @@ impl TestServer {
             nick: nick.into(),
             password: password.into(),
             trusted: Some(self.fingerprint.clone()),
+            identity: ClientIdentity::generate().unwrap(),
         }
     }
 
@@ -220,4 +222,53 @@ async fn joining_leaving_and_duplicate_names() {
     assert!(matches!(control(&mut events).await, ServerMsg::UserJoined(u) if u.nick == "Anna (2)"));
     second.disconnect();
     assert!(matches!(control(&mut events).await, ServerMsg::UserLeft { id } if id == room.my_id));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_knows_people_by_their_key() {
+    let server = start("", 10);
+    let options = server.options("Anna", "");
+    let (first, room, _events) = connect(&options).await.unwrap();
+    assert_eq!(&room.me().unwrap().uid, options.identity.uid());
+    first.disconnect();
+    let renamed = ConnectOptions {
+        nick: "Other".into(),
+        ..options.clone()
+    };
+    let (_again, room, _events) = connect(&renamed).await.unwrap();
+    assert_eq!(&room.me().unwrap().uid, options.identity.uid());
+    let (_ben, room, _events) = server.join("Ben").await;
+    assert_ne!(&room.me().unwrap().uid, options.identity.uid());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_protocol_version_is_named_as_the_reason() {
+    let identity = Identity::generate().unwrap();
+    let fingerprint = identity.fingerprint();
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.cert], identity.key)
+        .unwrap();
+    tls.alpn_protocols = vec![b"voxden/1".to_vec()];
+    let quic = quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap();
+    let config = quinn::ServerConfig::with_crypto(std::sync::Arc::new(quic));
+    let endpoint = quinn::Endpoint::server(config, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = endpoint.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        while let Some(incoming) = endpoint.accept().await {
+            let _ = incoming.await;
+        }
+    });
+    let old = TestServer {
+        address,
+        fingerprint,
+    };
+    let result = connect(&old.options("A", "")).await.map(|_| ());
+    assert!(
+        matches!(result, Err(ConnectError::OtherVersion)),
+        "{result:?}"
+    );
 }

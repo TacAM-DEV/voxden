@@ -13,7 +13,7 @@ quinn.workspace = true
 bytes.workspace = true
 rustls.workspace = true
 aws-lc-rs.workspace = true
-rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
+rcgen.workspace = true
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

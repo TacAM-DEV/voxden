@@ -21,7 +21,7 @@ use voxden_proto::{
     DEFAULT_PORT,
 };
 
-use crate::room::Room;
+use crate::{identity::ClientIdentity, room::Room};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -33,6 +33,7 @@ pub struct ConnectOptions {
     pub password: String,
     /// The fingerprint the user trusted earlier.
     pub trusted: Option<String>,
+    pub identity: Arc<ClientIdentity>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +43,8 @@ pub enum ConnectError {
     Untrusted { fingerprint: String },
     #[error("{0}")]
     Rejected(#[from] RejectReason),
+    #[error("the server runs another version of VoxDen that does not work with this one")]
+    OtherVersion,
     #[error("no answer from the server (address, port and firewall correct?)")]
     Timeout,
     #[error("{0}")]
@@ -53,7 +56,7 @@ impl ConnectError {
     pub fn is_temporary(&self) -> bool {
         match self {
             Self::Timeout | Self::Failed(_) | Self::Rejected(RejectReason::ServerFull) => true,
-            Self::Untrusted { .. } | Self::Rejected(_) => false,
+            Self::Untrusted { .. } | Self::OtherVersion | Self::Rejected(_) => false,
         }
     }
 }
@@ -138,12 +141,17 @@ async fn connect_inner(
     };
     let endpoint = Endpoint::client(local).map_err(failed)?;
     let conn = endpoint
-        .connect_with(client_config(pin.clone()).map_err(failed)?, addr, "voxden")
+        .connect_with(
+            client_config(pin.clone(), &options.identity).map_err(failed)?,
+            addr,
+            "voxden",
+        )
         .map_err(failed)?
         .await
         .map_err(|e| match pin.untrusted.lock().unwrap().take() {
             Some(fingerprint) => ConnectError::Untrusted { fingerprint },
             None if matches!(e, quinn::ConnectionError::TimedOut) => ConnectError::Timeout,
+            None if is_other_version(&e) => ConnectError::OtherVersion,
             None => failed(e),
         })?;
 
@@ -229,12 +237,27 @@ fn failed(e: impl std::fmt::Display) -> ConnectError {
     ConnectError::Failed(e.to_string())
 }
 
-fn client_config(pin: Arc<PinVerifier>) -> anyhow::Result<quinn::ClientConfig> {
+/// The protocol version is part of the handshake (ALPN), so it fails with this TLS alert.
+fn is_other_version(e: &quinn::ConnectionError) -> bool {
+    const NO_APPLICATION_PROTOCOL: u8 = 120;
+    let code = match e {
+        quinn::ConnectionError::ConnectionClosed(close) => close.error_code,
+        quinn::ConnectionError::TransportError(error) => error.code,
+        _ => return false,
+    };
+    code == quinn::TransportErrorCode::crypto(NO_APPLICATION_PROTOCOL)
+}
+
+fn client_config(
+    pin: Arc<PinVerifier>,
+    identity: &ClientIdentity,
+) -> anyhow::Result<quinn::ClientConfig> {
+    let (cert, key) = identity.tls();
     let mut tls = rustls::ClientConfig::builder_with_provider(pin.provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(pin)
-        .with_no_client_auth();
+        .with_client_auth_cert(cert, key)?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
     let mut transport = quinn::TransportConfig::default();
     transport

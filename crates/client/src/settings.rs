@@ -5,6 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use voxden_core::net::with_default_port;
+use voxden_proto::{Uid, User};
 use voxden_remote::{config_dir, Action};
 
 use crate::hotkey::{Hotkey, DEFAULT_TALK_KEY};
@@ -43,7 +44,10 @@ pub struct Settings {
     pub sound_volume: f32,
     /// Clicks when somebody starts and stops talking.
     pub talk_clicks: bool,
-    /// Nickname to volume, without those at 100 %.
+    /// Identity to volume, without those at 100 %.
+    pub volumes: BTreeMap<Uid, f32>,
+    /// The same by nickname, from 0.1.0. Used until the volume of that user is changed.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub user_volumes: BTreeMap<String, f32>,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
@@ -68,6 +72,7 @@ impl Default for Settings {
             sounds: true,
             sound_volume: 1.0,
             talk_clicks: false,
+            volumes: BTreeMap::new(),
             user_volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),
         }
@@ -108,15 +113,18 @@ impl Settings {
         }
     }
 
-    pub fn user_volume(&self, nick: &str) -> f32 {
-        self.user_volumes.get(nick).copied().unwrap_or(1.0)
+    pub fn user_volume(&self, user: &User) -> f32 {
+        let known = self.volumes.get(&user.uid);
+        let volume = known.or_else(|| self.user_volumes.get(&user.nick));
+        volume.copied().unwrap_or(1.0)
     }
 
-    pub fn set_user_volume(&mut self, nick: &str, volume: f32) {
+    pub fn set_user_volume(&mut self, user: &User, volume: f32) {
+        self.user_volumes.remove(&user.nick);
         if volume == 1.0 {
-            self.user_volumes.remove(nick);
+            self.volumes.remove(&user.uid);
         } else {
-            self.user_volumes.insert(nick.into(), volume);
+            self.volumes.insert(user.uid.clone(), volume);
         }
     }
 
@@ -131,4 +139,31 @@ impl Settings {
 
 fn server_key(address: &str) -> String {
     with_default_port(address).to_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volumes_follow_the_identity() {
+        let user = |uid: &str, nick: &str| User {
+            id: 1,
+            uid: uid.into(),
+            nick: nick.into(),
+            channel: 1,
+            muted: false,
+            deafened: false,
+        };
+        let mut settings = Settings::default();
+        settings.set_user_volume(&user("a", "Ann"), 0.5);
+        assert_eq!(settings.user_volume(&user("a", "Renamed")), 0.5);
+        assert_eq!(settings.user_volume(&user("b", "Ann")), 1.0);
+
+        // Saved by 0.1.0.
+        settings.user_volumes.insert("Ben".into(), 1.5);
+        assert_eq!(settings.user_volume(&user("c", "Ben")), 1.5);
+        settings.set_user_volume(&user("c", "Ben"), 1.0);
+        assert_eq!(settings.user_volume(&user("c", "Ben")), 1.0);
+    }
 }

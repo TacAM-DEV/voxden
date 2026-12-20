@@ -202,7 +202,7 @@ impl Shared {
             return;
         };
         if me.channel == sender.channel {
-            let volume = self.settings.lock().unwrap().user_volume(&sender.nick);
+            let volume = self.settings.lock().unwrap().user_volume(sender);
             let change = self.mixer.lock().unwrap().push(packet, volume);
             // Not for the echo of our own voice.
             match change.filter(|_| sender.id != me.id) {
@@ -414,6 +414,7 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxden_core::identity::ClientIdentity;
     use voxden_proto::{Channel, User};
 
     #[test]
@@ -425,6 +426,7 @@ mod tests {
         };
         let user = |id, nick: &str| User {
             id,
+            uid: nick.into(),
             nick: nick.into(),
             channel: 1,
             muted: false,
@@ -487,6 +489,7 @@ mod tests {
             nick: "Ann".into(),
             password: String::new(),
             trusted: Some(fingerprint),
+            identity: ClientIdentity::generate().unwrap(),
         });
         let is = |name: &str| {
             let room = shared.room.lock().unwrap();

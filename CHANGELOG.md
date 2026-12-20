@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 – not released yet
+## 0.4.0 – 2026-12-20
 
 Works with servers and clients of 0.2 and 0.3.
 

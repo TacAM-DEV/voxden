@@ -275,7 +275,11 @@ impl Profiles {
 
     pub fn open_mine(&mut self) {
         self.show_mine = true;
-        *self.choice.lock().unwrap() = Choice::None;
+        let mut choice = self.choice.lock().unwrap();
+        // A dialog for files may still be open, so do not offer a second one.
+        if !matches!(*choice, Choice::Busy) {
+            *choice = Choice::None;
+        }
     }
 
     pub fn open_details(&mut self, id: UserId) {
@@ -285,6 +289,9 @@ impl Profiles {
     /// A picture was dropped onto the window.
     pub fn take_file(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.open_mine();
+        if matches!(*self.choice.lock().unwrap(), Choice::Busy) {
+            return;
+        }
         self.read(ctx, move || Ok(Some(path)));
     }
 

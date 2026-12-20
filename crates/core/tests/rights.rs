@@ -298,6 +298,47 @@ async fn kick_ban_and_unban() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_banned_address_keeps_new_identities_out() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    let mut ben = server.join("Ben").await;
+    admin.until("both joining", |r, _| r.users.len() == 3).await;
+
+    admin.send(ClientMsg::Ban {
+        user: ann.id(),
+        seconds: 3600,
+        address: true,
+        reason: "spam".into(),
+    });
+    assert_eq!(
+        ann.end().await,
+        End::Removed("Admin banned you: spam".into())
+    );
+    // Others at the same address stay, but nobody new gets in from there.
+    ben.until("Ann leaving", |r, _| r.users.len() == 2).await;
+    let identity = ClientIdentity::generate().unwrap();
+    let other = server.try_join("Other", "", identity.clone()).await;
+    assert!(matches!(
+        other.map(|_| ()),
+        Err(ConnectError::Rejected(RejectReason::Banned(text))) if text == ": spam"
+    ));
+
+    admin.send(ClientMsg::GetBans);
+    let bans = admin.until("the bans", |_, m| matches!(m, ServerMsg::Bans(_)));
+    let ServerMsg::Bans(bans) = bans.await else {
+        unreachable!()
+    };
+    assert_eq!(bans.len(), 1);
+    admin.send(ClientMsg::Unban(bans[0].id));
+    let none = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Bans(b) if b.is_empty());
+    admin.until("lifting the ban", none).await;
+    server.try_join("Other", "", identity).await.unwrap();
+    let identity = ann.options.identity.clone();
+    server.try_join("Ann", "", identity).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn channels_with_passwords_limits_and_owners() {
     let server = start("");
     let mut admin = server.admin().await;

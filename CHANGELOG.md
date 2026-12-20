@@ -20,8 +20,14 @@ rights of single users and channels, power against needed power, skip and negate
 decide who may join, talk, kick, ban, move others, manage channels and change groups and
 rights. The first start prints a one-time key for the first admin.
 
+In the client a right-click on a user or channel offers what you may do: kick, ban, move,
+choose groups, create, edit and delete channels. *Server > Groups and rights* shows what
+each group may do, as switches or, under *Advanced*, with all numbers. The list of bans and
+keys for new members are there as well. Being kicked has its own sound.
+
 Channels can be inside of others and have a topic, a description, a password, a user limit
-and a needed talk power. Temporary ones vanish when the last user leaves. Channels, groups,
+and a needed talk power. Temporary ones vanish when the last user leaves, and names
+such as `[cspacer]Games` are shown as dividers like in TeamSpeak 3. Channels, groups,
 rights and bans are stored in `voxden.db`. The channels from an existing
 `voxden-server.toml` are taken over once; after that they are changed in the client.
 

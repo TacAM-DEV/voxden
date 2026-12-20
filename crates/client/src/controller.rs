@@ -16,7 +16,7 @@ use voxden_core::{
     playback::Mixer,
     room::Room,
 };
-use voxden_proto::{ChannelId, LeftWhy, ServerMsg};
+use voxden_proto::{ChannelId, ClientMsg, LeftWhy, ServerMsg};
 
 use crate::{
     settings::{Settings, TalkMode},
@@ -142,6 +142,12 @@ impl Shared {
         let password = password.or_else(|| known.get(&channel).cloned());
         if let Some(session) = &*self.session.lock().unwrap() {
             session.join(channel, password);
+        }
+    }
+
+    pub fn send(&self, msg: ClientMsg) {
+        if let Some(session) = &*self.session.lock().unwrap() {
+            session.send(msg);
         }
     }
 
@@ -285,6 +291,8 @@ impl Controller {
                 _ = cancel.notified() => Phase::Offline { error: None },
             };
             let session = shared.drop_session();
+            // Kicked or banned, as opposed to not getting in at all.
+            let was_online = matches!(*shared.phase.lock().unwrap(), Phase::Online);
             let was_connected =
                 session.is_some() || matches!(*shared.phase.lock().unwrap(), Phase::Reconnecting);
             if let Some(session) = session {
@@ -293,7 +301,11 @@ impl Controller {
             match &end {
                 Phase::Offline { error: Some(e) } => {
                     shared.log(LogKind::Error, e.as_str());
-                    shared.play(Sound::Error);
+                    shared.play(if was_online {
+                        Sound::Kicked
+                    } else {
+                        Sound::Error
+                    });
                 }
                 Phase::Offline { error: None } => {
                     shared.log(LogKind::Info, "Disconnected");

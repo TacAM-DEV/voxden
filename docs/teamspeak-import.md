@@ -87,6 +87,10 @@ old one has not been used.
 Rights for things that VoxDen does not have are stored all the same. They start to work
 when VoxDen gets the feature.
 
+One thing is adjusted: on a TeamSpeak server the query admin stands above all groups, and
+groups made that way often ask for more power than any group has. VoxDen has no query
+admin, so the group with the most power takes that place and can manage everything.
+
 Servers that use MariaDB instead of the file cannot be imported.
 
 ## Privacy

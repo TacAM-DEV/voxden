@@ -1,0 +1,1284 @@
+//! Menus and windows for managing channels, users, groups and rights. The server decides
+//! what is allowed; here it is only used to hide what would be refused anyway.
+
+use std::{collections::HashMap, time::UNIX_EPOCH};
+
+use eframe::egui::{self, Button, RichText, TextEdit, Ui, Vec2};
+use voxden_core::room::{spacer, Room};
+use voxden_proto::{
+    rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group, GroupId, GroupKind, RightsOf,
+    ServerMsg, User, UserId, Value, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+};
+
+use crate::{
+    app::dialog,
+    controller::Shared,
+    theme::{bold, palette},
+};
+
+const MAX_REASON_CHARS: usize = 200;
+
+const BAN_TIMES: &[(u32, &str)] = &[
+    (3600, "1 hour"),
+    (24 * 3600, "1 day"),
+    (7 * 24 * 3600, "1 week"),
+    (30 * 24 * 3600, "30 days"),
+    (0, "for ever"),
+];
+
+enum Dialog {
+    Password {
+        channel: ChannelId,
+        text: String,
+        wrong: bool,
+    },
+    Kick {
+        user: UserId,
+        nick: String,
+        from_server: bool,
+        reason: String,
+    },
+    Ban {
+        user: UserId,
+        nick: String,
+        seconds: u32,
+        address: bool,
+        reason: String,
+    },
+    Channel(Box<ChannelForm>),
+    DeleteChannel(Channel),
+    UseKey(String),
+    NewKey {
+        group: String,
+        key: String,
+    },
+    NewGroup {
+        kind: GroupKind,
+        name: String,
+        like: Option<GroupId>,
+    },
+    RenameGroup(GroupId, String),
+    DeleteGroup(Group),
+}
+
+struct ChannelForm {
+    /// `None` = a new one.
+    id: Option<ChannelId>,
+    had_password: bool,
+    with_password: bool,
+    password: String,
+    spec: ChannelSpec,
+}
+
+struct RightsWindow {
+    target: RightsOf,
+    /// What the rights belong to, if it is not a group from the list.
+    title: String,
+    values: HashMap<String, Value>,
+    advanced: bool,
+    search: String,
+    /// A number that is being changed, sent when the user is done.
+    changing: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Admin {
+    dialog: Option<Dialog>,
+    bans: Option<Vec<Ban>>,
+    rights: Option<RightsWindow>,
+}
+
+/// One switch of the simple view. `main` are the rights it stands for, `also` those that
+/// are needed to make use of it but that other switches need as well.
+struct Switch {
+    text: &'static str,
+    main: &'static [&'static str],
+    also: &'static [&'static str],
+}
+
+const fn switch(
+    text: &'static str,
+    main: &'static [&'static str],
+    also: &'static [&'static str],
+) -> Switch {
+    Switch { text, main, also }
+}
+
+const SWITCHES: &[(&str, &[Switch])] = &[
+    (
+        "Channels",
+        &[
+            switch(
+                "Join channels",
+                &["b_channel_join_permanent", "b_channel_join_temporary"],
+                &[],
+            ),
+            switch(
+                "Join without the password",
+                &["b_channel_join_ignore_password"],
+                &[],
+            ),
+            switch(
+                "Join full channels",
+                &["b_channel_join_ignore_maxclients"],
+                &[],
+            ),
+            switch(
+                "Create temporary channels",
+                &["b_channel_create_temporary"],
+                CREATE,
+            ),
+            switch(
+                "Create permanent channels",
+                &["b_channel_create_permanent"],
+                CREATE,
+            ),
+            switch(
+                "Change channels",
+                &[
+                    "i_channel_modify_power",
+                    "b_channel_modify_name",
+                    "b_channel_modify_topic",
+                    "b_channel_modify_description",
+                    "b_channel_modify_password",
+                    "b_channel_modify_maxclients",
+                ],
+                &[],
+            ),
+            switch(
+                "Move and sort channels",
+                &["b_channel_modify_parent", "b_channel_modify_sortorder"],
+                &["i_channel_modify_power"],
+            ),
+            switch(
+                "Delete channels",
+                &[
+                    "i_channel_delete_power",
+                    "b_channel_delete_temporary",
+                    "b_channel_delete_permanent",
+                    "b_channel_delete_flag_force",
+                ],
+                &[],
+            ),
+        ],
+    ),
+    (
+        "Users",
+        &[
+            switch("Move users", &["i_client_move_power"], &[]),
+            switch(
+                "Kick out of the channel",
+                &["i_client_kick_from_channel_power"],
+                &[],
+            ),
+            switch(
+                "Kick from the server",
+                &["i_client_kick_from_server_power"],
+                &[],
+            ),
+            switch(
+                "Ban",
+                &["b_client_ban_create", "i_client_ban_power"],
+                &["i_client_ban_max_bantime"],
+            ),
+            switch(
+                "See and lift bans",
+                &["b_client_ban_list", "b_client_ban_delete"],
+                &[],
+            ),
+        ],
+    ),
+    (
+        "Groups and rights",
+        &[
+            switch(
+                "Put users into groups",
+                &["i_group_member_add_power", "i_group_member_remove_power"],
+                &["i_client_permission_modify_power"],
+            ),
+            switch(
+                "Create keys for groups",
+                &["b_virtualserver_token_add"],
+                &["i_group_member_add_power"],
+            ),
+            switch(
+                "Create and delete groups",
+                &[
+                    "b_virtualserver_servergroup_create",
+                    "b_virtualserver_servergroup_delete",
+                    "b_virtualserver_channelgroup_create",
+                    "b_virtualserver_channelgroup_delete",
+                ],
+                &["i_group_modify_power"],
+            ),
+            switch("See rights", SEE_RIGHTS, &[]),
+            switch(
+                "Change rights",
+                &[
+                    "i_permission_modify_power",
+                    "i_channel_permission_modify_power",
+                ],
+                &["i_group_modify_power", "i_client_permission_modify_power"],
+            ),
+        ],
+    ),
+];
+
+const CREATE: &[&str] = &[
+    "b_channel_create_child",
+    "b_channel_create_with_password",
+    "b_channel_create_with_topic",
+    "b_channel_create_with_description",
+    "b_channel_create_with_maxclients",
+];
+
+const SEE_RIGHTS: &[&str] = &[
+    "b_virtualserver_servergroup_permission_list",
+    "b_virtualserver_channelgroup_permission_list",
+    "b_virtualserver_channel_permission_list",
+    "b_virtualserver_client_permission_list",
+];
+
+/// What a switch of the simple view sets for `name`, given what the group has already.
+fn value_when_on(values: &HashMap<String, Value>, name: &str, mine: i32) -> i32 {
+    if rights::is_switch(name) {
+        return 1;
+    }
+    if name == "i_client_ban_max_bantime" {
+        return -1;
+    }
+    // As strong as the group is otherwise, so that equals can act on each other.
+    let strongest = values
+        .iter()
+        .filter(|(n, _)| n.ends_with("_power") && !rights::is_grant(n))
+        .map(|(_, v)| v.value)
+        .max();
+    let value = strongest.unwrap_or(0).max(50);
+    if mine > 0 {
+        value.min(mine)
+    } else {
+        value
+    }
+}
+
+/// `Some(true)` = all are on, `None` = only some.
+fn state(values: &HashMap<String, Value>, names: &[&str]) -> Option<bool> {
+    let is_on = |name: &&&str| values.get(**name).is_some_and(|v| v.value != 0);
+    match names.iter().filter(is_on).count() {
+        0 => Some(false),
+        n if n == names.len() => Some(true),
+        _ => None,
+    }
+}
+
+impl Admin {
+    /// The connection is gone, and with it everything the numbers belong to.
+    pub fn close(&mut self) {
+        *self = Self::default();
+    }
+
+    /// "Server" in the menu bar.
+    pub fn server_menu(&mut self, ui: &mut Ui, shared: &Shared, room: &Room) {
+        let may_create =
+            room.can("b_channel_create_permanent") || room.can("b_channel_create_temporary");
+        let button = Button::new("New channel…");
+        if ui.add_enabled(may_create, button).clicked() {
+            self.new_channel(room, 0);
+            ui.close_menu();
+        }
+        let sees = room.can(SEE_RIGHTS[0]) || room.can(SEE_RIGHTS[1]);
+        let button = Button::new("Groups and rights…");
+        if ui.add_enabled(sees, button).clicked() {
+            if let Some(group) = room.groups.first() {
+                self.open_rights(shared, RightsOf::Group(group.id), String::new());
+            }
+            ui.close_menu();
+        }
+        let button = Button::new("Bans…");
+        if ui
+            .add_enabled(room.can("b_client_ban_list"), button)
+            .clicked()
+        {
+            shared.send(ClientMsg::GetBans);
+            ui.close_menu();
+        }
+    }
+
+    pub fn use_key(&mut self) {
+        self.dialog = Some(Dialog::UseKey(String::new()));
+    }
+
+    pub fn channel_menu(&mut self, ui: &mut Ui, shared: &Shared, room: &Room, channel: &Channel) {
+        let mut item = |shown: bool, text: &str| {
+            let clicked = shown && ui.button(text).clicked();
+            if clicked {
+                ui.close_menu();
+            }
+            clicked
+        };
+        let may_create =
+            room.can("b_channel_create_permanent") || room.can("b_channel_create_temporary");
+        let may_nest = may_create && room.can("b_channel_create_child");
+        if item(may_nest, "New channel inside…") {
+            self.new_channel(room, channel.id);
+        }
+        if item(room.can("i_channel_modify_power"), "Edit…") {
+            self.dialog = Some(Dialog::Channel(Box::new(ChannelForm {
+                id: Some(channel.id),
+                had_password: channel.has_password,
+                with_password: channel.has_password,
+                password: String::new(),
+                spec: ChannelSpec {
+                    parent: channel.parent,
+                    after: above(room, channel),
+                    name: channel.name.clone(),
+                    topic: channel.topic.clone(),
+                    description: channel.description.clone(),
+                    password: None,
+                    max_users: channel.max_users,
+                    needed_talk_power: channel.needed_talk_power,
+                    temporary: channel.temporary,
+                    default: channel.default,
+                },
+            })));
+        }
+        if item(room.can("i_channel_delete_power"), "Delete…") {
+            self.dialog = Some(Dialog::DeleteChannel(channel.clone()));
+        }
+        if item(room.can(SEE_RIGHTS[2]), "Rights…") {
+            let title = format!("Channel \"{}\"", channel.name);
+            self.open_rights(shared, RightsOf::Channel(channel.id), title);
+        }
+    }
+
+    fn new_channel(&mut self, room: &Room, parent: ChannelId) {
+        let last = room.channels.iter().rfind(|c| c.parent == parent);
+        self.dialog = Some(Dialog::Channel(Box::new(ChannelForm {
+            id: None,
+            had_password: false,
+            with_password: false,
+            password: String::new(),
+            spec: ChannelSpec {
+                parent,
+                after: last.map_or(0, |c| c.id),
+                temporary: !room.can("b_channel_create_permanent"),
+                ..ChannelSpec::default()
+            },
+        })));
+    }
+
+    pub fn user_menu(&mut self, ui: &mut Ui, shared: &Shared, room: &Room, user: &User) {
+        if room.can("i_group_member_add_power") || room.can("i_group_member_remove_power") {
+            ui.menu_button("Server groups", |ui| {
+                for group in groups(room, GroupKind::Server).filter(|g| !g.default) {
+                    let mut member = user.groups.contains(&group.id);
+                    if ui.checkbox(&mut member, &group.name).changed() {
+                        shared.send(ClientMsg::SetMember {
+                            uid: user.uid.clone(),
+                            group: group.id,
+                            channel: 0,
+                            member,
+                        });
+                    }
+                }
+            });
+            ui.menu_button("Channel group", |ui| {
+                for group in groups(room, GroupKind::Channel) {
+                    let chosen = match user.channel_group {
+                        Some(id) => id == group.id,
+                        None => group.default,
+                    };
+                    if ui.radio(chosen, &group.name).clicked() {
+                        shared.send(ClientMsg::SetMember {
+                            uid: user.uid.clone(),
+                            group: group.id,
+                            channel: user.channel,
+                            member: true,
+                        });
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+        let me = user.id == room.my_id;
+        if !me && room.can("i_client_move_power") {
+            ui.menu_button("Move to", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        let others = room.channels.iter().filter(|c| c.id != user.channel);
+                        for channel in others.filter(|c| spacer(c).is_none()) {
+                            let indent = "    ".repeat(room.depth(channel));
+                            if ui.button(format!("{indent}{}", channel.name)).clicked() {
+                                shared.send(ClientMsg::Move {
+                                    user: user.id,
+                                    channel: channel.id,
+                                });
+                                ui.close_menu();
+                            }
+                        }
+                    });
+            });
+        }
+        let mut item = |shown: bool, text: &str| {
+            let clicked = shown && ui.button(text).clicked();
+            if clicked {
+                ui.close_menu();
+            }
+            clicked
+        };
+        let kick = |from_server| Dialog::Kick {
+            user: user.id,
+            nick: user.nick.clone(),
+            from_server,
+            reason: String::new(),
+        };
+        let in_first = room.channel(user.channel).is_some_and(|c| c.default);
+        let may_kick = !me && !in_first && room.can("i_client_kick_from_channel_power");
+        if item(may_kick, "Kick out of the channel…") {
+            self.dialog = Some(kick(false));
+        }
+        let may_kick = !me && room.can("i_client_kick_from_server_power");
+        if item(may_kick, "Kick from the server…") {
+            self.dialog = Some(kick(true));
+        }
+        if item(!me && room.can("b_client_ban_create"), "Ban…") {
+            self.dialog = Some(Dialog::Ban {
+                user: user.id,
+                nick: user.nick.clone(),
+                seconds: BAN_TIMES[1].0,
+                address: false,
+                reason: String::new(),
+            });
+        }
+        if item(room.can(SEE_RIGHTS[3]), "Rights…") {
+            let title = format!("User \"{}\"", user.nick);
+            self.open_rights(shared, RightsOf::Person(user.uid.clone()), title);
+        }
+    }
+
+    fn open_rights(&mut self, shared: &Shared, target: RightsOf, title: String) {
+        shared.send(ClientMsg::GetRights(target.clone()));
+        let old = self.rights.take();
+        self.rights = Some(RightsWindow {
+            // Single channels and users mostly have numbers.
+            advanced: match target {
+                RightsOf::Group(_) => old.is_some_and(|w| w.advanced),
+                _ => true,
+            },
+            target,
+            title,
+            values: HashMap::new(),
+            search: String::new(),
+            changing: None,
+        });
+    }
+
+    /// Shows what is open. Called once per frame while connected.
+    pub fn show(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+        let answers = std::mem::take(&mut *shared.answers.lock().unwrap());
+        for answer in answers {
+            match answer {
+                ServerMsg::NeedPassword { channel, wrong } => {
+                    let text = String::new();
+                    self.dialog = Some(Dialog::Password {
+                        channel,
+                        text,
+                        wrong,
+                    });
+                }
+                ServerMsg::NewKey { group, key } => {
+                    self.dialog = Some(Dialog::NewKey { group, key })
+                }
+                ServerMsg::Bans(bans) => self.bans = Some(bans),
+                ServerMsg::Rights(target, values) => {
+                    if let Some(window) = self.rights.as_mut().filter(|w| w.target == target) {
+                        // Not while the user is changing a number in there.
+                        if window.changing.is_none() {
+                            window.values = values.into_iter().collect();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.bans_window(ctx, shared, room);
+        self.rights_window(ctx, shared, room);
+        self.show_dialog(ctx, shared, room);
+    }
+
+    fn show_dialog(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+        let Some(mut open) = self.dialog.take() else {
+            return;
+        };
+        // Enter confirms, except in the text of several lines.
+        let mut enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+        let mut send = None;
+        let mut close = false;
+        let modal = dialog(ctx, "admin").show(ctx, |ui| {
+            ui.set_width(380.0);
+            let mut buttons = |ui: &mut Ui, yes: &str, ready: bool| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let button = Button::new(yes).min_size(Vec2::new(100.0, 28.0));
+                    let clicked = ui.add_enabled(ready, button).clicked();
+                    let button = Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
+                    close |= ui.add(button).clicked();
+                    ready && (clicked || enter)
+                })
+                .inner
+            };
+            match &mut open {
+                Dialog::Password {
+                    channel,
+                    text,
+                    wrong,
+                } => {
+                    let name = room.channel(*channel).map_or("", |c| c.name.as_str());
+                    heading(ui, &format!("Password for \"{name}\""));
+                    if *wrong {
+                        ui.colored_label(palette(ui).error, "This password is wrong.");
+                    }
+                    focus(&line(ui, text, "", 256, true));
+                    if buttons(ui, "Join", !text.is_empty()) {
+                        shared.join(*channel, Some(std::mem::take(text)));
+                        return true;
+                    }
+                }
+                Dialog::Kick {
+                    user,
+                    nick,
+                    from_server,
+                    reason,
+                } => {
+                    let from = if *from_server {
+                        "from the server"
+                    } else {
+                        "out of the channel"
+                    };
+                    heading(ui, &format!("Kick \"{nick}\" {from}?"));
+                    focus(&line(
+                        ui,
+                        reason,
+                        "Reason, if you like",
+                        MAX_REASON_CHARS,
+                        false,
+                    ));
+                    if buttons(ui, "Kick", true) {
+                        let (user, reason) = (*user, reason.clone());
+                        send = Some(if *from_server {
+                            ClientMsg::KickFromServer { user, reason }
+                        } else {
+                            ClientMsg::KickFromChannel { user, reason }
+                        });
+                    }
+                }
+                Dialog::Ban {
+                    user,
+                    nick,
+                    seconds,
+                    address,
+                    reason,
+                } => {
+                    heading(ui, &format!("Ban \"{nick}\"?"));
+                    focus(&line(
+                        ui,
+                        reason,
+                        "Reason, if you like",
+                        MAX_REASON_CHARS,
+                        false,
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        for (value, text) in BAN_TIMES {
+                            ui.radio_value(seconds, *value, *text);
+                        }
+                    });
+                    ui.checkbox(address, "Also ban the IP address");
+                    let hint = "Anybody can make a new identity. The address stops that, but \
+                        also others in the same house, and it can change.";
+                    ui.label(RichText::new(hint).small().color(palette(ui).dim));
+                    if buttons(ui, "Ban", true) {
+                        send = Some(ClientMsg::Ban {
+                            user: *user,
+                            seconds: *seconds,
+                            address: *address,
+                            reason: reason.clone(),
+                        });
+                    }
+                }
+                Dialog::Channel(form) => {
+                    let in_description = form.show(ui, room);
+                    enter &= !in_description;
+                    let text = if form.id.is_some() { "Save" } else { "Create" };
+                    // Made anew as `enter` has changed.
+                    ui.add_space(6.0);
+                    let ready = form.is_ready();
+                    ui.horizontal(|ui| {
+                        let button = Button::new(text).min_size(Vec2::new(100.0, 28.0));
+                        let clicked = ui.add_enabled(ready, button).clicked();
+                        let button = Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
+                        close |= ui.add(button).clicked();
+                        if ready && (clicked || enter) {
+                            send = Some(form.message());
+                        }
+                    });
+                }
+                Dialog::DeleteChannel(channel) => {
+                    heading(ui, &format!("Delete \"{}\"?", channel.name));
+                    ui.label(
+                        "Also the channels inside of it. Users in there get to the first \
+                         channel.",
+                    );
+                    if buttons(ui, "Delete", true) {
+                        send = Some(ClientMsg::DeleteChannel(channel.id));
+                    }
+                }
+                Dialog::UseKey(key) => {
+                    heading(ui, "Use a key");
+                    ui.label(
+                        "A key from the server's admin puts you into a group. It works once and \
+                         belongs to your identity from then on.",
+                    );
+                    focus(&line(ui, key, "XXXXX-XXXXX-XXXXX-XXXXX", 64, false));
+                    if buttons(ui, "Use it", !key.trim().is_empty()) {
+                        send = Some(ClientMsg::UseKey(key.trim().to_string()));
+                    }
+                }
+                Dialog::NewKey { group, key } => {
+                    heading(ui, &format!("Key for the group \"{group}\""));
+                    ui.label(RichText::new(&*key).monospace().size(18.0));
+                    ui.label(
+                        "Works once, for whoever has it. They enter it under Connection > Use a \
+                         key.",
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(key.clone());
+                        }
+                        close |= ui.button("Close").clicked();
+                    });
+                }
+                Dialog::NewGroup { kind, name, like } => {
+                    heading(
+                        ui,
+                        match kind {
+                            GroupKind::Server => "New server group",
+                            GroupKind::Channel => "New channel group",
+                        },
+                    );
+                    line(ui, name, "Name", MAX_CHANNEL_NAME_CHARS, false);
+                    let chosen = like.and_then(|id| room.group(id));
+                    ui.label("Start with the rights of");
+                    egui::ComboBox::from_id_salt("Start with the rights of")
+                        .width(360.0)
+                        .selected_text(chosen.map_or("nobody", |g| g.name.as_str()))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(like, None, "nobody");
+                            for group in groups(room, *kind) {
+                                ui.selectable_value(like, Some(group.id), &group.name);
+                            }
+                        });
+                    if buttons(ui, "Create", !name.trim().is_empty()) {
+                        send = Some(ClientMsg::CreateGroup {
+                            kind: *kind,
+                            name: name.clone(),
+                            like: *like,
+                        });
+                    }
+                }
+                Dialog::RenameGroup(group, name) => {
+                    heading(ui, "Rename group");
+                    focus(&line(ui, name, "Name", MAX_CHANNEL_NAME_CHARS, false));
+                    if buttons(ui, "Rename", !name.trim().is_empty()) {
+                        send = Some(ClientMsg::RenameGroup(*group, name.clone()));
+                    }
+                }
+                Dialog::DeleteGroup(group) => {
+                    heading(ui, &format!("Delete the group \"{}\"?", group.name));
+                    ui.label("Its members lose the rights they have from it.");
+                    if buttons(ui, "Delete", true) {
+                        send = Some(ClientMsg::DeleteGroup(group.id));
+                    }
+                }
+            }
+            false
+        });
+        // A click next to the window must not throw away what was typed.
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut done = modal.inner || close || escape;
+        if let Some(msg) = send {
+            shared.send(msg);
+            done = true;
+        }
+        if !done {
+            self.dialog = Some(open);
+        }
+    }
+
+    fn bans_window(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+        let Some(bans) = &self.bans else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Bans")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                if bans.is_empty() {
+                    ui.label("Nobody is banned.");
+                    return;
+                }
+                let dim = palette(ui).dim;
+                egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                    egui::Grid::new("bans")
+                        .num_columns(6)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for title in ["Name", "Banned", "Until", "Reason", "By", ""] {
+                                ui.label(RichText::new(title).color(dim));
+                            }
+                            ui.end_row();
+                            for ban in bans {
+                                ui.label(&ban.nick);
+                                let short: String = ban.target.chars().take(24).collect();
+                                ui.label(short).on_hover_text(&ban.target);
+                                ui.label(until(ban.until));
+                                ui.label(&ban.reason);
+                                ui.label(&ban.by);
+                                let button = Button::new("Lift");
+                                let may = room.can("b_client_ban_delete");
+                                if ui.add_enabled(may, button).clicked() {
+                                    shared.send(ClientMsg::Unban(ban.id));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            });
+        if !open {
+            self.bans = None;
+        }
+    }
+
+    fn rights_window(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+        let Some(window) = &mut self.rights else {
+            return;
+        };
+        let gone = match &window.target {
+            RightsOf::Group(id) => room.group(*id).is_none(),
+            RightsOf::Channel(id) | RightsOf::PersonInChannel(_, id) => room.channel(*id).is_none(),
+            RightsOf::Person(_) => false,
+        };
+        if gone {
+            self.rights = None;
+            return;
+        }
+        let mut open = true;
+        let screen = ctx.screen_rect();
+        let size = (screen.size() - Vec2::new(70.0, 130.0)).min(Vec2::new(720.0, 460.0));
+        let mut chosen = None;
+        let mut new_dialog = None;
+        egui::Window::new("Groups and rights")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(screen.center())
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                ui.horizontal_top(|ui| {
+                    let groups_list = egui::ScrollArea::vertical().id_salt("groups");
+                    let down = egui::Layout::top_down(egui::Align::Min);
+                    ui.allocate_ui_with_layout(Vec2::new(150.0, size.y), down, |ui| {
+                        groups_list.auto_shrink(false).show(ui, |ui| {
+                            for (kind, title, right) in [
+                                (
+                                    GroupKind::Server,
+                                    "Server groups",
+                                    "b_virtualserver_servergroup_create",
+                                ),
+                                (
+                                    GroupKind::Channel,
+                                    "Channel groups",
+                                    "b_virtualserver_channelgroup_create",
+                                ),
+                            ] {
+                                ui.label(RichText::new(title).color(palette(ui).dim));
+                                for group in groups(room, kind) {
+                                    let target = RightsOf::Group(group.id);
+                                    let is_open = window.target == target;
+                                    if ui.selectable_label(is_open, &group.name).clicked()
+                                        && !is_open
+                                    {
+                                        chosen = Some(target);
+                                    }
+                                }
+                                if room.can(right) && ui.small_button("New…").clicked() {
+                                    new_dialog = Some(Dialog::NewGroup {
+                                        kind,
+                                        name: String::new(),
+                                        like: None,
+                                    });
+                                }
+                                ui.add_space(8.0);
+                            }
+                        });
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        if let Some(dialog) = window.show(ui, shared, room) {
+                            new_dialog = Some(dialog);
+                        }
+                    });
+                });
+            });
+        if let Some(target) = chosen {
+            self.open_rights(shared, target, String::new());
+        }
+        if new_dialog.is_some() {
+            self.dialog = new_dialog;
+        }
+        if !open {
+            self.rights = None;
+        }
+    }
+}
+
+impl ChannelForm {
+    /// Returns whether the user types into the description.
+    fn show(&mut self, ui: &mut Ui, room: &Room) -> bool {
+        let id = self.id;
+        let spec = &mut self.spec;
+        heading(
+            ui,
+            if id.is_some() {
+                "Edit channel"
+            } else {
+                "New channel"
+            },
+        );
+        ui.label("Name");
+        line(ui, &mut spec.name, "", MAX_CHANNEL_NAME_CHARS, false);
+        ui.label("Topic");
+        line(ui, &mut spec.topic, "", MAX_TOPIC_CHARS, false);
+        ui.label("Description");
+        let edit = TextEdit::multiline(&mut spec.description)
+            .char_limit(MAX_DESCRIPTION_CHARS)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY);
+        let typing = egui::ScrollArea::vertical()
+            .max_height(90.0)
+            .show(ui, |ui| ui.add(edit).has_focus())
+            .inner;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.with_password, "Password");
+            let hint = if self.had_password { "unchanged" } else { "" };
+            ui.add_enabled_ui(self.with_password, |ui| {
+                line(ui, &mut self.password, hint, 256, true)
+            });
+        });
+        ui.horizontal(|ui| {
+            let mut limited = spec.max_users != 0;
+            if ui.checkbox(&mut limited, "At most").changed() {
+                spec.max_users = if limited { 5 } else { 0 };
+            }
+            let range = if limited { 1..=9999 } else { 0..=0 };
+            let value = egui::DragValue::new(&mut spec.max_users).range(range);
+            ui.add_enabled(limited, value);
+            ui.label("users");
+        });
+
+        // A channel cannot be inside itself.
+        let inside = |mut at: ChannelId| loop {
+            if Some(at) == id {
+                return true;
+            }
+            match room.channel(at) {
+                Some(c) => at = c.parent,
+                None => return false,
+            }
+        };
+        let name = |id, nothing: &str| match room.channel(id) {
+            Some(c) => c.name.clone(),
+            None => nothing.to_string(),
+        };
+        let old_parent = spec.parent;
+        ui.label("Inside of");
+        egui::ComboBox::from_id_salt("Inside of")
+            .width(360.0)
+            .selected_text(name(spec.parent, "the server"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut spec.parent, 0, "the server");
+                for channel in room.channels.iter().filter(|c| !inside(c.id)) {
+                    let indent = "    ".repeat(room.depth(channel));
+                    let text = format!("{indent}{}", channel.name);
+                    ui.selectable_value(&mut spec.parent, channel.id, text);
+                }
+            });
+        let siblings = |parent| {
+            let all = room.channels.iter();
+            all.filter(move |c| c.parent == parent && Some(c.id) != id)
+        };
+        if spec.parent != old_parent {
+            spec.after = siblings(spec.parent).next_back().map_or(0, |c| c.id);
+        }
+        ui.label("Below");
+        egui::ComboBox::from_id_salt("Below")
+            .width(360.0)
+            .selected_text(name(spec.after, "nothing, it is the first one"))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut spec.after, 0, "nothing, it is the first one");
+                for channel in siblings(spec.parent) {
+                    ui.selectable_value(&mut spec.after, channel.id, &channel.name);
+                }
+            });
+        ui.checkbox(&mut spec.temporary, "Delete it when the last user leaves");
+        if room.can("b_channel_modify_make_default") {
+            ui.checkbox(&mut spec.default, "New users start here");
+        }
+        ui.collapsing("Advanced", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut spec.needed_talk_power).range(0..=i32::MAX));
+                ui.label("talk power needed to speak, 0 = everybody may");
+            });
+        });
+        typing
+    }
+
+    fn is_ready(&self) -> bool {
+        let password_ok = !self.with_password || self.had_password || !self.password.is_empty();
+        !self.spec.name.trim().is_empty() && password_ok
+    }
+
+    fn message(&self) -> ClientMsg {
+        let password = match (self.with_password, self.password.is_empty()) {
+            (true, false) => Some(self.password.clone()),
+            (false, _) if self.had_password => Some(String::new()),
+            _ => None,
+        };
+        let spec = ChannelSpec {
+            password,
+            ..self.spec.clone()
+        };
+        match self.id {
+            Some(id) => ClientMsg::EditChannel(id, spec),
+            None => ClientMsg::CreateChannel(spec),
+        }
+    }
+}
+
+impl RightsWindow {
+    fn set(&self, shared: &Shared, name: &str, value: Option<Value>) {
+        let target = self.target.clone();
+        shared.send(ClientMsg::SetRight(target, name.into(), value));
+    }
+
+    /// What the server made of it, also if it refused.
+    fn refresh(&self, shared: &Shared) {
+        shared.send(ClientMsg::GetRights(self.target.clone()));
+    }
+
+    fn show(&mut self, ui: &mut Ui, shared: &Shared, room: &Room) -> Option<Dialog> {
+        let mut dialog = None;
+        let group = match self.target {
+            RightsOf::Group(id) => room.group(id),
+            _ => None,
+        };
+        ui.horizontal(|ui| {
+            let title = group.map_or(self.title.as_str(), |g| g.name.as_str());
+            ui.label(RichText::new(title).font(bold(18.0)));
+            if let Some(group) = group.filter(|_| room.can("i_group_modify_power")) {
+                if ui.small_button("Rename…").clicked() {
+                    dialog = Some(Dialog::RenameGroup(group.id, group.name.clone()));
+                }
+                if !group.default && ui.small_button("Delete…").clicked() {
+                    dialog = Some(Dialog::DeleteGroup(group.clone()));
+                }
+            }
+            if let Some(group) = group.filter(|g| g.kind == GroupKind::Server && !g.default) {
+                if room.can("b_virtualserver_token_add")
+                    && ui
+                        .small_button("Create a key")
+                        .on_hover_text("Whoever uses it gets into this group")
+                        .clicked()
+                {
+                    shared.send(ClientMsg::CreateKey(group.id));
+                }
+            }
+        });
+        if group.is_some_and(|g| g.default) {
+            let text = match group.map(|g| g.kind) {
+                Some(GroupKind::Server) => "Everybody without another server group is in this one.",
+                _ => "Everybody without another channel group is in this one.",
+            };
+            ui.label(RichText::new(text).color(palette(ui).dim));
+        }
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.advanced, "Advanced");
+            if self.advanced {
+                let edit = TextEdit::singleline(&mut self.search).hint_text("Search");
+                ui.add(edit.desired_width(200.0));
+            }
+        });
+        ui.separator();
+        egui::ScrollArea::both()
+            .auto_shrink(false)
+            .show(ui, |ui| match self.advanced {
+                true => self.advanced(ui, shared),
+                false => self.simple(ui, shared, room),
+            });
+        dialog
+    }
+
+    fn simple(&mut self, ui: &mut Ui, shared: &Shared, room: &Room) {
+        let may_change = room.can("i_permission_modify_power");
+        for (title, switches) in SWITCHES {
+            ui.label(RichText::new(*title).color(palette(ui).dim));
+            for switch in *switches {
+                let state = state(&self.values, switch.main);
+                let mut on = state == Some(true);
+                let checkbox =
+                    egui::Checkbox::new(&mut on, switch.text).indeterminate(state.is_none());
+                if !ui.add_enabled(may_change, checkbox).changed() {
+                    continue;
+                }
+                if on {
+                    for name in switch.also.iter().chain(switch.main) {
+                        if self.values.get(*name).is_none_or(|v| v.value == 0) {
+                            let value = value_when_on(&self.values, name, room.right(name));
+                            let value = Value {
+                                value,
+                                ..Value::default()
+                            };
+                            self.set(shared, name, Some(value));
+                        }
+                    }
+                } else {
+                    for name in switch.main {
+                        self.set(shared, name, None);
+                    }
+                }
+                self.refresh(shared);
+            }
+            ui.add_space(6.0);
+        }
+    }
+
+    fn advanced(&mut self, ui: &mut Ui, shared: &Shared) {
+        let dim = palette(ui).dim;
+        let mut idle: Vec<&String> = self
+            .values
+            .keys()
+            .filter(|n| !rights::is_grant(n) && !rights::KNOWN.iter().any(|(k, _)| k == n))
+            .collect();
+        idle.sort();
+        let idle = idle
+            .into_iter()
+            .map(|n| (n.clone(), "Stored, but does nothing in VoxDen yet"));
+        let known = rights::KNOWN.iter().map(|(n, t)| (n.to_string(), *t));
+        let search = self.search.to_lowercase();
+        let shown: Vec<(String, &str)> = known
+            .chain(idle)
+            .filter(|(n, t)| n.contains(&search) || t.to_lowercase().contains(&search))
+            .collect();
+        egui::Grid::new("rights")
+            .num_columns(5)
+            .striped(true)
+            .show(ui, |ui| {
+                for (title, hint) in [
+                    ("Right", ""),
+                    ("Value", "Off or empty: not set here"),
+                    ("Skip", "Channels and channel groups do not change it"),
+                    ("Negate", "Of several server groups the lowest value counts"),
+                    ("Grant", "Power needed to hand this right out"),
+                ] {
+                    let label = ui.label(RichText::new(title).color(dim));
+                    if !hint.is_empty() {
+                        label.on_hover_text(hint);
+                    }
+                }
+                ui.end_row();
+                for (name, text) in shown {
+                    self.row(ui, shared, &name, text);
+                    ui.end_row();
+                }
+            });
+    }
+
+    fn row(&mut self, ui: &mut Ui, shared: &Shared, name: &str, text: &str) {
+        ui.label(text).on_hover_text(name);
+        let mut value = self.values.get(name).copied();
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let mut is_set = value.is_some();
+            if ui.checkbox(&mut is_set, "").changed() {
+                value = is_set.then_some(Value {
+                    value: 1,
+                    ..Value::default()
+                });
+                changed = true;
+            }
+            match &mut value {
+                Some(v) if rights::is_switch(name) => {
+                    let text = if v.value != 0 { "yes" } else { "no" };
+                    if ui.button(text).on_hover_text("Click to change").clicked() {
+                        v.value = i32::from(v.value == 0);
+                        changed = true;
+                    }
+                }
+                Some(v) => changed |= self.number(ui, name, &mut v.value),
+                None => {}
+            }
+        });
+        match &mut value {
+            Some(v) => {
+                changed |= ui.checkbox(&mut v.skip, "").changed();
+                changed |= ui.checkbox(&mut v.negate, "").changed();
+            }
+            None => {
+                ui.label("");
+                ui.label("");
+            }
+        }
+        if changed {
+            self.set(shared, name, value);
+            self.refresh(shared);
+        }
+
+        let grant = rights::grant_of(name);
+        let mut power = self.values.get(&grant).map_or(0, |v| v.value);
+        if self.number(ui, &grant, &mut power) {
+            let value = (power != 0).then_some(Value {
+                value: power,
+                ..Value::default()
+            });
+            self.set(shared, &grant, value);
+            self.refresh(shared);
+        }
+    }
+
+    /// Returns whether the user has finished changing it.
+    fn number(&mut self, ui: &mut Ui, name: &str, number: &mut i32) -> bool {
+        let response = ui.add(egui::DragValue::new(number).range(-1..=i32::MAX));
+        if response.changed() {
+            self.values.entry(name.to_string()).or_default().value = *number;
+            self.changing = Some(name.to_string());
+        }
+        let busy = response.dragged() || response.has_focus();
+        let done = !busy && self.changing.as_deref() == Some(name);
+        if done {
+            self.changing = None;
+        }
+        done
+    }
+}
+
+fn groups(room: &Room, kind: GroupKind) -> impl Iterator<Item = &Group> {
+    room.groups.iter().filter(move |g| g.kind == kind)
+}
+
+/// The channel before it on the same level.
+fn above(room: &Room, channel: &Channel) -> ChannelId {
+    let same_level = room.channels.iter().filter(|c| c.parent == channel.parent);
+    let above = same_level.take_while(|c| c.id != channel.id).last();
+    above.map_or(0, |c| c.id)
+}
+
+fn until(seconds: u64) -> String {
+    if seconds == 0 {
+        return "for ever".into();
+    }
+    let time = UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    let time: chrono::DateTime<chrono::Local> = time.into();
+    time.format("%Y-%m-%d %H:%M").to_string()
+}
+
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(bold(18.0)));
+    ui.add_space(2.0);
+}
+
+/// Type into this field right away, unless the user has gone somewhere else.
+fn focus(field: &egui::Response) {
+    if field.ctx.memory(|m| m.focused().is_none()) {
+        field.request_focus();
+    }
+}
+
+fn line(ui: &mut Ui, text: &mut String, hint: &str, max: usize, secret: bool) -> egui::Response {
+    let edit = TextEdit::singleline(text)
+        .hint_text(hint)
+        .char_limit(max)
+        .password(secret)
+        .desired_width(f32::INFINITY)
+        .margin(Vec2::new(6.0, 5.0));
+    ui.add(edit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switches_use_real_rights() {
+        for (_, switches) in SWITCHES {
+            for switch in *switches {
+                assert!(!switch.main.is_empty());
+                for name in switch.main.iter().chain(switch.also) {
+                    assert!(rights::is_known(name), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn switches_show_and_set_powers() {
+        let mut values = HashMap::new();
+        let names = ["b_client_ban_create", "i_client_ban_power"];
+        assert_eq!(state(&values, &names), Some(false));
+        assert_eq!(value_when_on(&values, names[0], 1), 1);
+        assert_eq!(value_when_on(&values, names[1], 0), 50);
+        assert_eq!(value_when_on(&values, names[1], 40), 40, "not above mine");
+        let mut set = |name: &str, value| {
+            let value = Value {
+                value,
+                ..Value::default()
+            };
+            values.insert(name.to_string(), value)
+        };
+        set("i_client_ban_power", 70);
+        set("i_needed_modify_power_client_move_power", 90);
+        assert_eq!(state(&values, &names), None);
+        assert_eq!(value_when_on(&values, "i_client_move_power", 75), 70);
+    }
+
+    #[test]
+    fn only_a_changed_password_is_sent() {
+        let mut form = ChannelForm {
+            id: Some(1),
+            had_password: true,
+            with_password: true,
+            password: String::new(),
+            spec: ChannelSpec {
+                name: "A".into(),
+                ..ChannelSpec::default()
+            },
+        };
+        let sent = |form: &ChannelForm| match form.message() {
+            ClientMsg::EditChannel(1, spec) => spec.password,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(sent(&form), None);
+        form.with_password = false;
+        assert_eq!(sent(&form), Some(String::new()));
+        form.had_password = false;
+        assert_eq!(sent(&form), None);
+        form.with_password = true;
+        assert!(!form.is_ready());
+        form.password = "x".into();
+        assert_eq!(sent(&form), Some("x".into()));
+    }
+}

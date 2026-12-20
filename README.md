@@ -7,7 +7,7 @@ desktop client. **Status: first prototype (0.1.0).**
 
 - **[Takes over your TeamSpeak 3 server](#move-from-teamspeak-3)**: channels, groups,
   members, rights and bans
-- Groups and rights like in TeamSpeak 3
+- Groups and rights like in TeamSpeak 3; kick, ban and move users, manage channels
 - Channels, push to talk or voice activation
 - Hotkeys that work while a game has the focus
 - Stream Deck plugin whose keys show the state
@@ -23,7 +23,7 @@ desktop client. **Status: first prototype (0.1.0).**
 - Server tree, details and event log in one window, light or dark like the system
   (*View* or *Settings > General* to choose)
 
-<p align="center"><img src="docs/images/client.png" alt="The VoxDen client: server tree on the left, server details on the right, event log below" width="820"></p>
+<p align="center"><img src="docs/images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, server details on the right, event log below" width="820"></p>
 
 VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
 
@@ -38,7 +38,11 @@ voxden-server import-ts3 ts3server.sqlitedb
 
 With `--apply` it takes over the channel tree, all groups with their members, all rights
 and bans by IP address. Everybody with a group gets a one-time key that gives them their
-old rights back. **[The whole move, step by step](docs/teamspeak-import.md)**
+old rights back.
+
+<p align="center"><img src="docs/images/rights.png" alt="The groups of an imported server and what they may do" width="820"></p>
+
+**[The whole move, step by step](docs/teamspeak-import.md)**
 
 ## Try it on one PC
 
@@ -131,6 +135,10 @@ The rights work like those of TeamSpeak 3 and have the same names:
 - Later layers override earlier ones: server groups, user, channel, channel group, user in
   this channel. *Skip* protects a value from the channel and its groups; *negate* makes the
   lowest value of several server groups count instead of the highest.
+
+Everything is done in the client: right-click a channel or a user, or open *Server > Groups
+and rights*. That window shows switches such as *Kick from the server*; *Advanced* shows every
+right with its number, skip, negate and grant. You only see what you may do.
 
 A ban is for the identity and, if wanted, the IP address. Anybody can make a new identity,
 so against strangers set a server password as well.

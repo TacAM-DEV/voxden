@@ -3,8 +3,8 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use voxden_core::room::Room;
-use voxden_proto::ChannelId;
+use voxden_core::room::{spacer, Room};
+use voxden_proto::{Channel, ChannelId};
 use voxden_remote::Action;
 
 use crate::{controller::Shared, settings::TalkMode, sounds::Sound};
@@ -72,21 +72,24 @@ pub fn perform(action: &Action, shared: &Shared) {
 /// The channel to switch to; `None` if there is none or we are already there.
 fn target(action: &Action, room: &Room) -> Option<ChannelId> {
     let mine = room.me()?.channel;
-    let count = room.channels.len();
     let here = room.channels.iter().position(|c| c.id == mine)?;
+    let (before, after) = room.channels.split_at(here);
+    // Past those that would stop the walk.
+    let is_open = |c: &&Channel| !c.has_password && spacer(c).is_none();
+    let mut others = after[1..].iter().chain(before).filter(is_open);
     let there = match action {
-        Action::NextChannel => (here + 1) % count,
-        Action::PreviousChannel => (here + count - 1) % count,
-        Action::Channel(name) => room.channels.iter().position(|c| c.name == *name)?,
-        _ => return None,
-    };
-    (there != here).then(|| room.channels[there].id)
+        Action::NextChannel => others.next(),
+        Action::PreviousChannel => others.next_back(),
+        Action::Channel(name) => room.channels.iter().find(|c| c.name == *name),
+        _ => None,
+    }?;
+    (there.id != mine).then_some(there.id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxden_proto::{Channel, User};
+    use voxden_proto::User;
 
     #[test]
     fn channel_targets() {
@@ -112,6 +115,9 @@ mod tests {
         assert_eq!(target(&Action::Channel("C".into()), &room), Some(30));
         assert_eq!(target(&Action::Channel("A".into()), &room), None);
         assert_eq!(target(&Action::Channel("X".into()), &room), None);
+        room.channels[1].has_password = true;
+        assert_eq!(target(&Action::NextChannel, &room), Some(30));
+        assert_eq!(target(&Action::Channel("B".into()), &room), Some(20));
         room.users[0].channel = 30;
         assert_eq!(target(&Action::NextChannel, &room), Some(10));
     }

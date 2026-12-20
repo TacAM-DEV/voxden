@@ -114,3 +114,56 @@ impl Room {
         self.users.iter_mut().find(|u| u.id == id)
     }
 }
+
+/// A top-level channel that only divides the list, named as in TeamSpeak 3: `[spacer]text`,
+/// with `l`, `c`, `r` (left, center, right) or `*` (fill the line) before "spacer" and
+/// anything after it to make the name unique.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spacer<'a> {
+    Left(&'a str),
+    Center(&'a str),
+    Right(&'a str),
+    Fill(&'a str),
+}
+
+pub fn spacer(channel: &Channel) -> Option<Spacer<'_>> {
+    if channel.parent != 0 {
+        return None;
+    }
+    let (tag, text) = channel.name.strip_prefix('[')?.split_once(']')?;
+    let (kind, _) = tag.split_once("spacer")?;
+    Some(match kind {
+        "c" => Spacer::Center(text),
+        "r" => Spacer::Right(text),
+        "*" => Spacer::Fill(text),
+        "" | "l" if ["---", "...", "___", "-.-", "-.."].contains(&text) => Spacer::Fill(text),
+        "" | "l" => Spacer::Left(text),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spacers() {
+        let kind = |name: &str, parent| {
+            let name = name.to_string();
+            let channel = Channel {
+                name,
+                parent,
+                ..Channel::default()
+            };
+            spacer(&channel).map(|s| format!("{s:?}"))
+        };
+        assert_eq!(kind("[cspacer]Games", 0).unwrap(), "Center(\"Games\")");
+        assert_eq!(kind("[*spacer12]=", 0).unwrap(), "Fill(\"=\")");
+        assert_eq!(kind("[spacer0]---", 0).unwrap(), "Fill(\"---\")");
+        assert_eq!(kind("[spacer1]", 0).unwrap(), "Left(\"\")");
+        for other in ["Games", "[xspacer]", "[clan] spacer", "spacer"] {
+            assert_eq!(kind(other, 0), None, "{other}");
+        }
+        assert_eq!(kind("[cspacer]Games", 5), None);
+    }
+}

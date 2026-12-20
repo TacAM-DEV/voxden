@@ -19,7 +19,9 @@ pub enum Sound {
     UserConnected,
     /// Somebody else left the server, from whatever channel.
     UserDisconnected,
-    /// You switched to another channel.
+    /// You were kicked out of the channel or from the server, or banned.
+    Kicked,
+    /// You switched to another channel, or somebody moved you.
     Switched,
     /// Somebody who was already on the server came into your channel.
     Joined,
@@ -42,7 +44,12 @@ impl Sound {
         let mine = room.me()?.channel;
         let channel_of = |id| room.users.iter().find(|u| u.id == id).map(|u| u.channel);
         let (from, to) = match msg {
-            ServerMsg::UserMoved { id, .. } if *id == room.my_id => return Some(Self::Switched),
+            ServerMsg::UserMoved { id, kicked, .. } if *id == room.my_id => {
+                return Some(match kicked {
+                    Some(_) => Self::Kicked,
+                    None => Self::Switched,
+                })
+            }
             ServerMsg::UserMoved { id, channel, .. } => (channel_of(*id), Some(*channel)),
             ServerMsg::UserJoined(_) => return Some(Self::UserConnected),
             ServerMsg::UserLeft { .. } => return Some(Self::UserDisconnected),
@@ -77,6 +84,7 @@ impl Sound {
             Self::Disconnected => &[440.0, 293.7, 220.0],
             Self::ConnectionLost => &[293.7, 207.7, 146.8],
             Self::Error => &[164.8, 164.8],
+            Self::Kicked => &[329.6, 220.0, 146.8, 146.8],
             Self::UserConnected => &[329.6, 329.6],
             Self::UserDisconnected => &[196.0, 196.0],
             Self::Switched => &[293.7, 440.0],
@@ -143,6 +151,13 @@ mod tests {
             kicked: None,
         };
         assert_eq!(sound(moved(1, 20)), Some(Sound::Switched));
+        let kicked = ServerMsg::UserMoved {
+            id: 1,
+            channel: 20,
+            by: Some("2".into()),
+            kicked: Some(String::new()),
+        };
+        assert_eq!(sound(kicked), Some(Sound::Kicked));
         assert_eq!(sound(moved(2, 20)), Some(Sound::Left));
         assert_eq!(sound(moved(3, 10)), Some(Sound::Joined));
         assert_eq!(sound(moved(3, 30)), None);
@@ -167,6 +182,7 @@ mod tests {
             Disconnected,
             ConnectionLost,
             Error,
+            Kicked,
             UserConnected,
             UserDisconnected,
             Switched,
@@ -184,7 +200,7 @@ mod tests {
             let samples = sound.samples();
             let same = |other: &Sound| other.samples() == samples;
             assert!(!all[i + 1..].iter().any(same), "{sound:?} is not unique");
-            assert!(samples.len() < SAMPLE_RATE as usize / 2);
+            assert!(samples.len() < SAMPLE_RATE as usize * 3 / 5);
             let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
             assert!((0.03..0.12).contains(&peak), "{sound:?}: {peak}");
             assert!(samples[0].abs() < 0.001 && samples.last().unwrap().abs() < 0.001);

@@ -74,6 +74,27 @@ struct Ts3Ban {
     until: u64,
 }
 
+/// Powers for managing groups and rights, and what asks for them.
+const MANAGING: &[(&str, &str)] = &[
+    ("i_group_modify_power", "i_group_needed_modify_power"),
+    (
+        "i_group_member_add_power",
+        "i_group_needed_member_add_power",
+    ),
+    (
+        "i_group_member_remove_power",
+        "i_group_needed_member_remove_power",
+    ),
+    (
+        "i_channel_permission_modify_power",
+        "i_channel_needed_permission_modify_power",
+    ),
+    (
+        "i_client_permission_modify_power",
+        "i_client_needed_permission_modify_power",
+    ),
+];
+
 /// What the file says about one virtual server.
 #[derive(Debug, Default)]
 pub struct Ts3 {
@@ -92,6 +113,11 @@ pub struct Ts3 {
     /// Person, group, channel (0 for server groups).
     members: Vec<(Id, GroupKind, Id, Id)>,
     rights: Vec<(Target, String, Value)>,
+    /// How many rights the file has.
+    right_count: usize,
+    /// The group that takes the place of the query admin, and how many rights only they
+    /// could manage.
+    heir: Option<(Id, usize)>,
     bans: Vec<Ts3Ban>,
 }
 
@@ -230,6 +256,8 @@ pub fn read(file: &Path, server: Option<i64>) -> Result<Ts3> {
     ts3.read_channels(&db, server)?;
     ts3.read_groups(&db, server)?;
     ts3.read_members_and_rights(&db, server)?;
+    ts3.right_count = ts3.rights.len();
+    ts3.replace_query_admin();
     let sql = "SELECT ban_ip, ban_uid, ban_name, ban_reason, ban_invoker_name, ban_timestamp,
         ban_length FROM bans WHERE server_id = ?1 OR server_id = 0 ORDER BY ban_id";
     ts3.bans = all(&db, sql, server, |r| {
@@ -481,6 +509,64 @@ impl Ts3 {
         Ok(())
     }
 
+    /// The query admin stands above all groups of a TeamSpeak server. Groups they made ask
+    /// for more power than anybody has, so nobody could ever change them in VoxDen. That
+    /// is why the strongest group gets to manage everything.
+    fn replace_query_admin(&mut self) {
+        let strongest = self
+            .rights
+            .iter()
+            .filter_map(|(target, name, value)| match target {
+                Target::Group(GroupKind::Server, id) if name == MANAGING[0].0 => {
+                    Some((value.value, std::cmp::Reverse(*id)))
+                }
+                _ => None,
+            })
+            .max();
+        let Some((power, std::cmp::Reverse(heir))) = strongest.filter(|(power, _)| *power > 0)
+        else {
+            return;
+        };
+        let on_heir = Target::Group(GroupKind::Server, heir);
+        let mut changed = 0;
+        let value = Value {
+            value: power,
+            ..Value::default()
+        };
+        let mut raise = |rights: &mut Vec<(Target, String, Value)>, name: &str| -> i32 {
+            let found = rights
+                .iter_mut()
+                .find(|(t, n, _)| *t == on_heir && n == name);
+            match found {
+                Some((_, _, v)) if v.value > 0 => return v.value,
+                Some((_, _, v)) => v.value = power,
+                None => rights.push((on_heir, name.into(), value)),
+            }
+            changed += 1;
+            power
+        };
+        let hand_out = raise(&mut self.rights, "i_permission_modify_power");
+        let mut limits = HashMap::new();
+        for (power, needed) in MANAGING {
+            limits.insert(needed.to_string(), raise(&mut self.rights, power));
+        }
+        for (name, _) in rights::KNOWN {
+            raise(&mut self.rights, &rights::grant_of(name));
+        }
+        for (target, name, value) in &mut self.rights {
+            let limit = match limits.get(name) {
+                Some(limit) => *limit,
+                None if *target == on_heir && rights::is_grant(name) => hand_out,
+                None => continue,
+            };
+            if value.value > limit {
+                value.value = limit;
+                changed += 1;
+            }
+        }
+        self.heir = Some((heir, changed));
+    }
+
     /// What will be taken over and what will not, for the admin to read first.
     pub fn report(&self) -> String {
         let mut out = String::new();
@@ -510,7 +596,7 @@ impl Ts3 {
             "  {:>6}  people with groups or rights of their own",
             self.people.len()
         ));
-        line(format!("  {:>6}  rights", self.rights.len()));
+        line(format!("  {:>6}  rights", self.right_count));
         line(format!("  {bans:>6}  bans by IP address"));
 
         let mut notes: Vec<String> = Vec::new();
@@ -526,6 +612,15 @@ impl Ts3 {
                 "The server had a password. VoxDen has its own one in voxden-server.toml: set it."
                     .into(),
             );
+        }
+        if let Some((heir, count)) = self.heir.filter(|(_, count)| *count > 0) {
+            let mut groups = self.groups.iter();
+            let group = groups.find(|g| g.kind == GroupKind::Server && g.id == heir);
+            let name = group.map_or("", |g| g.name.as_str());
+            notes.push(format!(
+                "Only the query admin could manage everything. VoxDen has none, so the group \
+                 \"{name}\" takes that place: {count} rights are adjusted for it."
+            ));
         }
         let other_bans = self.bans.len() - bans;
         if other_bans > 0 {
@@ -874,6 +969,7 @@ mod tests {
                 (1, 9, 0, 'b_channel_join_permanent', 1, 0, 0),
                 (1, 9, 0, 'i_channel_join_power', -1, 1, 0),
                 (1, 9, 0, 'i_icon_id', 4000000000, 0, 0),
+                (1, 9, 0, 'i_group_needed_modify_power', 100, 0, 0),
                 (1, 9, 0, 'b_client_use_channel_commander', 1, 0, 0),
                 (0, 3, 0, 'i_group_modify_power', 75, 0, 0);
              INSERT INTO perm_channel_groups {right} VALUES
@@ -912,6 +1008,7 @@ mod tests {
             "1 bans by IP",
             "until an admin sets a new one: B",
             "2 bans by name",
+            "\"Server Admin\" takes that place",
             "voxden-server.toml",
             "b_client_use_channel_commander",
         ] {
@@ -988,6 +1085,16 @@ mod tests {
         assert_eq!(rules.of(ann, Some(war.id), kick), 0);
         assert_eq!(rules.of(ben, Some(war.id), "i_client_move_power"), 20);
         assert_eq!(rules.of(ben, Some(a.id), "i_client_move_power"), 0);
+        // Made by the query admin, but not out of reach.
+        let clan = store.groups.iter().find(|g| g.name == "Clan").unwrap();
+        let needed = rules.needed(On::Group(clan.id), "i_group_needed_modify_power");
+        assert_eq!(needed, 75);
+        for name in ["i_permission_modify_power", "i_group_member_add_power"] {
+            assert_eq!(rules.of(me, None, name), 75, "{name}");
+            assert_eq!(rules.of(ben, None, name), 0, "{name}");
+        }
+        let grant = rights::grant_of("b_client_ban_create");
+        assert_eq!(rules.of(me, None, &grant), 75);
         let needed = rules.needed(On::Channel(b.id), "i_channel_needed_join_power");
         assert_eq!(needed, 50);
         assert_eq!(

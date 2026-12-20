@@ -9,12 +9,17 @@ use eframe::egui::{
     self, Align, Align2, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
     TextureHandle, Vec2,
 };
-use voxden_core::{identity::ClientIdentity, net::ConnectOptions, room::Room};
-use voxden_proto::{Channel, ChannelId, User, UserId, APP_NAME, MAX_NICK_CHARS};
+use voxden_core::{
+    identity::ClientIdentity,
+    net::ConnectOptions,
+    room::{spacer, Room, Spacer},
+};
+use voxden_proto::{Channel, ChannelId, GroupKind, User, UserId, APP_NAME, MAX_NICK_CHARS};
 use voxden_remote::Action;
 
 use crate::{
     actions,
+    admin::Admin,
     audio::{self, Direction},
     controller::{Controller, LogKind, Phase, Shared},
     hotkey::{self, Recorded, Recorder},
@@ -53,6 +58,7 @@ pub struct App {
     identity: Result<Arc<ClientIdentity>, String>,
     /// A file that was dropped on the window, until the user decides.
     dropped_identity: Option<(PathBuf, Arc<ClientIdentity>)>,
+    admin: Admin,
     logo: TextureHandle,
     selection: Selection,
     show_connect: bool,
@@ -107,6 +113,7 @@ impl App {
             password: String::new(),
             identity,
             dropped_identity: None,
+            admin: Admin::default(),
             logo: ctx.load_texture("logo", image, options),
             selection: Selection::Server,
             show_connect: true,
@@ -164,7 +171,7 @@ impl App {
         }
     }
 
-    fn menu_bar(&mut self, ui: &mut egui::Ui, idle: bool) {
+    fn menu_bar(&mut self, ui: &mut egui::Ui, idle: bool, online: bool, room: &Room) {
         let (muted, deafened) = (
             self.shared.muted.load(Relaxed),
             self.shared.deafened.load(Relaxed),
@@ -183,10 +190,20 @@ impl App {
                     self.controller.disconnect();
                     ui.close_menu();
                 }
+                let button = egui::Button::new("Use a key…");
+                if ui.add_enabled(online, button).clicked() {
+                    self.admin.use_key();
+                    ui.close_menu();
+                }
                 ui.separator();
                 if ui.button("Quit").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+            });
+            ui.add_enabled_ui(online, |ui| {
+                ui.menu_button("Server", |ui| {
+                    self.admin.server_menu(ui, &self.shared, room)
+                })
             });
             ui.menu_button("Self", |ui| {
                 if ui.selectable_label(muted, "Mute microphone").clicked() {
@@ -289,24 +306,47 @@ impl App {
         let mine = room.me().map(|u| u.channel);
         for channel in &room.channels {
             let indent = 18.0 * (room.depth(channel) + 1) as f32;
-            self.channel_row(ui, channel, mine == Some(channel.id), indent);
+            self.channel_row(ui, room, channel, mine == Some(channel.id), indent);
             for user in room.users_in(channel.id) {
                 self.user_row(ui, room, user, indent + 22.0);
             }
         }
     }
 
-    fn channel_row(&mut self, ui: &mut egui::Ui, channel: &Channel, mine: bool, indent: f32) {
+    fn channel_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        room: &Room,
+        channel: &Channel,
+        mine: bool,
+        indent: f32,
+    ) {
         let color = palette(ui).channel;
+        let mut text = channel.name.clone();
+        if channel.max_users != 0 {
+            let users = room.users_in(channel.id).count();
+            text += &format!("  ({users}/{})", channel.max_users);
+        }
+        let spacer = spacer(channel);
         let row = Row {
             indent,
-            text: &channel.name,
+            text: if spacer.is_some() { "" } else { &text },
             bold: false,
             selected: self.selection == Selection::Channel(channel.id),
-            marks: &[],
+            marks: if channel.has_password {
+                &[Icon::Lock]
+            } else {
+                &[]
+            },
         };
-        let paint = |p: &egui::Painter, r| icons::paint(p, r, Icon::Channel, color, None);
-        let response = tree_row(ui, row, paint);
+        let response = tree_row(ui, row, |p, r| {
+            if spacer.is_none() {
+                icons::paint(p, r, Icon::Channel, color, None);
+            }
+        });
+        if let Some(spacer) = spacer {
+            paint_spacer(ui, response.rect, spacer);
+        }
         if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::Channel(channel.id);
         }
@@ -319,13 +359,14 @@ impl App {
                 self.join(channel.id);
                 ui.close_menu();
             }
+            self.admin.channel_menu(ui, &self.shared, room, channel);
         });
     }
 
     fn user_row(&mut self, ui: &mut egui::Ui, room: &Room, user: &User, indent: f32) {
         let colors = palette(ui);
         let speaking = self.is_speaking(room, user.id);
-        let marks: &[Icon] = match (user.muted, user.deafened) {
+        let marks: &[Icon] = match (user.muted || !user.can_talk, user.deafened) {
             (true, true) => &[Icon::Microphone, Icon::Speaker],
             (true, false) => &[Icon::Microphone],
             (false, true) => &[Icon::Speaker],
@@ -351,10 +392,14 @@ impl App {
         if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::User(user.id);
         }
-        if user.id != room.my_id {
+        let me = user.id == room.my_id;
+        if !me || room.can("i_group_member_add_power") {
             response.context_menu(|ui| {
-                ui.label("Volume");
-                self.user_volume(ui, user);
+                if !me {
+                    ui.label("Volume");
+                    self.user_volume(ui, user);
+                }
+                self.admin.user_menu(ui, &self.shared, room, user);
             });
         }
     }
@@ -389,7 +434,29 @@ impl App {
                     return;
                 };
                 title(ui, &channel.name, "Channel");
-                facts(ui, &[("Users", room.users_in(id).count().to_string())]);
+                if !channel.topic.is_empty() {
+                    ui.label(&channel.topic);
+                    ui.add_space(4.0);
+                }
+                let mut users = room.users_in(id).count().to_string();
+                if channel.max_users != 0 {
+                    users += &format!(" of {} at most", channel.max_users);
+                }
+                let mut list = vec![("Users", users)];
+                if channel.has_password {
+                    list.push(("Password", "needed".into()));
+                }
+                if channel.needed_talk_power > 0 {
+                    list.push(("Talk power", channel.needed_talk_power.to_string()));
+                }
+                if channel.temporary {
+                    list.push(("Temporary", "gone when empty".into()));
+                }
+                facts(ui, &list);
+                if !channel.description.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(&channel.description);
+                }
                 if channel.echo {
                     ui.label("The server sends your voice back to you here, to test your sound.");
                 }
@@ -408,11 +475,26 @@ impl App {
                 let me = id == room.my_id;
                 title(ui, &user.nick, if me { "You" } else { "User" });
                 let on_off = |muted| if muted { "muted" } else { "on" }.to_string();
+                let names = |kind, ids: &[_]| {
+                    let all = room.groups.iter().filter(|g| g.kind == kind);
+                    let names =
+                        all.filter(|g| ids.contains(&g.id) || (ids.is_empty() && g.default));
+                    let names: Vec<&str> = names.map(|g| g.name.as_str()).collect();
+                    names.join(", ")
+                };
+                let microphone = if user.can_talk {
+                    on_off(user.muted)
+                } else {
+                    "may not talk in this channel".into()
+                };
+                let channel_group = user.channel_group.as_slice();
                 facts(
                     ui,
                     &[
                         ("Channel", channel_name(user.channel).to_string()),
-                        ("Microphone", on_off(user.muted)),
+                        ("Server groups", names(GroupKind::Server, &user.groups)),
+                        ("Channel group", names(GroupKind::Channel, channel_group)),
+                        ("Microphone", microphone),
                         ("Speakers", on_off(user.deafened)),
                         ("Identity", short_uid(&user.uid)),
                     ],
@@ -536,6 +618,9 @@ impl App {
                     TalkMode::VoiceActivation => "Voice activation".into(),
                 };
                 ui.label(RichText::new(hint).color(colors.dim));
+                if room.me().is_some_and(|me| !me.can_talk) {
+                    ui.colored_label(colors.warning, "You may not talk in this channel");
+                }
             });
         });
         self.shared.talk_button.store(talking, Relaxed);
@@ -963,6 +1048,7 @@ impl eframe::App for App {
         if !online {
             // The numbers belong to one connection.
             self.selection = Selection::Server;
+            self.admin.close();
             self.shared.talk_button.store(false, Relaxed);
         }
         if let Some(mode) = self.shared.new_talk_mode.lock().unwrap().take() {
@@ -977,7 +1063,7 @@ impl eframe::App for App {
         self.shared.typing.store(typing, Relaxed);
         let room = self.shared.room.lock().unwrap().clone();
 
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, idle));
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, idle, online, &room));
         egui::TopBottomPanel::top("tools")
             .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
             .show(ctx, |ui| self.tool_bar(ui, idle));
@@ -1044,6 +1130,9 @@ impl eframe::App for App {
                 .show(ctx, |ui| self.settings_panel(ui));
             self.show_settings = open;
         }
+        if online {
+            self.admin.show(ctx, &self.shared, &room);
+        }
         if self.show_about {
             self.about_dialog(ctx);
         }
@@ -1088,7 +1177,7 @@ fn open_folder(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {
+pub fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {
     let frame = Frame::window(&ctx.style());
     egui::Modal::new(id.into()).frame(frame)
 }
@@ -1125,7 +1214,7 @@ struct Row<'a> {
     text: &'a str,
     bold: bool,
     selected: bool,
-    /// Crossed-out icons after the text.
+    /// Icons after the text, crossed out except for the lock.
     marks: &'a [Icon],
 }
 
@@ -1166,9 +1255,34 @@ fn tree_row(
     let colors = palette(ui);
     for (i, icon) in row.marks.iter().enumerate() {
         let x = text.right() - left.x + 16.0 + i as f32 * 20.0;
-        icons::paint(&painter, square(x), *icon, colors.dim, Some(colors.error));
+        let slash = (*icon != Icon::Lock).then_some(colors.error);
+        icons::paint(&painter, square(x), *icon, colors.dim, slash);
     }
     response
+}
+
+fn paint_spacer(ui: &egui::Ui, rect: Rect, spacer: Spacer) {
+    let font = FontId::proportional(14.0);
+    let painter = ui.painter_at(rect);
+    let inner = rect.shrink2(Vec2::new(6.0, 0.0));
+    let (at, align, text) = match spacer {
+        Spacer::Left(t) => (inner.left_center(), Align2::LEFT_CENTER, t.to_string()),
+        Spacer::Center(t) => (inner.center(), Align2::CENTER_CENTER, t.to_string()),
+        Spacer::Right(t) => (inner.right_center(), Align2::RIGHT_CENTER, t.to_string()),
+        Spacer::Fill(t) => {
+            let width = painter
+                .layout_no_wrap(t.into(), font.clone(), palette(ui).dim)
+                .size()
+                .x;
+            let count = if width >= 1.0 {
+                (inner.width() / width).ceil() as usize
+            } else {
+                0
+            };
+            (inner.left_center(), Align2::LEFT_CENTER, t.repeat(count))
+        }
+    };
+    painter.text(at, align, text, font, palette(ui).dim);
 }
 
 fn title(ui: &mut egui::Ui, text: &str, kind: &str) {

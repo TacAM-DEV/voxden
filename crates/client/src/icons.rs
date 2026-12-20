@@ -13,6 +13,7 @@ pub enum Icon {
     Settings,
     Server,
     Channel,
+    Lock,
 }
 
 /// Draws `icon` into the square `rect`. `slash` crosses it out in that color.
@@ -75,6 +76,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32, slash: Option<
             let tail = vec![at(0.25, 0.66), at(0.55, 0.66), at(0.25, 0.93)];
             p.add(Shape::convex_polygon(tail, color, Stroke::NONE));
         }
+        Icon::Lock => {}
+    }
+    if icon == Icon::Lock {
+        p.rect_filled(area(0.2, 0.45, 0.8, 0.9), size * 0.08, color);
+        arc(0.5, 0.42, 0.2, PI, TAU);
+        line(vec![at(0.3, 0.42), at(0.3, 0.5)]);
+        line(vec![at(0.7, 0.42), at(0.7, 0.5)]);
     }
     let slash = slash.or((icon == Icon::Disconnect).then_some(color));
     if let Some(color) = slash {

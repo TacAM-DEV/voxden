@@ -9,6 +9,10 @@ On the first start it prints a one-time key. Enter it in the client under
 Connection > Use a key to become the first admin. "voxden-server admin-key"
 prints a new one.
 
+Moving from TeamSpeak 3? This shows what can be taken over, without changing anything:
+  voxden-server import-ts3 ts3server.sqlitedb
+All steps: https://github.com/TacAM-DEV/voxden/blob/main/docs/teamspeak-import.md
+
 Set a password in voxden-server.toml and restart the server before others
 can reach it. Give your users the address, the password and the fingerprint
 that the server prints when it starts.

@@ -6,6 +6,7 @@ mod config;
 mod hub;
 mod rights;
 pub mod store;
+pub mod ts3;
 
 use std::{
     net::SocketAddr,

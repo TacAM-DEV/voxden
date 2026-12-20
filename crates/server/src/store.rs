@@ -261,14 +261,8 @@ pub fn make_key(dir: &Path, person: Option<&str>) -> Result<(String, String)> {
     let tx = db.transaction()?;
     let result = match person {
         None => {
-            // The group that can do most, however it is called.
-            let sql = "SELECT g.id, g.name FROM groups g
-                JOIN rights r ON r.layer = 0 AND r.a = g.id AND r.name = 'i_group_modify_power'
-                WHERE g.channel = 0 ORDER BY r.value DESC, g.id LIMIT 1";
-            let found = tx.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)));
-            let (group, name): (GroupId, String) = found
-                .optional()?
-                .context("there is no group that may change groups")?;
+            let found = strongest_group(&tx)?;
+            let (group, name) = found.context("there is no group that may change groups")?;
             (
                 format!("the group \"{name}\""),
                 new_key(&tx, KeyFor::Group(group))?,
@@ -597,6 +591,15 @@ pub fn set_password(tx: &Transaction, channel: ChannelId, password: &str) -> Res
     Ok(())
 }
 
+/// Closes it with a password nobody knows, until an admin sets another one.
+pub fn lock_channel(tx: &Transaction, channel: ChannelId) -> Result<()> {
+    let mut random = vec![0u8; SALT + 32];
+    rand::fill(&mut random).ok().context("no random numbers")?;
+    let sql = "UPDATE channels SET password = ?2 WHERE id = ?1";
+    tx.execute(sql, params![channel, random])?;
+    Ok(())
+}
+
 /// With all channels inside of it.
 pub fn delete_channel(tx: &Transaction, id: ChannelId) -> Result<()> {
     let mut children = tx.prepare_cached("SELECT id FROM channels WHERE parent = ?1")?;
@@ -611,6 +614,15 @@ pub fn delete_channel(tx: &Transaction, id: ChannelId) -> Result<()> {
     let sql = "DELETE FROM rights WHERE (layer = 1 AND a = ?1) OR (layer = 3 AND b = ?1)";
     tx.execute(sql, [id])?;
     Ok(())
+}
+
+/// The group that can do most, however it is called.
+pub fn strongest_group(tx: &Transaction) -> Result<Option<(GroupId, String)>> {
+    let sql = "SELECT g.id, g.name FROM groups g
+        JOIN rights r ON r.layer = 0 AND r.a = g.id AND r.name = 'i_group_modify_power'
+        WHERE g.channel = 0 AND r.value > 0 ORDER BY r.value DESC, g.id LIMIT 1";
+    let found = tx.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)));
+    Ok(found.optional()?)
 }
 
 pub enum KeyFor {

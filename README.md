@@ -5,6 +5,9 @@
 Self-hosted voice chat for small groups, written in Rust: one server, one small
 desktop client. **Status: first prototype (0.1.0).**
 
+- **[Takes over your TeamSpeak 3 server](#move-from-teamspeak-3)**: channels, groups,
+  members, rights and bans
+- Groups and rights like in TeamSpeak 3
 - Channels, push to talk or voice activation
 - Hotkeys that work while a game has the focus
 - Stream Deck plugin whose keys show the state
@@ -23,6 +26,19 @@ desktop client. **Status: first prototype (0.1.0).**
 <p align="center"><img src="docs/images/client.png" alt="The VoxDen client: server tree on the left, server details on the right, event log below" width="820"></p>
 
 VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
+
+## Move from TeamSpeak 3
+
+Copy `ts3server.sqlitedb` from your TeamSpeak 3 server and look at what VoxDen can take
+over. This only prints a report:
+
+```
+voxden-server import-ts3 ts3server.sqlitedb
+```
+
+With `--apply` it takes over the channel tree, all groups with their members, all rights
+and bans by IP address. Everybody with a group gets a one-time key that gives them their
+old rights back. **[The whole move, step by step](docs/teamspeak-import.md)**
 
 ## Try it on one PC
 

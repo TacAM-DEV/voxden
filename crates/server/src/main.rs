@@ -6,7 +6,7 @@ use tracing_subscriber::EnvFilter;
 use voxden_proto::APP_NAME;
 use voxden_server::{
     store::{self, Store},
-    Config, Identity, Server,
+    ts3, Config, Identity, Server,
 };
 
 const USAGE: &str = "Usage: voxden-server [DATA_DIR] [COMMAND]
@@ -16,19 +16,28 @@ voxden-server.toml, voxden.db, cert.der and key.der; missing files are created.
 
 Commands:
   admin-key          prints a one-time key that makes its user an admin
-  member-key NAME    prints a new key for a member of an imported server";
+  member-key NAME    prints a new key for a member of an imported server
+  import-ts3 FILE [--server ID] [--apply]
+                     shows what can be taken over from a TeamSpeak 3 server;
+                     FILE is a copy of its ts3server.sqlitedb. With --apply
+                     it replaces the channels, groups and rights in DATA_DIR.";
 
 #[derive(Debug, PartialEq)]
 enum Command {
     Run,
     AdminKey,
     MemberKey(String),
+    ImportTs3 {
+        file: PathBuf,
+        server: Option<i64>,
+        apply: bool,
+    },
     Help,
 }
 
 /// `None` if it makes no sense.
 fn parse(args: &[&str]) -> Option<(PathBuf, Command)> {
-    const COMMANDS: &[&str] = &["admin-key", "member-key"];
+    const COMMANDS: &[&str] = &["admin-key", "member-key", "import-ts3"];
     let (dir, rest) = match args {
         [dir, rest @ ..] if !dir.starts_with('-') && !COMMANDS.contains(dir) => (*dir, rest),
         _ => (".", args),
@@ -38,6 +47,23 @@ fn parse(args: &[&str]) -> Option<(PathBuf, Command)> {
         ["--help" | "-h"] => Command::Help,
         ["admin-key"] => Command::AdminKey,
         ["member-key", name] => Command::MemberKey(name.to_string()),
+        ["import-ts3", options @ ..] => {
+            let (mut file, mut server, mut apply) = (None, None, false);
+            let mut options = options.iter();
+            while let Some(option) = options.next() {
+                match *option {
+                    "--apply" => apply = true,
+                    "--server" => server = Some(options.next()?.parse().ok()?),
+                    path if file.is_none() && !path.starts_with('-') => file = Some(path.into()),
+                    _ => return None,
+                }
+            }
+            Command::ImportTs3 {
+                file: file?,
+                server,
+                apply,
+            }
+        }
         _ => return None,
     };
     Some((dir.into(), command))
@@ -54,6 +80,11 @@ async fn main() -> Result<()> {
         Command::Run => run(&dir).await,
         Command::AdminKey => print_key(&dir, None),
         Command::MemberKey(name) => print_key(&dir, Some(&name)),
+        Command::ImportTs3 {
+            file,
+            server,
+            apply,
+        } => import(&dir, &file, server, apply),
         Command::Help => {
             println!("{USAGE}");
             Ok(())
@@ -65,6 +96,30 @@ fn print_key(dir: &Path, person: Option<&str>) -> Result<()> {
     let (what, key) = store::make_key(dir, person)?;
     println!("Key for {what}, works once: {key}");
     println!("Enter it in the client under Connection > Use a key.");
+    Ok(())
+}
+
+fn import(dir: &Path, file: &Path, server: Option<i64>, apply: bool) -> Result<()> {
+    let ts3 = ts3::read(file, server)?;
+    println!("{}", ts3.report());
+    if !apply {
+        println!("Nothing has been changed. Add --apply to take it over.");
+        return Ok(());
+    }
+    let config = Config::load_or_create(dir)?;
+    let is_new = !dir.join(store::DB_FILE).exists();
+    let mut store = Store::open(dir, &config.first_channels())?;
+    if !is_new {
+        let backup = store::backup(&store, dir)?;
+        println!("What VoxDen had before is saved in {}.", backup.display());
+    }
+    let keys = ts3.apply(&mut store)?;
+    let path = ts3::write_keys(dir, &keys)?;
+    println!(
+        "Done. The keys for you and all members are in {}.",
+        path.display()
+    );
+    println!("Hand them out in private, then delete the file.");
     Ok(())
 }
 
@@ -139,6 +194,21 @@ mod tests {
             parsed(&["member-key", "Ann"]),
             Some((".".into(), Command::MemberKey("Ann".into())))
         );
+        let import = |apply, server| Command::ImportTs3 {
+            file: "ts.db".into(),
+            server,
+            apply,
+        };
+        assert_eq!(
+            parsed(&["import-ts3", "ts.db"]),
+            Some((".".into(), import(false, None)))
+        );
+        assert_eq!(
+            parsed(&["/data", "import-ts3", "--server", "2", "ts.db", "--apply"]),
+            Some(("/data".into(), import(true, Some(2))))
+        );
+        assert_eq!(parsed(&["import-ts3"]), None);
+        assert_eq!(parsed(&["import-ts3", "a", "b"]), None);
         assert_eq!(parsed(&["-h"]), Some((".".into(), Command::Help)));
         assert_eq!(parsed(&["/data", "nonsense"]), None);
         assert_eq!(parsed(&["--nonsense"]), None);

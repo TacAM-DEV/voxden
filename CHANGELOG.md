@@ -5,6 +5,11 @@
 **Server and clients have to be updated together:** 0.1.0 and 0.2.0 cannot connect to
 each other.
 
+**A TeamSpeak 3 server can move to VoxDen.** `voxden-server import-ts3 ts3server.sqlitedb`
+shows what can be taken over: channels, groups, members, rights and bans. With `--apply`
+it does so and writes a one-time key for everybody with a group. See
+`docs/teamspeak-import.md`.
+
 Everybody has an identity: a key pair that the client makes on the first start, without
 an account. Servers know people by it, also after a change of the nickname. *Settings >
 Identity* shows it and explains how to keep a copy and use it on another PC. The volume

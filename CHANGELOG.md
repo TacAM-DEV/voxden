@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0 – not released yet
+
+Works with servers and clients of 0.2 and 0.3.
+
+- Profile pictures. The client makes them small and removes hidden data such as the place of
+  a photo; the server keeps them.
+- The version and system of every user, and how long they have been connected.
+- Connection details: idle time, ping, packet loss, traffic and, with the right for it, the
+  IP address.
+- The rights of TeamSpeak 3 for these work.
+
+For the server: at the first start it adds the new rights to the groups and keeps a copy of
+the old file as `voxden-before-0.4.0-….db`. Rights that came from TeamSpeak 3 stay as they
+were and start to work. An older server cannot read the new file; to go back, use the copy.
+
 ## 0.3.0 – 2026-12-20
 
 **Server and clients can be updated one after the other** from now on: this version also works

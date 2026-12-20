@@ -2,7 +2,7 @@ VoxDen @VERSION@ - voice chat server
 
 Start voxden-server in a folder of its own. It creates there
   voxden-server.toml   name, password and user limit
-  voxden.db            channels, groups, rights and bans
+  voxden.db            channels, groups, rights, bans and profile pictures
   cert.der, key.der    the identity of the server; keep key.der secret
 
 On the first start it prints a one-time key. Enter it in the client under

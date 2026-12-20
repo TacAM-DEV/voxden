@@ -19,12 +19,21 @@ pub struct Room {
     pub away: HashMap<UserId, String>,
     /// Whose client is too old for messages.
     pub cannot_chat: HashSet<UserId>,
+    /// The program of every user: version and system, which can be empty.
+    pub about: HashMap<UserId, (String, String)>,
+    /// The hash of the profile picture of those who have one.
+    pub avatars: HashMap<UserId, String>,
 }
 
 impl Room {
     /// Whether the server has messages, poking and being away.
     pub fn has_chat(&self) -> bool {
         self.protocol >= 3
+    }
+
+    /// Whether the server has profile pictures and details about connections.
+    pub fn has_profiles(&self) -> bool {
+        self.protocol >= 4
     }
 
     pub fn me(&self) -> Option<&User> {
@@ -86,8 +95,7 @@ impl Room {
                     groups,
                     users,
                     my_rights,
-                    away: HashMap::new(),
-                    cannot_chat: HashSet::new(),
+                    ..Self::default()
                 };
             }
             ServerMsg::UserJoined(user) => self.users.push(user),
@@ -95,11 +103,26 @@ impl Room {
                 self.users.retain(|u| u.id != id);
                 self.away.remove(&id);
                 self.cannot_chat.remove(&id);
+                self.about.remove(&id);
+                self.avatars.remove(&id);
             }
             ServerMsg::Away { id, text } => {
                 match text {
                     Some(text) => self.away.insert(id, text),
                     None => self.away.remove(&id),
+                };
+            }
+            ServerMsg::About {
+                id,
+                version,
+                system,
+            } => {
+                self.about.insert(id, (version, system));
+            }
+            ServerMsg::HasAvatar { id, hash } => {
+                match hash {
+                    Some(hash) => self.avatars.insert(id, hash),
+                    None => self.avatars.remove(&id),
                 };
             }
             ServerMsg::CannotChat(id) => {
@@ -137,7 +160,9 @@ impl Room {
             | ServerMsg::Notice { .. }
             | ServerMsg::Said { .. }
             | ServerMsg::NotSaid { .. }
-            | ServerMsg::Poked { .. } => {}
+            | ServerMsg::Poked { .. }
+            | ServerMsg::Avatar { .. }
+            | ServerMsg::Stats(..) => {}
         }
         self.users.sort_by_key(|u| u.nick.to_lowercase());
     }

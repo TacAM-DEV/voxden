@@ -13,11 +13,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const APP_NAME: &str = "VoxDen";
 /// The newest protocol this program speaks.
 ///
-/// Messages of a released protocol never change; `tests/protocol_2.rs` watches over that.
+/// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 3;
-/// The oldest one it still speaks: that of the version before, so that servers and clients
-/// can be updated one after the other.
+pub const PROTOCOL: u8 = 4;
+/// The oldest one it still speaks, at least that of the version before, so that servers and
+/// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
 pub const DEFAULT_PORT: u16 = 9990;
 
@@ -32,6 +32,8 @@ pub const MAX_TOPIC_CHARS: usize = 255;
 pub const MAX_DESCRIPTION_CHARS: usize = 8192;
 pub const MAX_CHAT_CHARS: usize = 1024;
 pub const MAX_AWAY_CHARS: usize = 80;
+/// A profile picture as a file. It has to fit into `MAX_CLIENT_MSG`.
+pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
 /// What a server accepts from a client, even from one that has not logged in.
 pub const MAX_CLIENT_MSG: usize = 64 * 1024;
 /// What a client accepts from its server: all channels with their descriptions.
@@ -156,6 +158,28 @@ pub enum ChatTo {
     User(UserId),
 }
 
+/// One direction of a connection since it began, as the server counted it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traffic {
+    pub packets: u64,
+    pub bytes: u64,
+    /// Packets that were lost, in hundredths of a percent.
+    pub loss: u32,
+}
+
+/// What the server knows about the connection of a user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stats {
+    pub connected_seconds: u64,
+    /// Since the user talked or did something.
+    pub idle_seconds: u64,
+    pub ping_ms: u32,
+    pub from_user: Traffic,
+    pub to_user: Traffic,
+    /// Only for those who may see it.
+    pub address: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
     Hello {
@@ -226,6 +250,18 @@ pub enum ClientMsg {
     },
     /// `None` = back again.
     SetAway(Option<String>),
+    // Since protocol 4.
+    /// The program of the sender, once after logging in.
+    About {
+        version: String,
+        system: String,
+    },
+    /// A small PNG or JPEG file, `None` removes it.
+    SetAvatar(Option<Vec<u8>>),
+    GetAvatar(UserId),
+    /// Removes the picture of somebody else.
+    DeleteAvatar(UserId),
+    GetStats(UserId),
 }
 
 impl ClientMsg {
@@ -233,6 +269,11 @@ impl ClientMsg {
     pub fn since(&self) -> u8 {
         match self {
             Self::Say { .. } | Self::Poke { .. } | Self::SetAway(_) => 3,
+            Self::About { .. }
+            | Self::SetAvatar(_)
+            | Self::GetAvatar(_)
+            | Self::DeleteAvatar(_)
+            | Self::GetStats(_) => 4,
             _ => 2,
         }
     }
@@ -317,6 +358,23 @@ pub enum ServerMsg {
     },
     /// This user has an old client, which cannot show messages.
     CannotChat(UserId),
+    // Since protocol 4.
+    /// What program a user has. `system` is empty if it is not known.
+    About {
+        id: UserId,
+        version: String,
+        system: String,
+    },
+    /// Names the profile picture of a user by its hash, to be fetched when it is needed.
+    HasAvatar {
+        id: UserId,
+        hash: Option<String>,
+    },
+    Avatar {
+        hash: String,
+        data: Vec<u8>,
+    },
+    Stats(UserId, Stats),
 }
 
 impl ServerMsg {
@@ -328,6 +386,9 @@ impl ServerMsg {
             | Self::Poked { .. }
             | Self::Away { .. }
             | Self::CannotChat(_) => 3,
+            Self::About { .. } | Self::HasAvatar { .. } | Self::Avatar { .. } | Self::Stats(..) => {
+                4
+            }
             _ => 2,
         }
     }
@@ -471,9 +532,26 @@ pub fn clean_chat(raw: &str, max_chars: usize) -> String {
     clean_line(&text, max_chars)
 }
 
+/// Whether the file looks like a picture that clients show. Nothing is decoded.
+pub fn is_avatar(data: &[u8]) -> bool {
+    let is_picture = data.starts_with(b"\x89PNG\r\n\x1a\n") || data.starts_with(b"\xff\xd8\xff");
+    is_picture && data.len() <= MAX_AVATAR_BYTES
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_largest_picture_fits_into_a_message() {
+        let msg = ClientMsg::SetAvatar(Some(vec![255; MAX_AVATAR_BYTES]));
+        assert!(postcard::to_stdvec(&msg).unwrap().len() <= MAX_CLIENT_MSG);
+        assert!(is_avatar(b"\xff\xd8\xff\xe0"));
+        assert!(!is_avatar(b"<svg>"));
+        let mut large = vec![0; MAX_AVATAR_BYTES + 1];
+        large[..3].copy_from_slice(b"\xff\xd8\xff");
+        assert!(!is_avatar(&large));
+    }
 
     #[test]
     fn voice_round_trip() {

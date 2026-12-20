@@ -9,6 +9,7 @@ mod controller;
 mod hotkey;
 mod icons;
 mod keys;
+mod profile;
 mod remote;
 mod settings;
 mod sounds;

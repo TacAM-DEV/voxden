@@ -188,6 +188,22 @@ const SWITCHES: &[(&str, &[Switch])] = &[
     (
         "Users",
         &[
+            switch(
+                "Have a profile picture",
+                &["i_client_max_avatar_filesize"],
+                &[],
+            ),
+            switch(
+                "Remove pictures of others",
+                &["b_client_avatar_delete_other"],
+                &[],
+            ),
+            switch("See connection details", &["b_client_info_view"], &[]),
+            switch(
+                "See IP addresses",
+                &["b_client_remoteaddress_view"],
+                &["b_client_info_view"],
+            ),
             switch("Move users", &["i_client_move_power"], &[]),
             switch(
                 "Kick out of the channel",
@@ -269,6 +285,10 @@ fn value_when_on(values: &HashMap<String, Value>, name: &str, mine: i32) -> i32 
     }
     if name == "i_client_ban_max_bantime" {
         return -1;
+    }
+    if name == "i_client_max_avatar_filesize" {
+        // What TeamSpeak 3 gives its groups.
+        return 200_000;
     }
     // As strong as the group is otherwise, so that equals can act on each other.
     let strongest = values
@@ -486,6 +506,11 @@ impl Admin {
             }
             clicked
         };
+        let has_picture = !me && room.avatars.contains_key(&user.id);
+        let may_remove = has_picture && room.can("b_client_avatar_delete_other");
+        if item(may_remove, "Remove the profile picture") {
+            shared.send(ClientMsg::DeleteAvatar(user.id));
+        }
         let kick = |from_server| Dialog::Kick {
             user: user.id,
             nick: user.nick.clone(),

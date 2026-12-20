@@ -114,6 +114,19 @@ pub const KNOWN: &[(&str, &str)] = &[
         "i_client_needed_poke_power",
         "Power needed to poke this user",
     ),
+    (
+        "i_client_max_avatar_filesize",
+        "Largest profile picture in bytes (0: none, -1: no limit)",
+    ),
+    (
+        "b_client_avatar_delete_other",
+        "Remove the profile pictures of others",
+    ),
+    ("b_client_info_view", "See the connection details of others"),
+    (
+        "b_client_remoteaddress_view",
+        "See the IP addresses of others",
+    ),
     ("i_client_move_power", "Power to move users"),
     (
         "i_client_needed_move_power",

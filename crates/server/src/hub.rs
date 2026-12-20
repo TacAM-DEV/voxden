@@ -5,6 +5,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{Mutex, MutexGuard},
+    time::Instant,
 };
 
 use anyhow::Result;
@@ -12,10 +13,10 @@ use quinn::{Connection, VarInt};
 use tokio::sync::mpsc;
 use tracing::{error, info};
 use voxden_proto::{
-    clean_chat, clean_line, clean_nick, rights, Ban, Channel, ChannelId, ChannelSpec, ChatTo,
-    ClientMsg, Group, GroupId, GroupKind, LeftWhy, RejectReason, RightsOf, ServerMsg, Uid, User,
-    UserId, Value, VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS,
-    MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+    clean_chat, clean_line, clean_nick, is_avatar, rights, Ban, Channel, ChannelId, ChannelSpec,
+    ChatTo, ClientMsg, Group, GroupId, GroupKind, LeftWhy, RejectReason, RightsOf, ServerMsg,
+    Stats, Traffic, Uid, User, UserId, Value, VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS,
+    MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
 };
 
 use crate::{
@@ -29,6 +30,41 @@ const CONTROL_QUEUE: usize = 256;
 const MAX_CHANNELS: usize = 1000;
 const MAX_GROUPS: usize = 200;
 const MAX_REASON_CHARS: usize = 200;
+const MAX_ABOUT_CHARS: usize = 32;
+
+/// Counts the gaps between the numbers of voice packets.
+#[derive(Default)]
+struct VoiceCount {
+    next: Option<u32>,
+    received: u64,
+    lost: u64,
+}
+
+impl VoiceCount {
+    fn packet(&mut self, seq: u32) {
+        self.received += 1;
+        let ahead = self.next.map_or(0, |next| seq.wrapping_sub(next));
+        match ahead {
+            // A larger jump is a new start, not a loss.
+            0..=500 => self.lost += u64::from(ahead),
+            // Only late: it was counted as lost before.
+            _ if ahead > u32::MAX - 500 => {
+                self.lost = self.lost.saturating_sub(1);
+                return;
+            }
+            _ => {}
+        }
+        self.next = Some(seq.wrapping_add(1));
+    }
+}
+
+/// In hundredths of a percent.
+fn loss(lost: u64, all: u64) -> u32 {
+    if all == 0 {
+        return 0;
+    }
+    (lost.min(all) * 10_000 / all) as u32
+}
 
 struct Client {
     user: User,
@@ -42,9 +78,25 @@ struct Client {
     /// Against floods of messages and pokes. Nobody is thrown out for it.
     chat_limit: RateLimit,
     poke_limit: RateLimit,
+    avatar_limit: RateLimit,
+    /// Version and system, empty until the client tells them.
+    about: (String, String),
+    since: Instant,
+    /// When the user talked or did something.
+    active: Instant,
+    voice: VoiceCount,
 }
 
 impl Client {
+    fn about(&self) -> ServerMsg {
+        let (version, system) = self.about.clone();
+        ServerMsg::About {
+            id: self.user.id,
+            version,
+            system,
+        }
+    }
+
     fn can_chat(&self) -> bool {
         self.protocol >= 3
     }
@@ -206,6 +258,51 @@ impl State {
             ChatTo::User(user) => [id, user].contains(&c.user.id),
         }) {
             client.send(msg.clone());
+        }
+        Ok(())
+    }
+
+    fn stats(&self, id: UserId, target: UserId) -> Answer {
+        let at = Some(self.user(target)?.channel);
+        let may = |name| id == target || self.right(id, at, name) != 0;
+        if !may("b_client_info_view") {
+            // Clients ask again and again, so do not fill their log.
+            return Err(Refusal::Done);
+        }
+        let client = &self.clients[&target];
+        let conn = client.conn.stats();
+        let voice = &client.voice;
+        let stats = Stats {
+            connected_seconds: client.since.elapsed().as_secs(),
+            idle_seconds: client.active.elapsed().as_secs(),
+            ping_ms: conn.path.rtt.as_millis() as u32,
+            from_user: Traffic {
+                packets: conn.udp_rx.datagrams,
+                bytes: conn.udp_rx.bytes,
+                loss: loss(voice.lost, voice.received + voice.lost),
+            },
+            to_user: Traffic {
+                packets: conn.udp_tx.datagrams,
+                bytes: conn.udp_tx.bytes,
+                loss: loss(conn.path.lost_packets, conn.path.sent_packets),
+            },
+            address: may("b_client_remoteaddress_view").then(|| client.ip.to_string()),
+        };
+        self.clients[&id].send(ServerMsg::Stats(target, stats));
+        Err(Refusal::Done)
+    }
+
+    fn set_avatar(&mut self, uid: &Uid, data: Option<&[u8]>) -> Answer {
+        if !self.store.set_avatar(uid, data)? {
+            return Err("the server has no room for more pictures".into());
+        }
+        let hash = self.store.avatars.get(uid);
+        // The same person can be connected several times.
+        for client in self.clients.values().filter(|c| c.user.uid == *uid) {
+            self.broadcast(ServerMsg::HasAvatar {
+                id: client.user.id,
+                hash: hash.cloned(),
+            });
         }
         Ok(())
     }
@@ -1029,6 +1126,57 @@ impl State {
                 }
                 return Err(Refusal::Done);
             }
+            ClientMsg::About { version, system } => {
+                let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+                // Once is enough.
+                if client.about.0.is_empty() {
+                    let clean = |text: &str| clean_chat(text, MAX_ABOUT_CHARS);
+                    client.about = (clean(&version), clean(&system));
+                    let about = client.about();
+                    self.broadcast(about);
+                }
+                return Err(Refusal::Done);
+            }
+            ClientMsg::SetAvatar(data) => {
+                let user = self.user(id)?.clone();
+                if let Some(data) = &data {
+                    let largest = self.right(id, None, "i_client_max_avatar_filesize");
+                    if largest == 0 {
+                        return Err(NO_RIGHT.into());
+                    }
+                    if largest > 0 && data.len() > largest as usize {
+                        return Err(Refusal::Text(format!(
+                            "your picture can have {largest} bytes at most"
+                        )));
+                    }
+                    if !is_avatar(data) {
+                        return Err("this is not a picture the server takes".into());
+                    }
+                    let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+                    if !client.avatar_limit.allow() {
+                        return Err(TOO_FAST.into());
+                    }
+                }
+                self.set_avatar(&user.uid, data.as_deref())?;
+                return Err(Refusal::Done);
+            }
+            ClientMsg::DeleteAvatar(user) => {
+                let at = Some(self.user(user)?.channel);
+                self.has(id, at, "b_client_avatar_delete_other")?;
+                let user = self.user(user)?.clone();
+                self.set_avatar(&user.uid, None)?;
+                let by = &self.user(id)?.nick;
+                info!(%by, nick = %user.nick, "picture removed");
+                return Err(Refusal::Done);
+            }
+            ClientMsg::GetAvatar(user) => {
+                let uid = &self.user(user)?.uid;
+                if let Some((hash, data)) = self.store.avatar(uid)? {
+                    self.clients[&id].send(ServerMsg::Avatar { hash, data });
+                }
+                return Err(Refusal::Done);
+            }
+            ClientMsg::GetStats(user) => self.stats(id, user)?,
             ClientMsg::KickFromChannel { user, reason } => {
                 self.beats_user(
                     id,
@@ -1275,7 +1423,23 @@ impl Hub {
             away: None,
             chat_limit: RateLimit::new(1.0, 8.0),
             poke_limit: RateLimit::new(0.2, 3.0),
+            avatar_limit: RateLimit::new(0.1, 5.0),
+            // Those before 0.4 do not tell, but the protocol gives them away.
+            about: match protocol {
+                2 | 3 => (format!("0.{protocol}"), String::new()),
+                _ => Default::default(),
+            },
+            since: Instant::now(),
+            active: Instant::now(),
+            voice: VoiceCount::default(),
         };
+        if !client.about.0.is_empty() {
+            state.broadcast(client.about());
+        }
+        let hash = state.store.avatars.get(uid).cloned();
+        if hash.is_some() {
+            state.broadcast(ServerMsg::HasAvatar { id, hash });
+        }
         state.clients.insert(id, client);
         let my_rights = state.rights_of(id);
         // Queued under the lock, so no later change can overtake the snapshot.
@@ -1299,6 +1463,13 @@ impl Hub {
             }
             if !c.can_chat() {
                 client.send(ServerMsg::CannotChat(*other));
+            }
+            if !c.about.0.is_empty() {
+                client.send(c.about());
+            }
+            if let Some(hash) = state.store.avatars.get(&c.user.uid) {
+                let (id, hash) = (*other, Some(hash.clone()));
+                client.send(ServerMsg::HasAvatar { id, hash });
             }
         }
         Ok((id, receiver))
@@ -1332,6 +1503,14 @@ impl Hub {
             }
         }
         let mut state = self.state();
+        // What a client asks by itself says nothing about its user.
+        let by_itself = matches!(
+            msg,
+            ClientMsg::About { .. } | ClientMsg::GetAvatar(_) | ClientMsg::GetStats(_)
+        );
+        if let Some(client) = state.clients.get_mut(&id).filter(|_| !by_itself) {
+            client.active = Instant::now();
+        }
         match state.act(id, msg, password_ok) {
             Ok(()) => state.sync(),
             Err(Refusal::Done) => {}
@@ -1344,10 +1523,14 @@ impl Hub {
             return;
         };
         let packet = bytes::Bytes::from(packet);
-        let state = self.state();
-        let Some(from) = state.clients.get(&sender) else {
+        let mut state = self.state();
+        let Some(from) = state.clients.get_mut(&sender) else {
             return;
         };
+        let seq = upstream.first_chunk().map_or(0, |s| u32::from_be_bytes(*s));
+        from.voice.packet(seq);
+        from.active = Instant::now();
+        let (state, from) = (&*state, &state.clients[&sender]);
         if from.user.muted || !from.user.can_talk {
             return;
         }
@@ -1385,6 +1568,23 @@ mod tests {
         assert!(same_password("geheim", "geheim"));
         assert!(!same_password("geheim", "geheiM"));
         assert!(!same_password("", "geheim"));
+    }
+
+    #[test]
+    fn lost_voice_is_counted() {
+        let mut count = VoiceCount::default();
+        // 12 is only late, and the jump is a client that starts again.
+        for seq in [10, 11, 13, 12, 14, 17, 1_000_000, 1_000_001] {
+            count.packet(seq);
+        }
+        assert_eq!((count.received, count.lost), (8, 2));
+        assert_eq!(loss(2, 8), 2500);
+        assert_eq!(loss(0, 0), 0);
+        let mut around = VoiceCount::default();
+        for seq in [u32::MAX, 0, 1] {
+            around.packet(seq);
+        }
+        assert_eq!(around.lost, 0);
     }
 
     #[test]

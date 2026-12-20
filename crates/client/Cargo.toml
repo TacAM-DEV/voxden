@@ -18,6 +18,7 @@ aws-lc-rs.workspace = true
 rustls.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 cpal = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
@@ -33,4 +34,4 @@ winresource = { version = "0.1", default-features = false }
 x11rb = { version = "0.13", features = ["xinput"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

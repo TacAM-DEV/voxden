@@ -22,8 +22,8 @@ use crate::{
 
 pub const DB_FILE: &str = "voxden.db";
 const LOCK_FILE: &str = "voxden.lock";
-/// 2: the same tables, but with rights for messages and pokes.
-const SCHEMA_VERSION: i64 = 2;
+/// 2: the same tables, but with rights for messages and pokes. 3: profile pictures.
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: &str = "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
 CREATE TABLE channels (
@@ -54,6 +54,15 @@ CREATE TABLE bans (
 -- Only the hash of a key: the file does not help to become admin.
 CREATE TABLE keys (hash BLOB PRIMARY KEY, group_id INTEGER, person INTEGER) STRICT;
 ";
+
+const AVATARS: &str = "
+-- uid is not a person: most people with a picture have no groups or rights of their own.
+CREATE TABLE avatars (
+    uid TEXT PRIMARY KEY, hash TEXT NOT NULL, data BLOB NOT NULL, changed INTEGER NOT NULL
+) STRICT;
+";
+/// Pictures of at most 48 KB each, so this is below 50 MB.
+const MAX_AVATARS: usize = 1000;
 
 #[derive(Debug, Clone)]
 pub struct Person {
@@ -91,6 +100,8 @@ pub struct Data {
     pub default_channel: ChannelId,
     /// Who creates a channel gets this group in it.
     pub channel_admin_group: GroupId,
+    /// The hash of each profile picture; the pictures themselves stay in the file.
+    pub avatars: HashMap<Uid, String>,
 }
 
 pub struct Store {
@@ -147,21 +158,27 @@ impl Store {
         if version == 0 {
             let tx = db.transaction()?;
             tx.execute_batch(SCHEMA)?;
+            tx.execute_batch(AVATARS)?;
             let admins = fill(&tx, channels)?;
             first_key = Some(new_key(&tx, KeyFor::Group(admins))?);
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
-        if version == 1 {
+        if (1..SCHEMA_VERSION).contains(&version) {
             if let Some(dir) = dir {
-                let copy = copy_to(&db, dir, "voxden-before-0.3.0")?;
+                let name = concat!("voxden-before-", env!("CARGO_PKG_VERSION"));
+                let copy = copy_to(&db, dir, name)?;
                 info!(
                     "{DB_FILE} is made ready for this version, copy: {}",
                     copy.display()
                 );
             }
             let tx = db.transaction()?;
-            add_chat_rights(&tx)?;
+            if version == 1 {
+                add_rights(&tx, CHAT, chat_rights)?;
+            }
+            add_rights(&tx, PROFILE, profile_rights)?;
+            tx.execute_batch(AVATARS)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -208,6 +225,41 @@ impl Store {
 
     pub fn group(&self, id: GroupId) -> Option<&Group> {
         self.groups.iter().find(|g| g.id == id)
+    }
+
+    /// `None` removes the picture. Returns whether there was room for it.
+    pub fn set_avatar(&mut self, uid: &str, data: Option<&[u8]>) -> Result<bool> {
+        let full = self.avatars.len() >= MAX_AVATARS && !self.avatars.contains_key(uid);
+        self.change(|tx| {
+            let Some(data) = data else {
+                tx.execute("DELETE FROM avatars WHERE uid = ?1", [uid])?;
+                return Ok(true);
+            };
+            if full {
+                // Strangers make room, members of the server keep theirs.
+                let sql = "DELETE FROM avatars WHERE uid = (SELECT uid FROM avatars
+                    WHERE uid NOT IN (SELECT uid FROM people WHERE uid IS NOT NULL)
+                    ORDER BY changed LIMIT 1)";
+                if tx.execute(sql, [])? == 0 {
+                    return Ok(false);
+                }
+            }
+            let hash = digest::digest(&digest::SHA256, data);
+            let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            tx.execute(
+                "INSERT OR REPLACE INTO avatars (uid, hash, data, changed) VALUES (?1, ?2, ?3, ?4)",
+                params![uid, hash, data, now() as i64],
+            )?;
+            Ok(true)
+        })
+    }
+
+    pub fn avatar(&self, uid: &str) -> Result<Option<(String, Vec<u8>)>> {
+        let sql = "SELECT hash, data FROM avatars WHERE uid = ?1";
+        let found = self
+            .db
+            .query_row(sql, [uid], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(found.optional()?)
     }
 
     /// Turns a one-time key into what it stands for. `None` if there is no such key.
@@ -384,6 +436,11 @@ fn load(db: &Connection) -> Result<Data> {
                 default: defaults.contains(&id),
             })
         })?
+        .collect::<Result<_, _>>()?;
+
+    data.avatars = db
+        .prepare("SELECT uid, hash FROM avatars")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
 
     let mut query = db.prepare("SELECT id, uid, nick FROM people")?;
@@ -704,24 +761,67 @@ pub fn is_password(stored: &[u8], password: &str) -> bool {
     }
 }
 
-/// For servers from before there were messages. Everybody may write to the channel and to
-/// single users and poke them, the admins also write to the whole server.
-fn add_chat_rights(tx: &Transaction) -> Result<()> {
-    const CHAT: [&str; 6] = [
-        "b_client_channel_textmessage_send",
-        "b_client_server_textmessage_send",
-        "i_client_private_textmessage_power",
-        "i_client_needed_private_textmessage_power",
-        "i_client_poke_power",
-        "i_client_needed_poke_power",
+const CHAT: &[&str] = &[
+    "b_client_channel_textmessage_send",
+    "b_client_server_textmessage_send",
+    "i_client_private_textmessage_power",
+    "i_client_needed_private_textmessage_power",
+    "i_client_poke_power",
+    "i_client_needed_poke_power",
+];
+
+/// Everybody may write to the channel and to single users and poke them, the admins also
+/// write to the whole server.
+fn chat_rights(power: i32) -> Vec<(&'static str, i32)> {
+    let reach = if power > 0 { power } else { 50 };
+    let mut rights = vec![
+        ("b_client_channel_textmessage_send", 1),
+        ("i_client_private_textmessage_power", reach),
+        ("i_client_poke_power", reach),
     ];
+    if power > 0 {
+        rights.push(("b_client_server_textmessage_send", 1));
+    }
+    rights
+}
+
+const PROFILE: &[&str] = &[
+    "i_client_max_avatar_filesize",
+    "b_client_avatar_delete_other",
+    "b_client_info_view",
+    "b_client_remoteaddress_view",
+];
+/// The number TeamSpeak 3 gives its groups. VoxDen's own limit is lower.
+const AVATAR_BYTES: i32 = 200_000;
+
+/// Everybody may have a picture and see details of connections, but only the admins remove
+/// pictures of others and see addresses.
+fn profile_rights(power: i32) -> Vec<(&'static str, i32)> {
+    let mut rights = vec![
+        ("i_client_max_avatar_filesize", AVATAR_BYTES),
+        ("b_client_info_view", 1),
+    ];
+    if power > 0 {
+        rights.push(("b_client_avatar_delete_other", 1));
+        rights.push(("b_client_remoteaddress_view", 1));
+    }
+    rights
+}
+
+/// For servers from before VoxDen had these rights. `defaults` says what a group gets that
+/// has this much power over groups.
+fn add_rights(
+    tx: &Transaction,
+    names: &[&str],
+    defaults: fn(i32) -> Vec<(&'static str, i32)>,
+) -> Result<()> {
     let add = |group: GroupId, name: &str, value: i32| {
         let sql = "INSERT OR IGNORE INTO rights VALUES (0, ?1, 0, ?2, ?3, 0, 0)";
         tx.execute(sql, params![group, name, value]).map(|_| ())
     };
     // Rights from TeamSpeak 3 were stored all the time and are the owner's own choice.
     let mut imported = false;
-    for name in CHAT {
+    for name in names {
         let sql = "SELECT EXISTS (SELECT 1 FROM rights WHERE name = ?1)";
         imported |= tx.query_row(sql, [name], |r| r.get::<_, bool>(0))?;
     }
@@ -734,12 +834,8 @@ fn add_chat_rights(tx: &Transaction) -> Result<()> {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         for (group, power) in groups {
-            add(group, "b_client_channel_textmessage_send", 1)?;
-            let reach = if power > 0 { power } else { 50 };
-            add(group, "i_client_private_textmessage_power", reach)?;
-            add(group, "i_client_poke_power", reach)?;
-            if power > 0 {
-                add(group, "b_client_server_textmessage_send", 1)?;
+            for (name, value) in defaults(power) {
+                add(group, name, value)?;
             }
         }
     }
@@ -748,7 +844,7 @@ fn add_chat_rights(tx: &Transaction) -> Result<()> {
         let sql = "SELECT value FROM rights WHERE layer = 0 AND a = ?1
             AND name = 'i_permission_modify_power'";
         let power: Option<i32> = tx.query_row(sql, [admins], |r| r.get(0)).optional()?;
-        for name in CHAT {
+        for name in names {
             add(admins, &rights::grant_of(name), power.unwrap_or(0))?;
         }
     }
@@ -794,6 +890,8 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
             ("b_client_channel_textmessage_send", 1),
             ("i_client_private_textmessage_power", 50),
             ("i_client_poke_power", 50),
+            ("i_client_max_avatar_filesize", AVATAR_BYTES),
+            ("b_client_info_view", 1),
         ],
     )?;
 
@@ -810,6 +908,8 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
             ("b_client_channel_textmessage_send", 1),
             ("i_client_private_textmessage_power", 50),
             ("i_client_poke_power", 50),
+            ("i_client_max_avatar_filesize", AVATAR_BYTES),
+            ("b_client_info_view", 1),
             ("b_channel_create_temporary", 1),
             ("b_channel_create_child", 1),
             ("b_channel_create_with_password", 1),
@@ -831,6 +931,7 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
         if !not_for_a_group {
             let value = match *name {
                 "i_client_ban_max_bantime" => -1,
+                "i_client_max_avatar_filesize" => AVATAR_BYTES,
                 _ if rights::is_switch(name) => 1,
                 _ => 75,
             };
@@ -946,13 +1047,16 @@ mod tests {
         assert!(store.use_key(&key, "ben", "Ben").unwrap().is_some());
     }
 
+    const NO_PROFILES: &str = "DROP TABLE avatars; DELETE FROM rights
+        WHERE name LIKE '%avatar%' OR name LIKE '%info_view' OR name LIKE '%address_view';";
+
     /// Takes the new rights out again, as in a file from 0.2.
     fn as_in_0_2(dir: &Path, extra: &str) {
         drop(Store::open(dir, &channels()).unwrap());
         let db = Connection::open(dir.join(DB_FILE)).unwrap();
         db.execute_batch(&format!(
             "DELETE FROM rights WHERE name LIKE '%textmessage%' OR name LIKE '%poke%';
-             {extra} PRAGMA user_version = 1;"
+             {NO_PROFILES} {extra} PRAGMA user_version = 1;"
         ))
         .unwrap();
     }
@@ -968,9 +1072,49 @@ mod tests {
         drop(Store::open(dir.path(), &channels()).unwrap());
         let copies = std::fs::read_dir(dir.path()).unwrap().filter(|f| {
             let name = f.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("voxden-before-0.3.0-")
+            name.to_string_lossy().starts_with("voxden-before-")
         });
         assert_eq!(copies.count(), 1, "copied once");
+    }
+
+    #[test]
+    fn a_file_from_0_3_gets_profiles() {
+        let new = Store::in_memory(&channels()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path(), &channels()).unwrap());
+        let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        // An admin took this one away, which is not ours to undo.
+        let poke = "DELETE FROM rights WHERE a = 1 AND name = 'i_client_poke_power';";
+        db.execute_batch(&format!("{NO_PROFILES} {poke} PRAGMA user_version = 2;"))
+            .unwrap();
+        drop(db);
+        let mut store = Store::open(dir.path(), &channels()).unwrap();
+        let mut want = new.rules.values.clone();
+        let guests = want.get_mut(&On::Group(1)).unwrap();
+        guests.remove("i_client_poke_power").unwrap();
+        assert_eq!(store.rules.values, want);
+        assert!(store.set_avatar("ann", Some(b"picture")).unwrap());
+    }
+
+    #[test]
+    fn pictures_are_kept_and_strangers_make_room() {
+        let mut store = Store::in_memory(&channels()).unwrap();
+        store.change(|tx| person_for(tx, "member", "Ann")).unwrap();
+        assert!(store.set_avatar("member", Some(b"a")).unwrap());
+        for i in 1..MAX_AVATARS {
+            let sql = "INSERT INTO avatars VALUES (?1, 'h', x'00', ?2)";
+            let row = params![format!("stranger {i}"), i as i64];
+            store.db.execute(sql, row).unwrap();
+        }
+        assert!(store.set_avatar("member", Some(b"b")).unwrap(), "replaced");
+        assert_eq!(store.avatars.len(), MAX_AVATARS);
+        assert!(store.set_avatar("new", Some(b"c")).unwrap());
+        assert_eq!(store.avatars.len(), MAX_AVATARS);
+        assert!(!store.avatars.contains_key("stranger 1"), "the oldest");
+        let (hash, data) = store.avatar("member").unwrap().unwrap();
+        assert_eq!((&hash, &data[..]), (&store.avatars["member"], &b"b"[..]));
+        assert!(store.set_avatar("new", None).unwrap());
+        assert!(store.avatar("new").unwrap().is_none());
     }
 
     #[test]

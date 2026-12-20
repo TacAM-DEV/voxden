@@ -64,6 +64,8 @@ async fn control(events: &mut Receiver<Event>) -> ServerMsg {
             .await
             .expect("no event")
         {
+            // Comes with everybody and says nothing about who is where.
+            Some(Event::Control(ServerMsg::About { .. })) => {}
             Some(Event::Control(msg)) => return msg,
             Some(Event::Voice(_)) => {}
             other => panic!("unexpected {other:?}"),
@@ -255,6 +257,8 @@ async fn versions_next_to_each_other_can_talk() {
         (PROTOCOL, OLDEST_PROTOCOL),
         (OLDEST_PROTOCOL, PROTOCOL),
         (OLDEST_PROTOCOL, OLDEST_PROTOCOL),
+        (PROTOCOL, PROTOCOL - 1),
+        (PROTOCOL - 1, PROTOCOL),
     ] {
         let server = start_speaking("", 10, server_speaks);
         let (new, room, _new_events) = server.join("New").await;

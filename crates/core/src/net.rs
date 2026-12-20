@@ -266,6 +266,16 @@ async fn connect_inner(
         control,
         protocol,
     };
+    session.send(ClientMsg::About {
+        version: env!("CARGO_PKG_VERSION").into(),
+        system: match std::env::consts::OS {
+            "windows" => "Windows",
+            "linux" => "Linux",
+            "macos" => "macOS",
+            other => other,
+        }
+        .into(),
+    });
     Ok((session, room, receiver))
 }
 

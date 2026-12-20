@@ -10,7 +10,7 @@ use voxden_core::{
 };
 use voxden_proto::{
     ChannelSpec, ChatTo, ClientMsg, GroupId, GroupKind, RejectReason, RightsOf, ServerMsg, UserId,
-    Value,
+    Value, MAX_AVATAR_BYTES,
 };
 use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
 
@@ -213,6 +213,7 @@ async fn guests_can_do_nothing_to_others() {
         ClientMsg::SetRight(RightsOf::Channel(1), "i_client_ban_power".into(), value),
         ClientMsg::UseKey("AAAAA-AAAAA-AAAAA-AAAAA".into()),
         ClientMsg::CreateKey(admins),
+        ClientMsg::DeleteAvatar(target),
     ] {
         let shown = format!("{msg:?}");
         guest.send(msg);
@@ -220,7 +221,11 @@ async fn guests_can_do_nothing_to_others() {
         assert!(!text.is_empty(), "{shown}");
         assert!(!text.contains("see its log"), "{shown}");
     }
-    assert!(other.events.try_recv().is_err(), "nobody else noticed");
+    while let Ok(event) = other.events.try_recv() {
+        // Both told their programs when they came; nobody else noticed anything.
+        let is_about = matches!(event, Event::Control(ServerMsg::About { .. }));
+        assert!(is_about, "{event:?}");
+    }
     other.session.join(2, None);
     let moved = |r: &Room, _: &ServerMsg| r.me().unwrap().channel == 2;
     other.until("joining", moved).await;
@@ -817,4 +822,133 @@ async fn admins_do_not_need_the_server_password() {
         r.me().unwrap().groups == [members]
     })
     .await;
+}
+
+fn picture(fill: u8) -> Vec<u8> {
+    let mut data = vec![fill; MAX_AVATAR_BYTES];
+    data[..3].copy_from_slice(b"\xff\xd8\xff");
+    data
+}
+
+#[tokio::test]
+async fn profile_pictures() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    let id = ann.id();
+    ann.send(ClientMsg::SetAvatar(Some(b"<svg>".to_vec())));
+    assert!(ann.refused().await.contains("not a picture"));
+    ann.send(ClientMsg::SetAvatar(Some(picture(1))));
+    let has = |room: &Room, _: &ServerMsg| room.avatars.contains_key(&id);
+    ann.until("my own picture", has).await;
+    admin.until("a picture", has).await;
+
+    // Those who come later learn about it, and the picture outlives the connection.
+    let mut ben = server.join("Ben").await;
+    ben.until("the picture from before", has).await;
+    ann.session.disconnect();
+    ben.until("leaving", |r, _| r.user(id).is_none()).await;
+    assert!(ben.room.avatars.is_empty());
+    let options = &ann.options;
+    let again = server.try_join("Anna", "", options.identity.clone()).await;
+    let mut ann = again.unwrap();
+    let id = ann.id();
+    let has = |room: &Room, _: &ServerMsg| room.avatars.contains_key(&id);
+    ben.until("the picture after coming back", has).await;
+    ben.send(ClientMsg::GetAvatar(id));
+    let answer = ben.until("the file", |_, m| matches!(m, ServerMsg::Avatar { .. }));
+    let ServerMsg::Avatar { hash, data } = answer.await else {
+        unreachable!()
+    };
+    assert_eq!((&hash, data), (&ben.room.avatars[&id], picture(1)));
+
+    // Only admins remove pictures of others, and they can forbid them.
+    ben.send(ClientMsg::DeleteAvatar(id));
+    assert!(ben.refused().await.contains("right"));
+    admin.until("the new Ann", has).await;
+    admin.send(ClientMsg::DeleteAvatar(id));
+    let gone = |room: &Room, m: &ServerMsg| {
+        matches!(m, ServerMsg::HasAvatar { hash: None, .. }) && room.avatars.is_empty()
+    };
+    ben.until("no picture", gone).await;
+    ann.until("no picture of mine", gone).await;
+    let guests = RightsOf::Group(admin.group("Guest", GroupKind::Server));
+    for (largest, why) in [(1000, "1000 bytes"), (0, "right")] {
+        admin.send(right(
+            guests.clone(),
+            "i_client_max_avatar_filesize",
+            largest,
+        ));
+        let name = "i_client_max_avatar_filesize";
+        ann.until("the new limit", |r, _| r.right(name) == largest)
+            .await;
+        ann.send(ClientMsg::SetAvatar(Some(picture(2))));
+        assert!(ann.refused().await.contains(why));
+    }
+}
+
+#[tokio::test]
+async fn details_of_connections() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    let (me, other) = (ann.id(), admin.id());
+    let version = env!("CARGO_PKG_VERSION");
+    let knows =
+        |id| move |r: &Room, _: &ServerMsg| r.about.get(&id).is_some_and(|a| a.0 == version);
+    ann.until("the program of the admin", knows(other)).await;
+    admin.until("the program of Ann", knows(me)).await;
+
+    // Four voice packets arrive, the one in between got lost.
+    for seq in [0, 1, 3, 4] {
+        ann.session.send_voice(seq, b"x");
+    }
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let is_stats = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Stats(..));
+    for asker in [&mut ann, &mut admin] {
+        asker.send(ClientMsg::GetStats(me));
+        let ServerMsg::Stats(id, stats) = asker.until("numbers", is_stats).await else {
+            unreachable!()
+        };
+        assert_eq!(id, me);
+        assert!(stats.connected_seconds >= 1 && stats.idle_seconds >= 1);
+        assert_eq!(stats.from_user.loss, 2000);
+        assert!(stats.from_user.bytes > 100 && stats.to_user.packets > 1);
+        assert_eq!(stats.address.as_deref(), Some("127.0.0.1"), "own or admin");
+    }
+    ann.send(ClientMsg::GetStats(other));
+    let ServerMsg::Stats(_, stats) = ann.until("numbers", is_stats).await else {
+        unreachable!()
+    };
+    assert_eq!(stats.address, None, "addresses are for admins");
+    assert!(stats.idle_seconds >= 1, "asking for numbers is no activity");
+}
+
+#[tokio::test]
+async fn versions_before_profiles() {
+    let server = start("");
+    let mut ann = server.join("Ann").await;
+    ann.send(ClientMsg::SetAvatar(Some(picture(1))));
+    for (protocol, version) in [(2, "0.2"), (3, "0.3")] {
+        let options = ConnectOptions {
+            nick: version.into(),
+            identity: ClientIdentity::generate().unwrap(),
+            ..ann.options.clone()
+        };
+        let (session, room, mut events) = connect_speaking(&options, protocol).await.unwrap();
+        let id = room.my_id;
+        let known = move |r: &Room, _: &ServerMsg| r.about.get(&id).is_some_and(|a| a.0 == version);
+        ann.until("the version of an old client", known).await;
+        // It is not told about pictures and programs, and cannot break the connection.
+        session.send(ClientMsg::GetStats(id));
+        session.send(ClientMsg::GetAvatar(ann.id()));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                Event::Control(msg) => assert!(msg.since() <= protocol, "{msg:?}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        session.disconnect();
+    }
 }

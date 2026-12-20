@@ -3,7 +3,7 @@
 <h1 align="center">VoxDen</h1>
 
 Self-hosted voice chat for small groups, written in Rust: one server, one small
-desktop client. **Status: early version (0.3.0).**
+desktop client. **Status: early version (0.4.0).**
 
 - **[Takes over your TeamSpeak 3 server](#move-from-teamspeak-3)**: channels, groups,
   members, rights and bans
@@ -15,6 +15,7 @@ desktop client. **Status: early version (0.3.0).**
 - Volume for each user: select the user or right-click
 - Text messages to the channel, to single users or to the whole server; poke users, and be
   away with a reason
+- Profile pictures, and details about the connection of each user: version, ping, packet loss
 - Mute, deafen, noise suppression, choice of microphone and speakers
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
@@ -26,7 +27,7 @@ desktop client. **Status: early version (0.3.0).**
 - Server tree, details, events and messages in one window, light or dark like the system
   (*View* or *Settings > General* to choose)
 
-<p align="center"><img src="docs/images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, server details on the right, the messages in the channel below" width="820"></p>
+<p align="center"><img src="docs/images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, a user with a profile picture on the right, the messages in the channel below" width="820"></p>
 
 VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
 
@@ -71,6 +72,21 @@ tab has something new.
 Right-click a user to **poke** them: they hear a sound, see your text in a small window inside
 VoxDen, and the task bar blinks. It never gets in front of a game. **Away** is the clock in the
 tool bar, or with a reason *Self > Away*. It does not mute you.
+
+## Profile pictures and connection details
+
+*Self > Profile picture…* or a picture file dropped onto the window. The client cuts out the
+middle, makes it small (256 x 256) and sends only that, without what a photo tells about the
+place and the camera. Like in TeamSpeak 3 the picture belongs to one server, which keeps it,
+also while you are away. Everybody on the server can see it; select a user to do so.
+
+Select a user to see the version of their client and how long they have been connected.
+Right-click and *Connection details…* shows more:
+
+<p align="center"><img src="docs/images/details.png" alt="The details of a connection: version, time, ping, IP address, packet loss and traffic" width="820"></p>
+
+The IP address is only shown to those who have the right to see it, and your own to you. The
+version is what the other client says about itself.
 
 ## Hotkeys
 
@@ -121,7 +137,7 @@ enter it under *Connection > Use a key*. Lost it? `voxden-server [DATA_DIR] admi
 prints a new one, in Docker `docker compose exec voxden voxden-server /data admin-key`.
 
 `voxden-server.toml` in the data folder holds name, address, password and user limit;
-restart the server after a change. Channels, groups, rights and bans are in `voxden.db`
+restart the server after a change. Channels, groups, rights, bans and profile pictures are in `voxden.db`
 and changed in the client. **Set a password before you open the port
 to the internet.** Keep `cert.der` and `key.der` (the server's identity, `key.der` is
 secret): with new ones every client warns that the server has changed.
@@ -159,6 +175,10 @@ The rights work like those of TeamSpeak 3 and have the same names:
 Everything is done in the client: right-click a channel or a user, or open *Server > Groups
 and rights*. That window shows switches such as *Kick from the server*; *Advanced* shows every
 right with its number, skip, negate and grant. You only see what you may do.
+
+Profile pictures and connection details have the rights of TeamSpeak 3 as well: everybody may
+have a picture and see the details, admins also remove pictures of others and see IP
+addresses.
 
 Messages and pokes have the rights of TeamSpeak 3 too: switches for writing to the channel
 (everybody) and to the whole server (*Admin*), and a power for writing to single users and

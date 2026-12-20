@@ -23,6 +23,9 @@ Write
   Double-click a user to write to them, right-click to poke them. Nothing
   is stored. The clock in the tool bar shows the others that you are away.
 
+Profile picture
+  Self > Profile picture. The server keeps it and shows it to everybody there.
+
 Updates
   VoxDen asks at the start when there is a new version. Settings > General
   turns that off. The folder of the program has to be writable for you.

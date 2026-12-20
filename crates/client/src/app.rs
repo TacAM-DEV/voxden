@@ -26,6 +26,7 @@ use crate::{
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
     keys::Keyboard,
+    profile::{self, Profiles},
     remote,
     settings::{Appearance, Settings, TalkMode},
     sounds::Sound,
@@ -61,6 +62,7 @@ pub struct App {
     /// A file that was dropped on the window, until the user decides.
     dropped_identity: Option<(PathBuf, Arc<ClientIdentity>)>,
     admin: Admin,
+    profiles: Profiles,
     updater: Updater,
     logo: TextureHandle,
     selection: Selection,
@@ -121,6 +123,7 @@ impl App {
             identity,
             dropped_identity: None,
             admin: Admin::default(),
+            profiles: Profiles::default(),
             updater,
             logo: ctx.load_texture("logo", image, options),
             selection: Selection::Server,
@@ -233,6 +236,12 @@ impl App {
                     } else {
                         self.admin.away();
                     }
+                    ui.close_menu();
+                }
+                let button = egui::Button::new("Profile picture…");
+                let button = ui.add_enabled(online && room.has_profiles(), button);
+                if button.on_disabled_hover_text(hint).clicked() {
+                    self.profiles.open_mine();
                     ui.close_menu();
                 }
             });
@@ -495,17 +504,24 @@ impl App {
             chats.open_person(&user.uid, &user.nick);
         }
         let me = user.id == room.my_id;
-        if !me || room.can("i_group_member_add_power") {
-            response.context_menu(|ui| {
-                if !me {
-                    self.admin.contact_menu(ui, &self.shared, room, user);
-                    ui.separator();
-                    ui.label("Volume");
-                    self.user_volume(ui, user);
-                }
-                self.admin.user_menu(ui, &self.shared, room, user);
-            });
-        }
+        response.context_menu(|ui| {
+            if !me {
+                self.admin.contact_menu(ui, &self.shared, room, user);
+            }
+            let button = egui::Button::new("Connection details…");
+            let button = ui.add_enabled(profile::may_see(room, user.id), button);
+            let hint = profile::hint(room);
+            if button.on_disabled_hover_text(hint).clicked() {
+                self.profiles.open_details(user.id);
+                ui.close_menu();
+            }
+            if !me {
+                ui.separator();
+                ui.label("Volume");
+                self.user_volume(ui, user);
+            }
+            self.admin.user_menu(ui, &self.shared, room, user);
+        });
     }
 
     /// How loud this user is for us; nobody else notices.
@@ -577,7 +593,21 @@ impl App {
                     return;
                 };
                 let me = id == room.my_id;
-                title(ui, &user.nick, if me { "You" } else { "User" });
+                let kind = if me { "You" } else { "User" };
+                let picture = self.profiles.picture(ui.ctx(), &self.shared, room, id);
+                match picture {
+                    Some(picture) => {
+                        ui.horizontal(|ui| {
+                            profile::image(ui, &picture, 64.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(8.0);
+                                name(ui, &user.nick, kind);
+                            });
+                        });
+                        ui.separator();
+                    }
+                    None => title(ui, &user.nick, kind),
+                }
                 let on_off = |muted| if muted { "muted" } else { "on" }.to_string();
                 let names = |kind, ids: &[_]| {
                     let all = room.groups.iter().filter(|g| g.kind == kind);
@@ -597,18 +627,17 @@ impl App {
                     Some("") => "yes",
                     Some(text) => text,
                 };
-                facts(
-                    ui,
-                    &[
-                        ("Channel", channel_name(user.channel).to_string()),
-                        ("Server groups", names(GroupKind::Server, &user.groups)),
-                        ("Channel group", names(GroupKind::Channel, channel_group)),
-                        ("Microphone", microphone),
-                        ("Speakers", on_off(user.deafened)),
-                        ("Away", away.to_string()),
-                        ("Identity", short_uid(&user.uid)),
-                    ],
-                );
+                let mut list = profile::facts(&self.shared, room, id);
+                list.extend([
+                    ("Channel", channel_name(user.channel).to_string()),
+                    ("Server groups", names(GroupKind::Server, &user.groups)),
+                    ("Channel group", names(GroupKind::Channel, channel_group)),
+                    ("Microphone", microphone),
+                    ("Speakers", on_off(user.deafened)),
+                    ("Away", away.to_string()),
+                    ("Identity", short_uid(&user.uid)),
+                ]);
+                facts(ui, &list);
                 if room.cannot_chat.contains(&id) {
                     ui.label(RichText::new(OLD_CLIENT).color(palette(ui).dim));
                 }
@@ -1097,10 +1126,22 @@ impl App {
         ui.label(RichText::new(hint).color(dim));
     }
 
-    /// An identity file was dropped onto the window: ask before using it.
-    fn identity_drop(&mut self, ctx: &egui::Context, idle: bool) {
+    /// A file was dropped onto the window: a profile picture or an identity.
+    fn dropped_file(&mut self, ctx: &egui::Context, room: Option<&Room>) {
         let dropped = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
-        if let Some(path) = dropped {
+        let Some(path) = dropped else {
+            return;
+        };
+        if profile::is_picture(&path) {
+            match room {
+                Some(room) if room.has_profiles() => self.profiles.take_file(ctx, path),
+                Some(_) => self.shared.log(LogKind::Error, TOO_OLD),
+                None => {
+                    let text = "Connect first to set a profile picture";
+                    self.shared.log(LogKind::Error, text);
+                }
+            }
+        } else {
             let read = std::fs::metadata(&path)
                 .map_err(anyhow::Error::from)
                 .and_then(|m| {
@@ -1112,6 +1153,10 @@ impl App {
                 Err(e) => self.shared.log(LogKind::Error, format!("{e:#}")),
             }
         }
+    }
+
+    /// Asks before another identity is used.
+    fn identity_drop(&mut self, ctx: &egui::Context, idle: bool) {
         let Some((path, identity)) = self.dropped_identity.clone() else {
             return;
         };
@@ -1195,6 +1240,7 @@ impl eframe::App for App {
             // The numbers belong to one connection.
             self.selection = Selection::Server;
             self.admin.close();
+            self.profiles.close();
             self.shared.talk_button.store(false, Relaxed);
         }
         if let Some(mode) = self.shared.new_talk_mode.lock().unwrap().take() {
@@ -1290,11 +1336,13 @@ impl eframe::App for App {
         }
         if online {
             self.admin.show(ctx, &self.shared, &room);
+            self.profiles.show(ctx, &self.shared, &room);
         }
         self.pokes(ctx);
         if self.show_about {
             self.about_dialog(ctx);
         }
+        self.dropped_file(ctx, online.then_some(&room));
         self.identity_drop(ctx, idle);
         self.apply_settings(ctx);
     }
@@ -1452,9 +1500,13 @@ fn paint_spacer(ui: &egui::Ui, rect: Rect, spacer: Spacer) {
 }
 
 fn title(ui: &mut egui::Ui, text: &str, kind: &str) {
+    name(ui, text, kind);
+    ui.separator();
+}
+
+fn name(ui: &mut egui::Ui, text: &str, kind: &str) {
     ui.label(RichText::new(kind).color(palette(ui).dim));
     ui.label(RichText::new(text).font(bold(20.0)));
-    ui.separator();
 }
 
 fn facts(ui: &mut egui::Ui, facts: &[(&str, String)]) {

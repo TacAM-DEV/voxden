@@ -20,6 +20,7 @@ use voxden_proto::{ChannelId, ClientMsg, LeftWhy, ServerMsg};
 
 use crate::{
     chat::{Chats, LogKind},
+    profile::Inbox,
     settings::{Settings, TalkMode},
     sounds::Sound,
 };
@@ -64,6 +65,8 @@ pub struct Shared {
     channel_passwords: Mutex<HashMap<ChannelId, String>>,
     /// What happened and what was written, for the lower part of the window.
     pub chats: Mutex<Chats>,
+    /// Pictures and numbers that arrived.
+    pub inbox: Mutex<Inbox>,
     /// Somebody poked the user: the window has to show it in the task bar.
     pub attention: AtomicBool,
     /// `Some` = away, with a reason or without.
@@ -105,6 +108,7 @@ impl Shared {
             answers: Mutex::default(),
             channel_passwords: Mutex::default(),
             chats: Mutex::default(),
+            inbox: Mutex::default(),
             attention: AtomicBool::new(false),
             away: Mutex::default(),
             mixer: Mutex::default(),
@@ -165,6 +169,7 @@ impl Shared {
 
     fn drop_session(&self) -> Option<Session> {
         self.mixer.lock().unwrap().clear();
+        self.inbox.lock().unwrap().clear();
         self.session.lock().unwrap().take()
     }
 
@@ -186,6 +191,10 @@ impl Shared {
                         Sound::Message
                     });
                 }
+                return;
+            }
+            ServerMsg::Avatar { .. } | ServerMsg::Stats(..) => {
+                self.inbox.lock().unwrap().receive(msg);
                 return;
             }
             ServerMsg::Rights(..)

@@ -1,6 +1,6 @@
-//! Programs that speak protocol 2 (VoxDen 0.2) are still out there. These are its messages
-//! as 0.2.1 wrote them; if one of them changes, old and new versions misunderstand each
-//! other. Add new things as new messages at the end of the enums instead.
+//! Programs that speak protocol 2 (VoxDen 0.2) and 3 (0.3) are still out there. These are
+//! the messages as 0.2.1 and 0.3.0 wrote them; if one of them changes, old and new versions
+//! misunderstand each other. Add new things as new messages at the end of the enums instead.
 
 use serde::{de::DeserializeOwned, Serialize};
 use voxden_proto::*;
@@ -186,6 +186,54 @@ fn server() -> Vec<ServerMsg> {
     all
 }
 
+/// Only what protocol 3 added.
+fn client_3() -> Vec<ClientMsg> {
+    let text = String::from;
+    let say = |to| ClientMsg::Say {
+        to,
+        text: text("hi"),
+    };
+    vec![
+        say(ChatTo::Server),
+        say(ChatTo::Channel),
+        say(ChatTo::User(5)),
+        ClientMsg::Poke {
+            user: 5,
+            text: text("p"),
+        },
+        ClientMsg::SetAway(Some(text("a"))),
+        ClientMsg::SetAway(None),
+    ]
+}
+
+fn server_3() -> Vec<ServerMsg> {
+    let text = String::from;
+    let said = |to| ServerMsg::Said {
+        from: 300,
+        to,
+        text: text("hi"),
+    };
+    vec![
+        said(ChatTo::Server),
+        said(ChatTo::Channel),
+        said(ChatTo::User(5)),
+        ServerMsg::NotSaid {
+            to: ChatTo::User(5),
+            why: text("w"),
+        },
+        ServerMsg::Poked {
+            from: 5,
+            text: text("p"),
+        },
+        ServerMsg::Away {
+            id: 5,
+            text: Some(text("a")),
+        },
+        ServerMsg::Away { id: 5, text: None },
+        ServerMsg::CannotChat(5),
+    ]
+}
+
 fn hex(msg: &impl Serialize) -> String {
     let bytes = postcard::to_stdvec(msg).unwrap();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -208,4 +256,12 @@ fn same<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(msgs: &[T
 fn messages_of_protocol_2_never_change() {
     same(&client(), include_str!("protocol_2_client.txt"));
     same(&server(), include_str!("protocol_2_server.txt"));
+}
+
+#[test]
+fn messages_of_protocol_3_never_change() {
+    same(&client_3(), include_str!("protocol_3_client.txt"));
+    same(&server_3(), include_str!("protocol_3_server.txt"));
+    assert!(client_3().iter().all(|m| m.since() == 3));
+    assert!(server_3().iter().all(|m| m.since() == 3));
 }

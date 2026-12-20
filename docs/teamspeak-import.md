@@ -22,6 +22,8 @@ changes that file, needs no admin login and no connection to the old server.
    It lists what is taken over, what is not, and which rights do nothing in VoxDen yet. If
    the file holds several servers, it lists them: choose one with `--server ID`.
 
+   <img src="images/import-report.png" alt="The beginning of the report for a server with four channels, five server groups and five channel groups, with notes on a channel password, the query admin and a ban" width="600">
+
 3. **Take it over.** Stop the VoxDen server, then:
 
    ```
@@ -36,6 +38,8 @@ changes that file, needs no admin login and no connection to the old server.
 4. **Hand out the keys.** They are in `ts3-keys.txt` in the data folder, the first one is
    for yourself. Start VoxDen, connect and enter it under *Connection > Use a key*. Give
    everybody else their own key in private, then delete the file.
+
+   <img src="images/usekey.png" alt="The window Use a key with a key entered" width="820">
 
 If the server does not use the current folder for its data, name it first:
 `voxden-server DATA_DIR import-ts3 ...`

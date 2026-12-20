@@ -56,6 +56,8 @@ old rights back.
 3. Double-click **Echo test**, hold the talk key (mouse button 4, see *Settings*) and speak:
    you hear yourself.
 
+<p align="center"><img src="docs/images/trust.png" alt="The first connection to a server: the client shows the server's fingerprint and asks whether to trust it" width="820"></p>
+
 ## Messages
 
 The lower part of the window has tabs: *Server* with what happens there, the channel you are
@@ -72,6 +74,8 @@ tab has something new.
 Right-click a user to **poke** them: they hear a sound, see your text in a small window inside
 VoxDen, and the task bar blinks. It never gets in front of a game. **Away** is the clock in the
 tool bar, or with a reason *Self > Away*. It does not mute you.
+
+<p align="center"><img src="docs/images/messages.png" alt="A poke from Alice in a small window, her away reason next to her name, and the tab with her messages; the channel tab is orange as it has something new" width="820"></p>
 
 ## Profile pictures and connection details
 
@@ -194,6 +198,8 @@ At the start the client looks for a new version in the releases on GitHub and of
 *Update and restart* loads it, replaces the program and starts it; that is only possible
 while you are not connected. Updates are signed, and the client only accepts those signed
 with the project's key. If the new version does not start, the old one comes back.
+
+<p align="center"><img src="docs/images/update.png" alt="A client of version 0.3.0 offers VoxDen 0.4.0 with Update and restart or Later" width="820"></p>
 
 *Settings > General* turns the question at the start off, *Help > Look for a new version*
 asks by hand. The folder of the program has to be writable for you. The server does not

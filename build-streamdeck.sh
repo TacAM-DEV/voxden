@@ -9,6 +9,7 @@ cd "$(dirname "$0")"
   name=io.github.tacam-dev.voxden.sdPlugin
   rm -rf dist/streamdeck && mkdir -p dist/streamdeck/$name
   cp -r streamdeck/* dist/streamdeck/$name/
+  cp LICENSE dist/streamdeck/$name/LICENSE.txt
   sed -i "s/@VERSION@/$version/" dist/streamdeck/$name/manifest.json
   cp /cache/target/release/voxden-streamdeck dist/streamdeck/$name/
   cp /cache/target/x86_64-pc-windows-gnu/release/voxden-streamdeck.exe dist/streamdeck/$name/

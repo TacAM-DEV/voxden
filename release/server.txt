@@ -11,7 +11,7 @@ prints a new one.
 
 Moving from TeamSpeak 3? This shows what can be taken over, without changing anything:
   voxden-server import-ts3 ts3server.sqlitedb
-All steps: https://github.com/TacAM-DEV/voxden/blob/main/docs/teamspeak-import.md
+All steps: https://github.com/zGLados/voxden/blob/main/docs/teamspeak-import.md
 
 Set a password in voxden-server.toml and restart the server before others
 can reach it. Give your users the address, the password and the fingerprint
@@ -21,3 +21,6 @@ Clients need UDP port 9990: open it in the firewall and forward it in the
 router.
 
 The licenses of the libraries in use are in THIRD-PARTY.txt.
+
+VoxDen is free software under the GNU General Public License, version 3: see
+LICENSE.txt. The source code is at https://github.com/zGLados/voxden

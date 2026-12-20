@@ -23,6 +23,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
   pack() {
     mkdir "$1"
     cp "../../$3" THIRD-PARTY.txt "$1/"
+    cp ../../../LICENSE "$1/LICENSE.txt"
     sed "s/@VERSION@/$version/" "../../../release/$2" > "$1/README.txt"
   }
   pack "VoxDen-$version-windows" client.txt windows/voxden.exe

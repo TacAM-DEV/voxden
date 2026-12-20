@@ -5,6 +5,8 @@ members = ["crates/proto", "crates/server", "crates/core", "crates/remote", "cra
 [workspace.package]
 version = "0.2.0"
 edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/zGLados/voxden"
 publish = false
 
 [workspace.dependencies]

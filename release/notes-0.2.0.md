@@ -1,6 +1,6 @@
 **VoxDen can now take over your TeamSpeak 3 server**: channels, groups, members, rights and
 bans, from a copy of its database file. The
-[step-by-step guide](https://github.com/TacAM-DEV/voxden/blob/main/docs/teamspeak-import.md)
+[step-by-step guide](https://github.com/zGLados/voxden/blob/main/docs/teamspeak-import.md)
 shows how.
 
 **Update server and clients together:** 0.1.0 and 0.2.0 cannot connect to each other. This

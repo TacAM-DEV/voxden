@@ -35,6 +35,8 @@ such as `[cspacer]Games` are shown as dividers like in TeamSpeak 3. Channels, gr
 rights and bans are stored in `voxden.db`. The channels from an existing
 `voxden-server.toml` are taken over once; after that they are changed in the client.
 
+VoxDen is free software now, under the GNU General Public License, version 3.
+
 ## 0.1.0 – 2026-12-20
 
 First prototype: server and desktop client with channels, push to talk, voice

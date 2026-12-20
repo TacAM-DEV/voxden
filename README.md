@@ -205,3 +205,10 @@ not marked as a pre-release and has `update.txt` and both `voxden-*` programs.
 `crates/core/tests/end_to_end.rs` runs real clients against a real server over localhost.
 `cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD] [NICK]` joins a
 server and plays a tone, to test alone what others would hear.
+
+## License
+
+VoxDen is free software under the [GNU General Public License, version 3](LICENSE): you may
+use, change and share it, and whoever passes on a changed version has to publish its source
+code as well. The libraries in it have their own licenses, listed in `THIRD-PARTY.txt` in the
+downloads of client and server.

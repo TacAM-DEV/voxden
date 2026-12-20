@@ -3,7 +3,7 @@
   "UUID": "io.github.tacam-dev.voxden",
   "Name": "VoxDen",
   "Description": "Controls the VoxDen voice chat client and shows its state.",
-  "Author": "TacAM-DEV",
+  "Author": "zGLados",
   "Version": "@VERSION@.0",
   "Icon": "images/plugin",
   "Category": "VoxDen",

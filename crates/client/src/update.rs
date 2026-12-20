@@ -21,7 +21,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Where the files of the latest release are. Another one can be built in.
 const SOURCE: &str = match option_env!("VOXDEN_UPDATE_URL") {
     Some(url) => url,
-    None => "https://github.com/TacAM-DEV/voxden/releases/latest/download",
+    None => "https://github.com/zGLados/voxden/releases/latest/download",
 };
 /// The public part of the key that signs updates, in hexadecimal.
 const KEY: &str = match option_env!("VOXDEN_UPDATE_KEY") {

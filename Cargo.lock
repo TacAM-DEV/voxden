@@ -3702,7 +3702,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voxden"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3727,7 +3727,7 @@ dependencies = [
 
 [[package]]
 name = "voxden-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3744,7 +3744,7 @@ dependencies = [
 
 [[package]]
 name = "voxden-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aws-lc-rs",
  "postcard",
@@ -3755,7 +3755,7 @@ dependencies = [
 
 [[package]]
 name = "voxden-remote"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3764,7 +3764,7 @@ dependencies = [
 
 [[package]]
 name = "voxden-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -3784,7 +3784,7 @@ dependencies = [
 
 [[package]]
 name = "voxden-streamdeck"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

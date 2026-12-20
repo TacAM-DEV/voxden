@@ -1,9 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 – 2026-12-20
 
 Ticking *Password* in the window for a channel puts the cursor into the password field. In
 0.2.0 it went to the name, where a password typed at once could be read.
+
+Only the client changes, it works with servers running 0.2.0.
 
 ## 0.2.0 – 2026-12-20
 

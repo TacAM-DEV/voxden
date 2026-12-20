@@ -3,7 +3,7 @@
 <h1 align="center">VoxDen</h1>
 
 Self-hosted voice chat for small groups, written in Rust: one server, one small
-desktop client. **Status: early version (0.2.0).**
+desktop client. **Status: early version (0.2.1).**
 
 - **[Takes over your TeamSpeak 3 server](#move-from-teamspeak-3)**: channels, groups,
   members, rights and bans

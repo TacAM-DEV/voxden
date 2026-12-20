@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+**Server and clients can be updated one after the other** from now on: this version also works
+with servers and clients of 0.2.
+
 ## 0.2.1 – 2026-12-20
 
 Ticking *Password* in the window for a channel puts the cursor into the password field. In

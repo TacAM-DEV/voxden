@@ -8,7 +8,10 @@ use std::{
     time::Duration,
 };
 
-use quinn::{crypto::rustls::QuicClientConfig, Connection, Endpoint, VarInt};
+use quinn::{
+    crypto::rustls::{HandshakeData, QuicClientConfig},
+    Connection, Endpoint, VarInt,
+};
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider},
@@ -17,8 +20,8 @@ use rustls::{
 };
 use tokio::sync::mpsc;
 use voxden_proto::{
-    read_msg, write_msg, ChannelId, ClientMsg, RejectReason, ServerMsg, VoicePacket, ALPN,
-    CLOSE_REMOVED, DEFAULT_PORT, MAX_SERVER_MSG,
+    alpn_up_to, protocol_of, read_msg, write_msg, ChannelId, ClientMsg, RejectReason, ServerMsg,
+    VoicePacket, CLOSE_REMOVED, DEFAULT_PORT, MAX_SERVER_MSG, PROTOCOL,
 };
 
 use crate::{identity::ClientIdentity, room::Room};
@@ -132,13 +135,22 @@ pub fn with_default_port(address: &str) -> String {
 pub async fn connect(
     options: &ConnectOptions,
 ) -> Result<(Session, Room, mpsc::Receiver<Event>), ConnectError> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(options))
+    connect_speaking(options, PROTOCOL).await
+}
+
+/// Like a client that knows no newer protocol than `newest`, for tests.
+pub async fn connect_speaking(
+    options: &ConnectOptions,
+    newest: u8,
+) -> Result<(Session, Room, mpsc::Receiver<Event>), ConnectError> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(options, newest))
         .await
         .map_err(|_| ConnectError::Timeout)?
 }
 
 async fn connect_inner(
     options: &ConnectOptions,
+    newest: u8,
 ) -> Result<(Session, Room, mpsc::Receiver<Event>), ConnectError> {
     let address = with_default_port(&options.address);
     let addr = resolve(&address).await?;
@@ -156,7 +168,7 @@ async fn connect_inner(
     let endpoint = Endpoint::client(local).map_err(failed)?;
     let conn = endpoint
         .connect_with(
-            client_config(pin.clone(), &options.identity).map_err(failed)?,
+            client_config(pin.clone(), &options.identity, newest).map_err(failed)?,
             addr,
             "voxden",
         )
@@ -169,13 +181,22 @@ async fn connect_inner(
             None => failed(e),
         })?;
 
+    let protocol = conn
+        .handshake_data()
+        .and_then(|d| d.downcast::<HandshakeData>().ok())
+        .and_then(|d| protocol_of(&d.protocol?))
+        .ok_or(ConnectError::OtherVersion)?;
+
     let (mut send, mut recv) = conn.open_bi().await.map_err(failed)?;
     let hello = ClientMsg::Hello {
         nick: options.nick.clone(),
         password: options.password.clone(),
     };
     write_msg(&mut send, &hello).await.map_err(failed)?;
-    let mut room = Room::default();
+    let mut room = Room {
+        protocol,
+        ..Room::default()
+    };
     let answer = read_msg::<_, ServerMsg>(&mut recv, MAX_SERVER_MSG).await;
     match answer.map_err(failed)? {
         ServerMsg::Rejected(reason) => return Err(reason.into()),
@@ -271,6 +292,7 @@ fn is_other_version(e: &quinn::ConnectionError) -> bool {
 fn client_config(
     pin: Arc<PinVerifier>,
     identity: &ClientIdentity,
+    newest: u8,
 ) -> anyhow::Result<quinn::ClientConfig> {
     let (cert, key) = identity.tls();
     let mut tls = rustls::ClientConfig::builder_with_provider(pin.provider.clone())
@@ -278,7 +300,7 @@ fn client_config(
         .dangerous()
         .with_custom_certificate_verifier(pin)
         .with_client_auth_cert(cert, key)?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = alpn_up_to(newest);
     let mut transport = quinn::TransportConfig::default();
     transport
         .keep_alive_interval(Some(Duration::from_secs(4)))

@@ -3,6 +3,8 @@ use voxden_proto::{Channel, ChannelId, Group, GroupId, ServerMsg, User, UserId};
 /// The client's copy of who is where on the server.
 #[derive(Debug, Clone, Default)]
 pub struct Room {
+    /// What the server and this client both speak.
+    pub protocol: u8,
     pub my_id: UserId,
     pub server_name: String,
     /// Parents before their children, in the order to show.
@@ -66,6 +68,7 @@ impl Room {
                 my_rights,
             } => {
                 *self = Self {
+                    protocol: self.protocol,
                     my_id: your_id,
                     server_name,
                     channels,

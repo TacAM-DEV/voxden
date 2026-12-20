@@ -1,0 +1,211 @@
+//! Programs that speak protocol 2 (VoxDen 0.2) are still out there. These are its messages
+//! as 0.2.1 wrote them; if one of them changes, old and new versions misunderstand each
+//! other. Add new things as new messages at the end of the enums instead.
+
+use serde::{de::DeserializeOwned, Serialize};
+use voxden_proto::*;
+
+fn client() -> Vec<ClientMsg> {
+    let text = String::from;
+    let spec = ChannelSpec {
+        parent: 1,
+        after: 2,
+        name: text("n"),
+        topic: text("t"),
+        description: text("d"),
+        password: Some(text("p")),
+        max_users: 3,
+        needed_talk_power: -4,
+        temporary: true,
+        default: false,
+    };
+    let value = Value {
+        value: 75,
+        negate: true,
+        skip: false,
+    };
+    vec![
+        ClientMsg::Hello {
+            nick: text("Ann"),
+            password: text("pw"),
+        },
+        ClientMsg::Join {
+            channel: 2,
+            password: Some(text("x")),
+        },
+        ClientMsg::SetStatus {
+            muted: true,
+            deafened: false,
+        },
+        ClientMsg::KickFromChannel {
+            user: 3,
+            reason: text("r"),
+        },
+        ClientMsg::KickFromServer {
+            user: 4,
+            reason: text("r"),
+        },
+        ClientMsg::Ban {
+            user: 5,
+            seconds: 3600,
+            address: true,
+            reason: text("r"),
+        },
+        ClientMsg::GetBans,
+        ClientMsg::Unban(6),
+        ClientMsg::Move {
+            user: 7,
+            channel: 8,
+        },
+        ClientMsg::CreateChannel(spec.clone()),
+        ClientMsg::EditChannel(9, spec),
+        ClientMsg::DeleteChannel(10),
+        ClientMsg::SetMember {
+            uid: text("u"),
+            group: 11,
+            channel: 12,
+            member: true,
+        },
+        ClientMsg::CreateGroup {
+            kind: GroupKind::Channel,
+            name: text("g"),
+            like: Some(13),
+        },
+        ClientMsg::RenameGroup(14, text("g")),
+        ClientMsg::DeleteGroup(15),
+        ClientMsg::GetRights(RightsOf::Group(16)),
+        ClientMsg::GetRights(RightsOf::Channel(17)),
+        ClientMsg::GetRights(RightsOf::Person(text("u"))),
+        ClientMsg::SetRight(
+            RightsOf::PersonInChannel(text("u"), 18),
+            text("b_x"),
+            Some(value),
+        ),
+        ClientMsg::UseKey(text("k")),
+        ClientMsg::CreateKey(19),
+    ]
+}
+
+fn server() -> Vec<ServerMsg> {
+    let text = String::from;
+    let channel = Channel {
+        id: 1,
+        parent: 2,
+        name: text("n"),
+        topic: text("t"),
+        description: text("d"),
+        echo: true,
+        default: false,
+        temporary: true,
+        has_password: false,
+        max_users: 3,
+        needed_talk_power: -4,
+    };
+    let user = User {
+        id: 5,
+        uid: text("u"),
+        nick: text("Ann"),
+        channel: 1,
+        muted: true,
+        deafened: false,
+        can_talk: true,
+        groups: vec![6, 7],
+        channel_group: Some(8),
+    };
+    let group = Group {
+        id: 9,
+        kind: GroupKind::Server,
+        name: text("g"),
+        default: true,
+    };
+    let ban = Ban {
+        id: 10,
+        nick: text("Eve"),
+        target: text("1.2.3.4"),
+        reason: text("r"),
+        by: text("Ann"),
+        until: 1 << 33,
+    };
+    let left = |why| ServerMsg::UserLeft { id: 5, why };
+    let (by, reason) = (text("b"), text("r"));
+    let mut all = vec![
+        ServerMsg::Welcome {
+            your_id: 5,
+            server_name: text("S"),
+            channels: vec![channel.clone()],
+            groups: vec![group.clone()],
+            users: vec![user.clone()],
+            my_rights: vec![(text("b_x"), -1)],
+        },
+        ServerMsg::UserJoined(user.clone()),
+        left(LeftWhy::Left),
+        left(LeftWhy::Kicked {
+            by: by.clone(),
+            reason: reason.clone(),
+        }),
+        left(LeftWhy::Banned { by, reason }),
+        ServerMsg::UserMoved {
+            id: 5,
+            channel: 1,
+            by: Some(text("b")),
+            kicked: None,
+        },
+        ServerMsg::UserStatus {
+            id: 5,
+            muted: false,
+            deafened: true,
+        },
+        ServerMsg::UserChanged(user),
+        ServerMsg::Channels(vec![channel]),
+        ServerMsg::Groups(vec![group]),
+        ServerMsg::MyRights(vec![(text("i_x"), 75)]),
+        ServerMsg::Rights(RightsOf::Group(9), vec![(text("i_x"), Value::default())]),
+        ServerMsg::Bans(vec![ban]),
+        ServerMsg::NewKey {
+            group: text("g"),
+            key: text("k"),
+        },
+        ServerMsg::NeedPassword {
+            channel: 1,
+            wrong: true,
+        },
+        ServerMsg::Notice {
+            good: true,
+            text: text("ok"),
+        },
+    ];
+    all.extend(
+        [
+            RejectReason::WrongPassword,
+            RejectReason::ServerFull,
+            RejectReason::BadNickname,
+            RejectReason::Banned(text(": r")),
+        ]
+        .map(ServerMsg::Rejected),
+    );
+    all
+}
+
+fn hex(msg: &impl Serialize) -> String {
+    let bytes = postcard::to_stdvec(msg).unwrap();
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn same<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(msgs: &[T], old: &str) {
+    let old: Vec<&str> = old.lines().collect();
+    assert_eq!(msgs.len(), old.len());
+    for (msg, old) in msgs.iter().zip(old) {
+        assert_eq!(hex(msg), old, "{msg:?}");
+        let bytes: Vec<u8> = (0..old.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&old[i..i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(&postcard::from_bytes::<T>(&bytes).unwrap(), msg);
+    }
+}
+
+#[test]
+fn messages_of_protocol_2_never_change() {
+    same(&client(), include_str!("protocol_2_client.txt"));
+    same(&server(), include_str!("protocol_2_server.txt"));
+}

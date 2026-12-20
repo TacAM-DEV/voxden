@@ -18,7 +18,9 @@ use anyhow::{Context, Result};
 use quinn::{crypto::rustls::QuicServerConfig, Endpoint, Incoming, VarInt};
 use tokio::sync::Semaphore;
 use tracing::{debug, warn};
-use voxden_proto::{read_msg, write_msg, ClientMsg, RejectReason, ServerMsg, ALPN, MAX_CLIENT_MSG};
+use voxden_proto::{
+    alpn_up_to, read_msg, write_msg, ClientMsg, RejectReason, ServerMsg, MAX_CLIENT_MSG, PROTOCOL,
+};
 
 use hub::Hub;
 use store::Store;
@@ -70,12 +72,22 @@ pub struct Server {
 impl Server {
     /// Must be called inside a tokio runtime.
     pub fn bind(config: &Config, identity: Identity, store: Store) -> Result<Self> {
+        Self::bind_speaking(config, identity, store, PROTOCOL)
+    }
+
+    /// With an older protocol, to test newer clients against it.
+    pub fn bind_speaking(
+        config: &Config,
+        identity: Identity,
+        store: Store,
+        newest: u8,
+    ) -> Result<Self> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut tls = rustls::ServerConfig::builder_with_provider(provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_client_cert_verifier(auth::AnyKey::new(provider))
             .with_single_cert(vec![identity.cert], identity.key)?;
-        tls.alpn_protocols = vec![ALPN.to_vec()];
+        tls.alpn_protocols = alpn_up_to(newest);
 
         let mut transport = quinn::TransportConfig::default();
         transport

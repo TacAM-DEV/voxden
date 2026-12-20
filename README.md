@@ -155,6 +155,9 @@ with the project's key. If the new version does not start, the old one comes bac
 asks by hand. The folder of the program has to be writable for you. The server does not
 update itself: `git pull && ./start-server.sh`, or replace the program.
 
+Server and clients do not have to be updated together: each version also speaks the protocol
+of the version before. What only one side knows is not available until both do.
+
 ## Client files
 
 `%APPDATA%\VoxDen\settings.json` (Linux: `~/.config/VoxDen/settings.json`) holds the settings and the trusted fingerprints. The
@@ -201,6 +204,9 @@ not marked as a pre-release and has `update.txt` and both `voxden-*` programs.
 | `crates/client` | Desktop client: window (egui), sound cards (cpal), hotkeys |
 | `crates/remote` | How other programs on the same PC control the client |
 | `crates/streamdeck` | Stream Deck plugin; its manifest and images are in `streamdeck` |
+
+A new message goes to the end of its enum in `crates/proto` and raises `PROTOCOL`; released
+messages never change, or older versions could not connect any more.
 
 `crates/core/tests/end_to_end.rs` runs real clients against a real server over localhost.
 `cargo run -p voxden-core --example tone -- ADDRESS FINGERPRINT [PASSWORD] [NICK]` joins a

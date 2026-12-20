@@ -6,11 +6,11 @@ use tokio::{sync::mpsc::Receiver, time::timeout};
 use voxden_core::{
     capture::{Capture, Gate},
     identity::ClientIdentity,
-    net::{connect, ConnectError, ConnectOptions, Event, Session},
+    net::{connect, connect_speaking, ConnectError, ConnectOptions, Event, Session},
     playback::Mixer,
     room::Room,
 };
-use voxden_proto::{RejectReason, ServerMsg, FRAME};
+use voxden_proto::{RejectReason, ServerMsg, FRAME, OLDEST_PROTOCOL, PROTOCOL};
 use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
 
 struct TestServer {
@@ -19,6 +19,10 @@ struct TestServer {
 }
 
 fn start(password: &str, max_users: usize) -> TestServer {
+    start_speaking(password, max_users, PROTOCOL)
+}
+
+fn start_speaking(password: &str, max_users: usize, newest: u8) -> TestServer {
     let config = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         password: password.into(),
@@ -29,7 +33,7 @@ fn start(password: &str, max_users: usize) -> TestServer {
     let fingerprint = identity.fingerprint();
     let store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
 
-    let server = Server::bind(&config, identity, store).unwrap();
+    let server = Server::bind_speaking(&config, identity, store, newest).unwrap();
     let address = server.local_addr().unwrap().to_string();
     tokio::spawn(server.run());
     TestServer {
@@ -243,6 +247,31 @@ async fn the_server_knows_people_by_their_key() {
     assert_eq!(&room.me().unwrap().uid, options.identity.uid());
     let (_ben, room, _events) = server.join("Ben").await;
     assert_ne!(&room.me().unwrap().uid, options.identity.uid());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn versions_next_to_each_other_can_talk() {
+    for (server_speaks, client_speaks) in [
+        (PROTOCOL, OLDEST_PROTOCOL),
+        (OLDEST_PROTOCOL, PROTOCOL),
+        (OLDEST_PROTOCOL, OLDEST_PROTOCOL),
+    ] {
+        let server = start_speaking("", 10, server_speaks);
+        let (new, room, _new_events) = server.join("New").await;
+        assert_eq!(room.protocol, server_speaks);
+        let options = server.options("Old", "");
+        let old = connect_speaking(&options, client_speaks).await.unwrap();
+        let (old, room, mut old_events) = old;
+        assert_eq!(room.protocol, server_speaks.min(client_speaks));
+        assert_eq!(room.users.len(), 2);
+        let time = Duration::from_millis(800);
+        let (_, heard) = tokio::join!(talk(&new, 440.0, 20), listen(&mut old_events, time));
+        assert!(
+            loud_seconds(&heard) > 0.3,
+            "{server_speaks} {client_speaks}"
+        );
+        old.disconnect();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

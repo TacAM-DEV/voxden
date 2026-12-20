@@ -11,8 +11,14 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The product name. Everything user-visible takes it from here.
 pub const APP_NAME: &str = "VoxDen";
-/// Bump the number on every incompatible protocol change.
-pub const ALPN: &[u8] = b"voxden/2";
+/// The newest protocol this program speaks.
+///
+/// Messages of a released protocol never change; `tests/protocol_2.rs` watches over that.
+/// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
+pub const PROTOCOL: u8 = 3;
+/// The oldest one it still speaks: that of the version before, so that servers and clients
+/// can be updated one after the other.
+pub const OLDEST_PROTOCOL: u8 = 2;
 pub const DEFAULT_PORT: u16 = 9990;
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -349,6 +355,20 @@ impl VoicePacket {
     }
 }
 
+/// What both sides offer in the TLS handshake (ALPN), the best one first.
+pub fn alpn_up_to(newest: u8) -> Vec<Vec<u8>> {
+    let versions = (OLDEST_PROTOCOL..=newest).rev();
+    versions
+        .map(|v| format!("voxden/{v}").into_bytes())
+        .collect()
+}
+
+/// The protocol that came out of the handshake.
+pub fn protocol_of(alpn: &[u8]) -> Option<u8> {
+    let version = alpn.strip_prefix(b"voxden/")?;
+    std::str::from_utf8(version).ok()?.parse().ok()
+}
+
 /// The name of a key pair: the hash of its public key (DER, SubjectPublicKeyInfo).
 pub fn uid_of(public_key: &[u8]) -> Uid {
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, public_key);
@@ -384,6 +404,15 @@ mod tests {
         assert_eq!((p.sender, p.seq, p.opus.as_slice()), (42, 7, &b"abc"[..]));
         assert!(VoicePacket::relay(1, &[0; 3]).is_none());
         assert!(VoicePacket::relay(1, &[0; 4 + MAX_OPUS_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn protocol_names() {
+        assert_eq!(alpn_up_to(3), [b"voxden/3".to_vec(), b"voxden/2".to_vec()]);
+        for version in OLDEST_PROTOCOL..=PROTOCOL {
+            assert_eq!(protocol_of(&alpn_up_to(version)[0]), Some(version));
+        }
+        assert_eq!(protocol_of(b"h3"), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 – not released yet
+## 0.3.0 – 2026-12-20
 
 **Server and clients can be updated one after the other** from now on: this version also works
 with servers and clients of 0.2.

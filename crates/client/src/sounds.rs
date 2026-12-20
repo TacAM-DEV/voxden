@@ -27,6 +27,10 @@ pub enum Sound {
     Joined,
     /// Somebody went from your channel to another one.
     Left,
+    /// Somebody wrote something you can read.
+    Message,
+    /// Somebody poked you.
+    Poked,
     MicrophoneMuted,
     MicrophoneOn,
     SpeakersMuted,
@@ -72,6 +76,7 @@ impl Sound {
                 | Self::Switched
                 | Self::Joined
                 | Self::Left
+                | Self::Message
                 | Self::TalkStart
                 | Self::TalkEnd
         )
@@ -90,6 +95,8 @@ impl Sound {
             Self::Switched => &[293.7, 440.0],
             Self::Joined => &[329.6],
             Self::Left => &[196.0],
+            Self::Message => &[349.2, 392.0],
+            Self::Poked => &[392.0, 293.7, 392.0, 293.7],
             Self::MicrophoneMuted => &[261.6, 174.6],
             Self::MicrophoneOn => &[174.6, 261.6],
             Self::SpeakersMuted => &[246.9, 164.8],
@@ -188,6 +195,8 @@ mod tests {
             Switched,
             Joined,
             Left,
+            Message,
+            Poked,
             MicrophoneMuted,
             MicrophoneOn,
             SpeakersMuted,

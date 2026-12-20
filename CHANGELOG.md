@@ -1,9 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 – not released yet
 
 **Server and clients can be updated one after the other** from now on: this version also works
 with servers and clients of 0.2.
+
+- Text messages to the channel, to single users and to the whole server, in tabs. Nothing is
+  stored.
+- Poke a user: a sound, a note inside the window and a blinking task bar.
+- Away, with a reason if you like, seen by all in the list.
+- On a server of 0.2 these three are greyed out. Users with a client of 0.2 are marked, as
+  they cannot get messages.
+- The rights of TeamSpeak 3 for messages and pokes work.
+- The list of channels for a hotkey no longer shows dividing lines.
 
 For the server: at the first start it adds the rights for messages and pokes to the groups and
 keeps a copy of the old file as `voxden-before-0.3.0-….db`. Rights that came from TeamSpeak 3

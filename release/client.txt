@@ -18,6 +18,11 @@ Talk
   Settings > Voice has voice activation. Use a headset: there is no echo
   cancellation.
 
+Write
+  The tabs at the bottom are for the server, your channel and single users.
+  Double-click a user to write to them, right-click to poke them. Nothing
+  is stored. The clock in the tool bar shows the others that you are away.
+
 Updates
   VoxDen asks at the start when there is a new version. Settings > General
   turns that off. The folder of the program has to be writable for you.

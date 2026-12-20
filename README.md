@@ -3,7 +3,7 @@
 <h1 align="center">VoxDen</h1>
 
 Self-hosted voice chat for small groups, written in Rust: one server, one small
-desktop client. **Status: early version (0.2.1).**
+desktop client. **Status: early version (0.3.0).**
 
 - **[Takes over your TeamSpeak 3 server](#move-from-teamspeak-3)**: channels, groups,
   members, rights and bans
@@ -13,18 +13,20 @@ desktop client. **Status: early version (0.2.1).**
 - Stream Deck plugin whose keys show the state
 - Client and server for Windows and Linux
 - Volume for each user: select the user or right-click
+- Text messages to the channel, to single users or to the whole server; poke users, and be
+  away with a reason
 - Mute, deafen, noise suppression, choice of microphone and speakers
 - Opus voice over QUIC. The connection to the server is always encrypted (TLS 1.3);
   the server itself can read the voice data, so this is not end-to-end encryption
 - Optional server password
-- Sounds for connecting, disconnecting, channel changes and muting, and a warning when you
+- Sounds for connecting, disconnecting, channel changes, messages and muting, and a warning when you
   talk while muted
 - Reconnects by itself and returns to the same channel
 - The client updates itself, after asking
-- Server tree, details and event log in one window, light or dark like the system
+- Server tree, details, events and messages in one window, light or dark like the system
   (*View* or *Settings > General* to choose)
 
-<p align="center"><img src="docs/images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, server details on the right, event log below" width="820"></p>
+<p align="center"><img src="docs/images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, server details on the right, the messages in the channel below" width="820"></p>
 
 VoxDen uses its own protocol. TeamSpeak or Mumble clients cannot connect.
 
@@ -52,6 +54,23 @@ old rights back.
 2. Start `voxden.exe`, connect to `127.0.0.1`, compare the fingerprint, trust it.
 3. Double-click **Echo test**, hold the talk key (mouse button 4, see *Settings*) and speak:
    you hear yourself.
+
+## Messages
+
+The lower part of the window has tabs: *Server* with what happens there, the channel you are
+in, and one for each person you write with. Double-click a user to write to them. An orange
+tab has something new.
+
+- Nobody stores messages, neither the server nor the client. Who comes later does not see
+  what was written before, and the tabs are empty after a restart.
+- They are encrypted on their way, also those to a single user, but like voice they pass
+  through the server in readable form.
+- Addresses with `http://` or `https://` can be clicked. VoxDen never loads anything from them
+  by itself.
+
+Right-click a user to **poke** them: they hear a sound, see your text in a small window inside
+VoxDen, and the task bar blinks. It never gets in front of a game. **Away** is the clock in the
+tool bar, or with a reason *Self > Away*. It does not mute you.
 
 ## Hotkeys
 
@@ -177,7 +196,7 @@ password is not stored. If the client crashes, the reason is in `crash.log` next
   installed, otherwise it is dark.
 - Linux: hotkeys need X11. Under Wayland they only work while an X11 program (many games
   are) has the focus; otherwise use the button or voice activation.
-- No text chat yet.
+- Messages are only text, and nothing keeps them (see [Messages](#messages)).
 - The programs are not signed, so Windows SmartScreen warns on the first start.
 
 ## Development

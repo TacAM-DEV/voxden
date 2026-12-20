@@ -4,6 +4,7 @@ mod actions;
 mod admin;
 mod app;
 mod audio;
+mod chat;
 mod controller;
 mod hotkey;
 mod icons;

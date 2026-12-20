@@ -21,7 +21,8 @@ use crate::{
     actions,
     admin::Admin,
     audio::{self, Direction},
-    controller::{Controller, LogKind, Phase, Shared},
+    chat::{LogKind, OLD_CLIENT, TOO_OLD},
+    controller::{Controller, Phase, Shared},
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
     keys::Keyboard,
@@ -221,6 +222,19 @@ impl App {
                     actions::perform(&Action::ToggleSpeakers, &self.shared);
                     ui.close_menu();
                 }
+                ui.separator();
+                let away = self.shared.away.lock().unwrap().is_some();
+                let hint = if online { TOO_OLD } else { "Not connected" };
+                let text = if away { "Back again" } else { "Away…" };
+                let button = ui.add_enabled(online && room.has_chat(), egui::Button::new(text));
+                if button.on_disabled_hover_text(hint).clicked() {
+                    if away {
+                        self.shared.set_away(None);
+                    } else {
+                        self.admin.away();
+                    }
+                    ui.close_menu();
+                }
             });
             ui.menu_button("View", |ui| {
                 if self.appearance_choice(ui) {
@@ -317,7 +331,7 @@ impl App {
         }
     }
 
-    fn tool_bar(&mut self, ui: &mut egui::Ui, idle: bool) {
+    fn tool_bar(&mut self, ui: &mut egui::Ui, idle: bool, online: bool, room: &Room) {
         let (muted, deafened) = (
             self.shared.muted.load(Relaxed),
             self.shared.deafened.load(Relaxed),
@@ -347,6 +361,17 @@ impl App {
             if tool(ui, Icon::Speaker, true, deafened, text).clicked() {
                 actions::perform(&Action::ToggleSpeakers, &self.shared);
             }
+            let away = self.shared.away.lock().unwrap().is_some();
+            let text = match (online, room.has_chat(), away) {
+                (false, ..) => "Away",
+                (_, false, _) => TOO_OLD,
+                (_, _, true) => "You are away. Click when you are back",
+                _ => "Away. For a reason see the menu Self",
+            };
+            let enabled = online && room.has_chat();
+            if tool(ui, Icon::Away, enabled, away && online, text).clicked() {
+                self.shared.set_away((!away).then(String::new));
+            }
             ui.separator();
             if tool(ui, Icon::Settings, true, false, "Settings").clicked() {
                 self.open_settings();
@@ -363,6 +388,7 @@ impl App {
             bold: true,
             selected: self.selection == Selection::Server,
             marks: &[],
+            note: "",
         };
         let paint = |p: &egui::Painter, r| icons::paint(p, r, Icon::Server, colors.icon, None);
         if tree_row(ui, row, paint).clicked() {
@@ -403,6 +429,7 @@ impl App {
             } else {
                 &[]
             },
+            note: "",
         };
         let response = tree_row(ui, row, |p, r| {
             if spacer.is_none() {
@@ -431,18 +458,24 @@ impl App {
     fn user_row(&mut self, ui: &mut egui::Ui, room: &Room, user: &User, indent: f32) {
         let colors = palette(ui);
         let speaking = self.is_speaking(room, user.id);
-        let marks: &[Icon] = match (user.muted || !user.can_talk, user.deafened) {
-            (true, true) => &[Icon::Microphone, Icon::Speaker],
-            (true, false) => &[Icon::Microphone],
-            (false, true) => &[Icon::Speaker],
-            (false, false) => &[],
-        };
+        let mut marks = Vec::new();
+        if user.muted || !user.can_talk {
+            marks.push(Icon::Microphone);
+        }
+        if user.deafened {
+            marks.push(Icon::Speaker);
+        }
+        let away = room.away.get(&user.id);
+        if away.is_some() {
+            marks.push(Icon::Away);
+        }
         let row = Row {
             indent,
             text: &user.nick,
             bold: user.id == room.my_id,
             selected: self.selection == Selection::User(user.id),
-            marks,
+            marks: &marks,
+            note: away.map_or("", String::as_str),
         };
         let response = tree_row(ui, row, |p, rect| {
             let r = rect.width() / 2.0;
@@ -457,10 +490,16 @@ impl App {
         if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::User(user.id);
         }
+        if response.double_clicked() && user.id != room.my_id {
+            let mut chats = self.shared.chats.lock().unwrap();
+            chats.open_person(&user.uid, &user.nick);
+        }
         let me = user.id == room.my_id;
         if !me || room.can("i_group_member_add_power") {
             response.context_menu(|ui| {
                 if !me {
+                    self.admin.contact_menu(ui, &self.shared, room, user);
+                    ui.separator();
                     ui.label("Volume");
                     self.user_volume(ui, user);
                 }
@@ -553,6 +592,11 @@ impl App {
                     "may not talk in this channel".into()
                 };
                 let channel_group = user.channel_group.as_slice();
+                let away = match room.away.get(&id).map(String::as_str) {
+                    None => "no",
+                    Some("") => "yes",
+                    Some(text) => text,
+                };
                 facts(
                     ui,
                     &[
@@ -561,9 +605,13 @@ impl App {
                         ("Channel group", names(GroupKind::Channel, channel_group)),
                         ("Microphone", microphone),
                         ("Speakers", on_off(user.deafened)),
+                        ("Away", away.to_string()),
                         ("Identity", short_uid(&user.uid)),
                     ],
                 );
+                if room.cannot_chat.contains(&id) {
+                    ui.label(RichText::new(OLD_CLIENT).color(palette(ui).dim));
+                }
                 if !me {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Volume, only for you").color(palette(ui).dim));
@@ -617,27 +665,47 @@ impl App {
         });
     }
 
-    fn log(&self, ui: &mut egui::Ui) {
-        let colors = palette(ui);
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.spacing_mut().interact_size.y = 0.0;
-                for line in &*self.shared.log.lock().unwrap() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&line.time).color(colors.dim));
-                        let mut text = RichText::new(&line.text);
-                        match line.kind {
-                            LogKind::Info => {}
-                            LogKind::Good => text = text.color(colors.good),
-                            LogKind::Error => text = text.color(colors.error),
+    /// Inside of the window only, so that it never gets in front of a game.
+    fn pokes(&mut self, ctx: &egui::Context) {
+        if self.shared.attention.swap(false, Relaxed) {
+            let blink = egui::UserAttentionType::Informational;
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(blink));
+        }
+        let mut chats = self.shared.chats.lock().unwrap();
+        if chats.pokes.is_empty() {
+            return;
+        }
+        let (mut answer, mut close) = (None, false);
+        egui::Window::new("You were poked")
+            .collapsible(false)
+            .resizable(false)
+            .pivot(Align2::CENTER_TOP)
+            .default_pos(ctx.screen_rect().center_top() + Vec2::new(0.0, 80.0))
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        for poke in &chats.pokes {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&poke.time).color(palette(ui).dim));
+                                ui.label(RichText::new(&poke.nick).strong());
+                                ui.label(&poke.text);
+                                if ui.small_button("Answer").clicked() {
+                                    answer = Some((poke.uid.clone(), poke.nick.clone()));
+                                }
+                            });
                         }
-                        ui.label(text);
                     });
-                }
+                ui.add_space(4.0);
+                close = ui.button("OK").clicked();
             });
+        if let Some((uid, nick)) = &answer {
+            chats.open_person(uid, nick);
+        }
+        if close || answer.is_some() {
+            chats.pokes.clear();
+        }
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui, phase: &Phase, room: &Room) {
@@ -963,7 +1031,7 @@ impl App {
         });
         let names: Vec<Action> = {
             let room = self.shared.room.lock().unwrap();
-            let all = room.channels.iter();
+            let all = room.channels.iter().filter(|c| spacer(c).is_none());
             all.map(|c| Action::Channel(c.name.clone()))
                 .filter(|a| !self.settings.hotkeys.iter().any(|h| h.action == *a))
                 .collect()
@@ -1144,7 +1212,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, idle, online, &room));
         egui::TopBottomPanel::top("tools")
             .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
-            .show(ctx, |ui| self.tool_bar(ui, idle));
+            .show(ctx, |ui| self.tool_bar(ui, idle, online, &room));
         self.poll_updates(ctx);
         // The dialog for connecting covers the bar, so it shows the line itself.
         let is_covered = self.show_connect && !online;
@@ -1163,10 +1231,13 @@ impl eframe::App for App {
             .inner_margin(Margin::same(6));
         egui::TopBottomPanel::bottom("log")
             .resizable(true)
-            .default_height(120.0)
-            .height_range(50.0..=300.0)
+            .default_height(170.0)
+            .height_range(90.0..=400.0)
             .frame(list)
-            .show(ctx, |ui| self.log(ui));
+            .show(ctx, |ui| {
+                let mut chats = self.shared.chats.lock().unwrap();
+                chats.ui(ui, &self.shared, online.then_some(&room));
+            });
         if online {
             egui::SidePanel::left("tree")
                 .resizable(true)
@@ -1220,6 +1291,7 @@ impl eframe::App for App {
         if online {
             self.admin.show(ctx, &self.shared, &room);
         }
+        self.pokes(ctx);
         if self.show_about {
             self.about_dialog(ctx);
         }
@@ -1269,7 +1341,7 @@ pub fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {
     egui::Modal::new(id.into()).frame(frame)
 }
 
-/// A button of the tool bar. `off` crosses the icon out and keeps the button pressed.
+/// A button of the tool bar. `off` keeps the button pressed and crosses sounds out.
 fn tool(ui: &mut egui::Ui, icon: Icon, enabled: bool, off: bool, text: &str) -> egui::Response {
     let sense = if enabled {
         Sense::click()
@@ -1291,7 +1363,7 @@ fn tool(ui: &mut egui::Ui, icon: Icon, enabled: bool, off: bool, text: &str) -> 
     } else {
         colors.dim.gamma_multiply(0.45)
     };
-    let slash = off.then_some(colors.error);
+    let slash = (off && icon != Icon::Away).then_some(colors.error);
     icons::paint(ui.painter(), rect.shrink(6.0), icon, color, slash);
     response.on_hover_text(text)
 }
@@ -1301,8 +1373,10 @@ struct Row<'a> {
     text: &'a str,
     bold: bool,
     selected: bool,
-    /// Icons after the text, crossed out except for the lock.
+    /// Icons after the text. Those for sound are crossed out.
     marks: &'a [Icon],
+    /// Small text behind the icons.
+    note: &'a str,
 }
 
 /// One line of the server tree, clickable over its full width.
@@ -1342,9 +1416,14 @@ fn tree_row(
     let colors = palette(ui);
     for (i, icon) in row.marks.iter().enumerate() {
         let x = text.right() - left.x + 16.0 + i as f32 * 20.0;
-        let slash = (*icon != Icon::Lock).then_some(colors.error);
+        let is_sound = matches!(icon, Icon::Microphone | Icon::Speaker);
+        let slash = is_sound.then_some(colors.error);
         icons::paint(&painter, square(x), *icon, colors.dim, slash);
     }
+    let x = text.right() + 10.0 + row.marks.len() as f32 * 20.0;
+    let at = egui::pos2(x, rect.center().y);
+    let font = FontId::proportional(13.0);
+    painter.text(at, Align2::LEFT_CENTER, row.note, font, colors.dim);
     response
 }
 

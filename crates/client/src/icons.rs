@@ -14,6 +14,7 @@ pub enum Icon {
     Server,
     Channel,
     Lock,
+    Away,
 }
 
 /// Draws `icon` into the square `rect`. `slash` crosses it out in that color.
@@ -77,6 +78,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32, slash: Option<
             p.add(Shape::convex_polygon(tail, color, Stroke::NONE));
         }
         Icon::Lock => {}
+        Icon::Away => {
+            // A clock.
+            arc(0.5, 0.5, 0.38, 0.0, TAU);
+            line(vec![at(0.5, 0.26), at(0.5, 0.5), at(0.68, 0.6)]);
+        }
     }
     if icon == Icon::Lock {
         p.rect_filled(area(0.2, 0.45, 0.8, 0.9), size * 0.08, color);

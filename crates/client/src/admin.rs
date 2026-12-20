@@ -7,11 +7,13 @@ use eframe::egui::{self, Button, RichText, TextEdit, Ui, Vec2};
 use voxden_core::room::{spacer, Room};
 use voxden_proto::{
     rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group, GroupId, GroupKind, RightsOf,
-    ServerMsg, User, UserId, Value, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+    ServerMsg, User, UserId, Value, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS,
+    MAX_TOPIC_CHARS,
 };
 
 use crate::{
     app::dialog,
+    chat::{OLD_CLIENT, TOO_OLD},
     controller::Shared,
     theme::{bold, palette},
 };
@@ -27,6 +29,12 @@ const BAN_TIMES: &[(u32, &str)] = &[
 ];
 
 enum Dialog {
+    Poke {
+        user: UserId,
+        nick: String,
+        text: String,
+    },
+    Away(String),
     Password {
         channel: ChannelId,
         text: String,
@@ -158,6 +166,21 @@ const SWITCHES: &[(&str, &[Switch])] = &[
                     "b_channel_delete_permanent",
                     "b_channel_delete_flag_force",
                 ],
+                &[],
+            ),
+        ],
+    ),
+    (
+        "Messages",
+        &[
+            switch(
+                "Write to the channel",
+                &["b_client_channel_textmessage_send"],
+                &[],
+            ),
+            switch(
+                "Write to the whole server",
+                &["b_client_server_textmessage_send"],
                 &[],
             ),
         ],
@@ -301,6 +324,42 @@ impl Admin {
         {
             shared.send(ClientMsg::GetBans);
             ui.close_menu();
+        }
+    }
+
+    pub fn away(&mut self) {
+        self.dialog = Some(Dialog::Away(String::new()));
+    }
+
+    /// What everybody can do with others, at the top of their menu.
+    pub fn contact_menu(&mut self, ui: &mut Ui, shared: &Shared, room: &Room, user: &User) {
+        let problem = if !room.has_chat() {
+            Some(TOO_OLD)
+        } else if room.cannot_chat.contains(&user.id) {
+            Some(OLD_CLIENT)
+        } else {
+            None
+        };
+        let mut item = |text: &str, power: &str| {
+            let ready = problem.is_none() && room.right(power) >= 0;
+            let hint = problem.unwrap_or("You do not have the right to do that");
+            let response = ui.add_enabled(ready, Button::new(text));
+            let clicked = response.on_disabled_hover_text(hint).clicked();
+            if clicked {
+                ui.close_menu();
+            }
+            clicked
+        };
+        if item("Write a message", "i_client_private_textmessage_power") {
+            let mut chats = shared.chats.lock().unwrap();
+            chats.open_person(&user.uid, &user.nick);
+        }
+        if item("Poke…", "i_client_poke_power") {
+            self.dialog = Some(Dialog::Poke {
+                user: user.id,
+                nick: user.nick.clone(),
+                text: String::new(),
+            });
         }
     }
 
@@ -529,6 +588,25 @@ impl Admin {
                 .inner
             };
             match &mut open {
+                Dialog::Poke { user, nick, text } => {
+                    heading(ui, &format!("Poke \"{nick}\""));
+                    let hint = "What is it about? You can leave it empty";
+                    focus(&line(ui, text, hint, MAX_REASON_CHARS, false));
+                    if buttons(ui, "Poke", true) {
+                        let (user, text) = (*user, text.clone());
+                        send = Some(ClientMsg::Poke { user, text });
+                    }
+                }
+                Dialog::Away(text) => {
+                    heading(ui, "Away");
+                    let hint = "Reason, if you like";
+                    focus(&line(ui, text, hint, MAX_AWAY_CHARS, false));
+                    ui.label("Everybody on the server sees it. Your microphone stays as it is.");
+                    if buttons(ui, "Away", true) {
+                        shared.set_away(Some(std::mem::take(text)));
+                        return true;
+                    }
+                }
                 Dialog::Password {
                     channel,
                     text,

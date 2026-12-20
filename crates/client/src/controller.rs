@@ -19,6 +19,7 @@ use voxden_core::{
 use voxden_proto::{ChannelId, ClientMsg, LeftWhy, ServerMsg};
 
 use crate::{
+    chat::{Chats, LogKind},
     settings::{Settings, TalkMode},
     sounds::Sound,
 };
@@ -38,21 +39,6 @@ pub enum Phase {
     },
     Online,
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LogKind {
-    Info,
-    Good,
-    Error,
-}
-
-pub struct LogLine {
-    pub time: String,
-    pub kind: LogKind,
-    pub text: String,
-}
-
-const MAX_LOG_LINES: usize = 500;
 
 #[derive(Default)]
 pub struct AtomicF32(AtomicU32);
@@ -76,8 +62,12 @@ pub struct Shared {
     pub answers: Mutex<VecDeque<ServerMsg>>,
     /// Passwords of channels that were entered since the start, never saved.
     channel_passwords: Mutex<HashMap<ChannelId, String>>,
-    /// What happened, for the lower part of the window.
-    pub log: Mutex<VecDeque<LogLine>>,
+    /// What happened and what was written, for the lower part of the window.
+    pub chats: Mutex<Chats>,
+    /// Somebody poked the user: the window has to show it in the task bar.
+    pub attention: AtomicBool,
+    /// `Some` = away, with a reason or without.
+    pub away: Mutex<Option<String>>,
     pub mixer: Mutex<Mixer>,
     /// What the audio threads use; the window replaces it on every change.
     pub settings: Mutex<Settings>,
@@ -114,7 +104,9 @@ impl Shared {
             other_version: AtomicBool::new(false),
             answers: Mutex::default(),
             channel_passwords: Mutex::default(),
-            log: Mutex::default(),
+            chats: Mutex::default(),
+            attention: AtomicBool::new(false),
+            away: Mutex::default(),
             mixer: Mutex::default(),
             settings: Mutex::new(settings),
             muted: AtomicBool::new(false),
@@ -162,16 +154,13 @@ impl Shared {
         }
     }
 
+    pub fn set_away(&self, away: Option<String>) {
+        *self.away.lock().unwrap() = away.clone();
+        self.send(ClientMsg::SetAway(away));
+    }
+
     pub fn log(&self, kind: LogKind, text: impl Into<String>) {
-        let mut log = self.log.lock().unwrap();
-        if log.len() == MAX_LOG_LINES {
-            log.pop_front();
-        }
-        log.push_back(LogLine {
-            time: chrono::Local::now().format("%H:%M:%S").to_string(),
-            kind,
-            text: text.into(),
-        });
+        self.chats.lock().unwrap().log(kind, text.into());
     }
 
     fn drop_session(&self) -> Option<Session> {
@@ -186,10 +175,20 @@ impl Shared {
                 self.log(kind, text.as_str());
                 return;
             }
+            ServerMsg::Said { .. } | ServerMsg::NotSaid { .. } | ServerMsg::Poked { .. } => {
+                let is_poke = matches!(msg, ServerMsg::Poked { .. });
+                let room = self.room.lock().unwrap();
+                if self.chats.lock().unwrap().receive(&room, msg) {
+                    self.attention.fetch_or(is_poke, Relaxed);
+                    self.play(if is_poke {
+                        Sound::Poked
+                    } else {
+                        Sound::Message
+                    });
+                }
+                return;
+            }
             ServerMsg::Rights(..)
-            | ServerMsg::Said { .. }
-            | ServerMsg::NotSaid { .. }
-            | ServerMsg::Poked { .. }
             | ServerMsg::Bans(_)
             | ServerMsg::NewKey { .. }
             | ServerMsg::NeedPassword { .. } => {
@@ -208,6 +207,9 @@ impl Shared {
         }
         let sound = Sound::for_message(&room, &msg);
         room.apply(msg);
+        if gone == Some(room.my_id) {
+            self.now_in(&room);
+        }
         if let Some(id) = gone {
             let mut mixer = self.mixer.lock().unwrap();
             if id == room.my_id {
@@ -218,6 +220,12 @@ impl Shared {
         }
         if let Some(sound) = sound {
             self.play(sound);
+        }
+    }
+
+    fn now_in(&self, room: &Room) {
+        if let Some(channel) = room.me().and_then(|me| room.channel(me.channel)) {
+            self.chats.lock().unwrap().now_in(&channel.name);
         }
     }
 
@@ -265,6 +273,8 @@ pub struct Controller {
     ctx: egui::Context,
     /// Ends the current connection or the attempts to get one.
     cancel: Mutex<Arc<Notify>>,
+    /// Where the messages in the window come from.
+    last_address: Mutex<String>,
 }
 
 impl Controller {
@@ -278,6 +288,7 @@ impl Controller {
             shared,
             ctx,
             cancel: Mutex::default(),
+            last_address: Mutex::default(),
         })
     }
 
@@ -286,6 +297,13 @@ impl Controller {
         // Never send a password to another server than the one it was entered for.
         self.shared.channel_passwords.lock().unwrap().clear();
         self.shared.answers.lock().unwrap().clear();
+        *self.shared.away.lock().unwrap() = None;
+        let mut last = self.last_address.lock().unwrap();
+        if *last != options.address {
+            self.shared.chats.lock().unwrap().forget_messages();
+            last.clone_from(&options.address);
+        }
+        drop(last);
         let text = format!("Connecting to {}", options.address);
         self.shared.log(LogKind::Info, text);
         let cancel = Arc::new(Notify::new());
@@ -429,10 +447,15 @@ async fn run_session(
     let text = format!("Connected to \"{}\"", room.server_name);
     shared.log(LogKind::Good, text);
     shared.play(Sound::Connected);
+    shared.now_in(&room);
     *shared.room.lock().unwrap() = room;
     *shared.session.lock().unwrap() = Some(session);
     // The choice from before the connection still applies.
     shared.set_status(shared.muted.load(Relaxed), shared.deafened.load(Relaxed));
+    let away = shared.away.lock().unwrap().clone();
+    if away.is_some() {
+        shared.set_away(away);
+    }
     *shared.phase.lock().unwrap() = Phase::Online;
     ctx.request_repaint();
 
@@ -631,6 +654,12 @@ mod tests {
         };
         shared.join(id, None);
         wait_for("changing the channel", || is(&name));
+        shared.set_away(Some("lunch".into()));
+        let is_away = || {
+            let room = shared.room.lock().unwrap();
+            room.away.get(&room.my_id).is_some_and(|t| t == "lunch")
+        };
+        wait_for("being away", is_away);
 
         endpoint.close(0u8.into(), b"server shutting down");
         runtime.block_on(task).unwrap();
@@ -640,6 +669,7 @@ mod tests {
         });
         let (_, endpoint, _, _) = start(address);
         wait_for("reconnecting", || online() && is(&name));
+        wait_for("being away still", is_away);
 
         // Leaving on purpose must not reconnect, neither online nor between two attempts.
         endpoint.close(0u8.into(), b"server shutting down");

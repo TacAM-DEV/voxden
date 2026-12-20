@@ -874,10 +874,14 @@ impl ChannelForm {
             .show(ui, |ui| ui.add(edit).has_focus())
             .inner;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.with_password, "Password");
+            let ticked = ui.checkbox(&mut self.with_password, "Password").changed();
             let hint = if self.had_password { "unchanged" } else { "" };
             ui.add_enabled_ui(self.with_password, |ui| {
-                line(ui, &mut self.password, hint, 256, true)
+                let field = line(ui, &mut self.password, hint, 256, true);
+                // Or the password would be typed into the name, for all to see.
+                if ticked && self.with_password {
+                    field.request_focus();
+                }
             });
         });
         ui.horizontal(|ui| {

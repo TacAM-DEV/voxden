@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+Ticking *Password* in the window for a channel puts the cursor into the password field. In
+0.2.0 it went to the name, where a password typed at once could be read.
+
 ## 0.2.0 – 2026-12-20
 
 **Server and clients have to be updated together:** 0.1.0 and 0.2.0 cannot connect to

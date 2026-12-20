@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 – not released yet
+## 0.2.0 – 2026-12-20
 
 **Server and clients have to be updated together:** 0.1.0 and 0.2.0 cannot connect to
 each other.

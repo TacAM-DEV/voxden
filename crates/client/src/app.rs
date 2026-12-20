@@ -1464,7 +1464,8 @@ fn facts(ui: &mut egui::Ui, facts: &[(&str, String)]) {
         .show(ui, |ui| {
             for (name, value) in facts {
                 ui.label(RichText::new(*name).color(palette(ui).dim));
-                ui.label(value);
+                // In a grid text does not wrap by itself.
+                ui.add(egui::Label::new(value).wrap());
                 ui.end_row();
             }
         });

@@ -87,6 +87,7 @@ pub enum End {
 pub struct Session {
     conn: Connection,
     control: mpsc::UnboundedSender<ClientMsg>,
+    protocol: u8,
 }
 
 impl Session {
@@ -95,7 +96,10 @@ impl Session {
     }
 
     pub fn send(&self, msg: ClientMsg) {
-        let _ = self.control.send(msg);
+        // An old server would end the connection over a message it does not know.
+        if msg.since() <= self.protocol {
+            let _ = self.control.send(msg);
+        }
     }
 
     pub fn set_status(&self, muted: bool, deafened: bool) {
@@ -257,7 +261,12 @@ async fn connect_inner(
         task_conn.close(VarInt::from_u32(0), b"");
         let _ = events.send(Event::Disconnected(end)).await;
     });
-    Ok((Session { conn, control }, room, receiver))
+    let session = Session {
+        conn,
+        control,
+        protocol,
+    };
+    Ok((session, room, receiver))
 }
 
 async fn resolve(address: &str) -> Result<SocketAddr, ConnectError> {

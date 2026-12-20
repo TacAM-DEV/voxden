@@ -15,11 +15,15 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use quinn::{crypto::rustls::QuicServerConfig, Endpoint, Incoming, VarInt};
+use quinn::{
+    crypto::rustls::{HandshakeData, QuicServerConfig},
+    Endpoint, Incoming, VarInt,
+};
 use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use voxden_proto::{
-    alpn_up_to, read_msg, write_msg, ClientMsg, RejectReason, ServerMsg, MAX_CLIENT_MSG, PROTOCOL,
+    alpn_up_to, protocol_of, read_msg, write_msg, ClientMsg, RejectReason, ServerMsg,
+    MAX_CLIENT_MSG, PROTOCOL,
 };
 
 use hub::Hub;
@@ -157,8 +161,13 @@ async fn serve(
     };
 
     let uid = auth::uid(&conn)?;
+    let protocol = conn
+        .handshake_data()
+        .and_then(|d| d.downcast::<HandshakeData>().ok())
+        .and_then(|d| protocol_of(&d.protocol?))
+        .context("no protocol")?;
 
-    let (id, mut control) = match hub.join(&uid, &nick, &password, &conn) {
+    let (id, mut control) = match hub.join(&uid, &nick, &password, &conn, protocol) {
         Ok(joined) => joined,
         Err(reason) => {
             warn!(%peer, "rejected: {reason}");
@@ -180,6 +189,7 @@ async fn serve(
         loop {
             let msg = read_msg::<_, ClientMsg>(&mut recv, MAX_CLIENT_MSG).await?;
             anyhow::ensure!(limit.allow(), "too many control messages");
+            anyhow::ensure!(msg.since() <= protocol, "message of a newer protocol");
             hub.handle(id, msg);
         }
     };

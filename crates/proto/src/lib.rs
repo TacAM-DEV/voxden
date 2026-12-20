@@ -30,6 +30,8 @@ pub const MAX_OPUS_BYTES: usize = 1000;
 pub const MAX_CHANNEL_NAME_CHARS: usize = 40;
 pub const MAX_TOPIC_CHARS: usize = 255;
 pub const MAX_DESCRIPTION_CHARS: usize = 8192;
+pub const MAX_CHAT_CHARS: usize = 1024;
+pub const MAX_AWAY_CHARS: usize = 80;
 /// What a server accepts from a client, even from one that has not logged in.
 pub const MAX_CLIENT_MSG: usize = 64 * 1024;
 /// What a client accepts from its server: all channels with their descriptions.
@@ -145,6 +147,15 @@ pub struct Ban {
     pub until: u64,
 }
 
+/// Who a text message is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChatTo {
+    Server,
+    /// The one the sender is in.
+    Channel,
+    User(UserId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
     Hello {
@@ -204,6 +215,27 @@ pub enum ClientMsg {
     SetRight(RightsOf, String, Option<Value>),
     UseKey(String),
     CreateKey(GroupId),
+    // Since protocol 3.
+    Say {
+        to: ChatTo,
+        text: String,
+    },
+    Poke {
+        user: UserId,
+        text: String,
+    },
+    /// `None` = back again.
+    SetAway(Option<String>),
+}
+
+impl ClientMsg {
+    /// The protocol that brought this message; older servers must not get it.
+    pub fn since(&self) -> u8 {
+        match self {
+            Self::Say { .. } | Self::Poke { .. } | Self::SetAway(_) => 3,
+            _ => 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,6 +295,42 @@ pub enum ServerMsg {
         good: bool,
         text: String,
     },
+    // Since protocol 3.
+    /// Also goes back to the sender, as a sign that it arrived.
+    Said {
+        from: UserId,
+        to: ChatTo,
+        text: String,
+    },
+    /// A message of yours was refused.
+    NotSaid {
+        to: ChatTo,
+        why: String,
+    },
+    Poked {
+        from: UserId,
+        text: String,
+    },
+    Away {
+        id: UserId,
+        text: Option<String>,
+    },
+    /// This user has an old client, which cannot show messages.
+    CannotChat(UserId),
+}
+
+impl ServerMsg {
+    /// The protocol that brought this message; older clients must not get it.
+    pub fn since(&self) -> u8 {
+        match self {
+            Self::Said { .. }
+            | Self::NotSaid { .. }
+            | Self::Poked { .. }
+            | Self::Away { .. }
+            | Self::CannotChat(_) => 3,
+            _ => 2,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
@@ -392,6 +460,17 @@ pub fn clean_line(raw: &str, max_chars: usize) -> String {
     text.trim().to_string()
 }
 
+/// A text message from somebody else as one line. Characters that turn the direction of the
+/// text around are dropped, as they can make an address look like another one.
+pub fn clean_chat(raw: &str, max_chars: usize) -> String {
+    let text: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .collect();
+    clean_line(&text, max_chars)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +483,20 @@ mod tests {
         assert_eq!((p.sender, p.seq, p.opus.as_slice()), (42, 7, &b"abc"[..]));
         assert!(VoicePacket::relay(1, &[0; 3]).is_none());
         assert!(VoicePacket::relay(1, &[0; 4 + MAX_OPUS_BYTES + 1]).is_none());
+    }
+
+    #[test]
+    fn chat_is_one_clean_line() {
+        assert_eq!(clean_chat(" a\nb\tc\u{7} ", 99), "a b c");
+        assert_eq!(clean_chat("x\u{202e}gpj.exe", 99), "xgpj.exe");
+        assert_eq!(clean_chat("Grüße 👋", 99), "Grüße 👋");
+        assert_eq!(
+            clean_chat(&"ä".repeat(2000), MAX_CHAT_CHARS)
+                .chars()
+                .count(),
+            1024
+        );
+        assert_eq!(clean_chat(" \n ", 99), "");
     }
 
     #[test]

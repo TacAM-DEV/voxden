@@ -93,6 +93,27 @@ pub const KNOWN: &[(&str, &str)] = &[
         "i_channel_needed_delete_power",
         "Power needed to delete the channel",
     ),
+    (
+        "b_client_channel_textmessage_send",
+        "Write messages to the channel",
+    ),
+    (
+        "b_client_server_textmessage_send",
+        "Write messages to the whole server",
+    ),
+    (
+        "i_client_private_textmessage_power",
+        "Power to write to single users (-1: to nobody)",
+    ),
+    (
+        "i_client_needed_private_textmessage_power",
+        "Power needed to write to this user",
+    ),
+    ("i_client_poke_power", "Power to poke users (-1: nobody)"),
+    (
+        "i_client_needed_poke_power",
+        "Power needed to poke this user",
+    ),
     ("i_client_move_power", "Power to move users"),
     (
         "i_client_needed_move_power",

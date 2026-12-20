@@ -187,6 +187,9 @@ impl Shared {
                 return;
             }
             ServerMsg::Rights(..)
+            | ServerMsg::Said { .. }
+            | ServerMsg::NotSaid { .. }
+            | ServerMsg::Poked { .. }
             | ServerMsg::Bans(_)
             | ServerMsg::NewKey { .. }
             | ServerMsg::NeedPassword { .. } => {

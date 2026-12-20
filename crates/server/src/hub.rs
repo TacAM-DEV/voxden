@@ -12,14 +12,16 @@ use quinn::{Connection, VarInt};
 use tokio::sync::mpsc;
 use tracing::{error, info};
 use voxden_proto::{
-    clean_line, clean_nick, rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group,
-    GroupId, GroupKind, LeftWhy, RejectReason, RightsOf, ServerMsg, Uid, User, UserId, Value,
-    VoicePacket, CLOSE_REMOVED, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+    clean_chat, clean_line, clean_nick, rights, Ban, Channel, ChannelId, ChannelSpec, ChatTo,
+    ClientMsg, Group, GroupId, GroupKind, LeftWhy, RejectReason, RightsOf, ServerMsg, Uid, User,
+    UserId, Value, VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS,
+    MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
 };
 
 use crate::{
     rights::{On, PersonId},
     store::{self, is_password, now, KeyFor, NewChannel, Store},
+    RateLimit,
 };
 
 /// A client that is this many control messages behind is dropped.
@@ -35,10 +37,22 @@ struct Client {
     control: mpsc::Sender<ServerMsg>,
     /// What this client was told last.
     rights: Vec<(String, i32)>,
+    protocol: u8,
+    away: Option<String>,
+    /// Against floods of messages and pokes. Nobody is thrown out for it.
+    chat_limit: RateLimit,
+    poke_limit: RateLimit,
 }
 
 impl Client {
+    fn can_chat(&self) -> bool {
+        self.protocol >= 3
+    }
+
     fn send(&self, msg: ServerMsg) {
+        if msg.since() > self.protocol {
+            return;
+        }
         if self.control.try_send(msg).is_err() {
             // Its own task notices the closed connection and cleans up.
             self.conn.close(VarInt::from_u32(1), b"too slow");
@@ -149,6 +163,51 @@ impl State {
             self.right(id, channel, power),
             self.right(target, channel, needed),
         )
+    }
+
+    /// For messages and pokes. As in TeamSpeak 3, equal is enough, so without any numbers
+    /// everybody can reach everybody, and -1 is for those who cannot reach anybody.
+    fn may_reach(&self, id: UserId, target: UserId, power: &str, needed: &str) -> Answer {
+        if id == target {
+            return Err("that is you".into());
+        }
+        let channel = Some(self.user(target)?.channel);
+        if !self.clients[&target].can_chat() {
+            return Err("this user has an old version that cannot show messages".into());
+        }
+        let power = self.right(id, channel, power);
+        allow(power >= 0 && power >= self.right(target, channel, needed))
+    }
+
+    fn say(&mut self, id: UserId, to: ChatTo, text: &str) -> Answer {
+        let text = clean_chat(text, MAX_CHAT_CHARS);
+        if text.is_empty() {
+            return Ok(());
+        }
+        let channel = self.user(id)?.channel;
+        match to {
+            ChatTo::Server => self.has(id, None, "b_client_server_textmessage_send")?,
+            ChatTo::Channel => self.has(id, Some(channel), "b_client_channel_textmessage_send")?,
+            ChatTo::User(user) => self.may_reach(
+                id,
+                user,
+                "i_client_private_textmessage_power",
+                "i_client_needed_private_textmessage_power",
+            )?,
+        }
+        let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+        if !client.chat_limit.allow() {
+            return Err(TOO_FAST.into());
+        }
+        let msg = ServerMsg::Said { from: id, to, text };
+        for client in self.clients.values().filter(|c| match to {
+            ChatTo::Server => true,
+            ChatTo::Channel => c.user.channel == channel,
+            ChatTo::User(user) => [id, user].contains(&c.user.id),
+        }) {
+            client.send(msg.clone());
+        }
+        Ok(())
     }
 
     /// Tells everybody what is different since the last time. Called after every change.
@@ -902,6 +961,10 @@ impl State {
     }
 
     fn act(&mut self, id: UserId, msg: ClientMsg, password_ok: bool) -> Answer {
+        if !self.clients.contains_key(&id) {
+            // Removed while this was on its way.
+            return Err(Refusal::Done);
+        }
         match msg {
             ClientMsg::Hello { .. } => {}
             ClientMsg::Join { channel, .. } => {
@@ -929,6 +992,41 @@ impl State {
                     deafened,
                 });
                 // Nobody's rights depend on it.
+                return Err(Refusal::Done);
+            }
+            ClientMsg::Say { to, text } => {
+                match self.say(id, to, &text) {
+                    Err(Refusal::Text(why)) => {
+                        self.clients[&id].send(ServerMsg::NotSaid { to, why });
+                    }
+                    other => other?,
+                }
+                return Err(Refusal::Done);
+            }
+            ClientMsg::Poke { user, text } => {
+                self.may_reach(
+                    id,
+                    user,
+                    "i_client_poke_power",
+                    "i_client_needed_poke_power",
+                )?;
+                let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+                if !client.poke_limit.allow() {
+                    return Err(TOO_FAST.into());
+                }
+                let text = clean_chat(&text, MAX_REASON_CHARS);
+                self.clients[&user].send(ServerMsg::Poked { from: id, text });
+                let nick = self.user(user)?.nick.clone();
+                self.notice(id, true, format!("You poked \"{nick}\""));
+                return Err(Refusal::Done);
+            }
+            ClientMsg::SetAway(text) => {
+                let text = text.map(|t| clean_chat(&t, MAX_AWAY_CHARS));
+                let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+                if client.away != text {
+                    client.away = text.clone();
+                    self.broadcast(ServerMsg::Away { id, text });
+                }
                 return Err(Refusal::Done);
             }
             ClientMsg::KickFromChannel { user, reason } => {
@@ -1068,6 +1166,7 @@ impl State {
     }
 }
 
+const TOO_FAST: &str = "that was too much at once, wait a moment";
 const DEFAULT_IS_OPEN: &str = "new users start in this channel, so it must be permanent and open";
 
 fn set_talk_power(tx: &rusqlite::Transaction, channel: ChannelId, power: i32) -> Result<()> {
@@ -1113,6 +1212,7 @@ impl Hub {
         nick: &str,
         password: &str,
         conn: &Connection,
+        protocol: u8,
     ) -> Result<(UserId, mpsc::Receiver<ServerMsg>), RejectReason> {
         let ip = conn.remote_address().ip().to_canonical();
         let mut state = self.state();
@@ -1159,6 +1259,9 @@ impl Hub {
             channel_group: None,
         });
         state.broadcast(ServerMsg::UserJoined(user.clone()));
+        if protocol < 3 {
+            state.broadcast(ServerMsg::CannotChat(id));
+        }
         info!(id, nick = %user.nick, uid = %user.uid, "joined");
 
         let (control, receiver) = mpsc::channel(CONTROL_QUEUE);
@@ -1168,6 +1271,10 @@ impl Hub {
             conn: conn.clone(),
             control,
             rights: Vec::new(),
+            protocol,
+            away: None,
+            chat_limit: RateLimit::new(1.0, 8.0),
+            poke_limit: RateLimit::new(0.2, 3.0),
         };
         state.clients.insert(id, client);
         let my_rights = state.rights_of(id);
@@ -1183,6 +1290,17 @@ impl Hub {
         let client = state.clients.get_mut(&id).expect("just added");
         client.rights = my_rights;
         client.send(welcome);
+        // `Welcome` itself cannot say it, as old clients get the same one.
+        let client = &state.clients[&id];
+        for (other, c) in &state.clients {
+            if let Some(text) = &c.away {
+                let (id, text) = (*other, Some(text.clone()));
+                client.send(ServerMsg::Away { id, text });
+            }
+            if !c.can_chat() {
+                client.send(ServerMsg::CannotChat(*other));
+            }
+        }
         Ok((id, receiver))
     }
 

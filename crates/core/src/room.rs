@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use voxden_proto::{Channel, ChannelId, Group, GroupId, ServerMsg, User, UserId};
 
 /// The client's copy of who is where on the server.
@@ -13,9 +15,18 @@ pub struct Room {
     pub users: Vec<User>,
     /// What I can do in my channel, without the rights that are 0.
     pub my_rights: Vec<(String, i32)>,
+    /// Who is away, with the reason if they gave one.
+    pub away: HashMap<UserId, String>,
+    /// Whose client is too old for messages.
+    pub cannot_chat: HashSet<UserId>,
 }
 
 impl Room {
+    /// Whether the server has messages, poking and being away.
+    pub fn has_chat(&self) -> bool {
+        self.protocol >= 3
+    }
+
     pub fn me(&self) -> Option<&User> {
         self.users.iter().find(|u| u.id == self.my_id)
     }
@@ -75,10 +86,25 @@ impl Room {
                     groups,
                     users,
                     my_rights,
+                    away: HashMap::new(),
+                    cannot_chat: HashSet::new(),
                 };
             }
             ServerMsg::UserJoined(user) => self.users.push(user),
-            ServerMsg::UserLeft { id, .. } => self.users.retain(|u| u.id != id),
+            ServerMsg::UserLeft { id, .. } => {
+                self.users.retain(|u| u.id != id);
+                self.away.remove(&id);
+                self.cannot_chat.remove(&id);
+            }
+            ServerMsg::Away { id, text } => {
+                match text {
+                    Some(text) => self.away.insert(id, text),
+                    None => self.away.remove(&id),
+                };
+            }
+            ServerMsg::CannotChat(id) => {
+                self.cannot_chat.insert(id);
+            }
             ServerMsg::UserMoved { id, channel, .. } => {
                 if let Some(u) = self.user_mut(id) {
                     u.channel = channel;
@@ -108,7 +134,10 @@ impl Room {
             | ServerMsg::Bans(_)
             | ServerMsg::NewKey { .. }
             | ServerMsg::NeedPassword { .. }
-            | ServerMsg::Notice { .. } => {}
+            | ServerMsg::Notice { .. }
+            | ServerMsg::Said { .. }
+            | ServerMsg::NotSaid { .. }
+            | ServerMsg::Poked { .. } => {}
         }
         self.users.sort_by_key(|u| u.nick.to_lowercase());
     }

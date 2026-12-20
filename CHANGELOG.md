@@ -5,6 +5,11 @@
 **Server and clients can be updated one after the other** from now on: this version also works
 with servers and clients of 0.2.
 
+For the server: at the first start it adds the rights for messages and pokes to the groups and
+keeps a copy of the old file as `voxden-before-0.3.0-….db`. Rights that came from TeamSpeak 3
+stay as they were and start to work. A server of 0.2 cannot read the new file; to go back,
+use the copy.
+
 ## 0.2.1 – 2026-12-20
 
 Ticking *Password* in the window for a channel puts the cursor into the password field. In

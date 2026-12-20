@@ -82,7 +82,8 @@ old one has not been used.
 | Bans by name or address pattern | No |
 | User limit including the channels inside | No |
 | Hiding who is in a channel (subscribe power) | No, everybody sees it |
-| Files, icons, avatars, messages, complaints | No |
+| Rights for text messages and pokes | Same, they work at once |
+| Files, icons, avatars, offline messages, complaints | No |
 
 Rights for things that VoxDen does not have are stored all the same. They start to work
 when VoxDen gets the feature.

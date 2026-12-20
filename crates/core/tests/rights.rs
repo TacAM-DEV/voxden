@@ -5,11 +5,12 @@ use std::{sync::Arc, time::Duration};
 use tokio::{sync::mpsc::Receiver, time::timeout};
 use voxden_core::{
     identity::ClientIdentity,
-    net::{connect, ConnectError, ConnectOptions, End, Event, Session},
+    net::{connect, connect_speaking, ConnectError, ConnectOptions, End, Event, Session},
     room::Room,
 };
 use voxden_proto::{
-    ChannelSpec, ClientMsg, GroupId, GroupKind, RejectReason, RightsOf, ServerMsg, UserId, Value,
+    ChannelSpec, ChatTo, ClientMsg, GroupId, GroupKind, RejectReason, RightsOf, ServerMsg, UserId,
+    Value,
 };
 use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
 
@@ -223,6 +224,204 @@ async fn guests_can_do_nothing_to_others() {
     other.session.join(2, None);
     let moved = |r: &Room, _: &ServerMsg| r.me().unwrap().channel == 2;
     other.until("joining", moved).await;
+}
+
+fn say(to: ChatTo, text: &str) -> ClientMsg {
+    let text = text.into();
+    ClientMsg::Say { to, text }
+}
+
+fn right(on: RightsOf, name: &str, value: i32) -> ClientMsg {
+    let value = Value {
+        value,
+        ..Value::default()
+    };
+    ClientMsg::SetRight(on, name.into(), Some(value))
+}
+
+impl Person {
+    async fn hears(&mut self) -> (UserId, ChatTo, String) {
+        let said = self.until("a message", |_, m| matches!(m, ServerMsg::Said { .. }));
+        match said.await {
+            ServerMsg::Said { from, to, text } => (from, to, text),
+            _ => unreachable!(),
+        }
+    }
+
+    async fn not_said(&mut self) -> String {
+        let answer = self.until("a refusal", |_, m| matches!(m, ServerMsg::NotSaid { .. }));
+        match answer.await {
+            ServerMsg::NotSaid { why, .. } => why,
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_reach_those_they_are_for() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    let mut ben = server.join("Ben").await;
+    let mut cleo = server.join("Cleo").await;
+    cleo.session.join(2, None);
+    cleo.until("moving", |r, _| r.me().unwrap().channel == 2)
+        .await;
+
+    // Each one gets the messages in this order, so a wrong one would show up.
+    ann.send(say(ChatTo::User(ben.id()), "only you"));
+    ann.send(say(ChatTo::Channel, " to\nthe\u{202e} channel "));
+    for person in [&mut ann, &mut ben] {
+        let (from, to, text) = person.hears().await;
+        assert!(matches!(to, ChatTo::User(_)));
+        assert_eq!(text, "only you");
+        let (other, to, text) = person.hears().await;
+        assert_eq!(
+            (from, to, text.as_str()),
+            (other, ChatTo::Channel, "to the channel")
+        );
+    }
+    ann.send(say(ChatTo::Server, "x"));
+    assert!(ann.not_said().await.contains("right"));
+    ann.send(say(ChatTo::User(ann.id()), "x"));
+    assert!(ann.not_said().await.contains("you"));
+    ann.send(say(ChatTo::User(999), "x"));
+    assert!(ann.not_said().await.contains("left"));
+
+    assert_eq!(admin.hears().await.2, "to the channel");
+    admin.send(say(ChatTo::Server, "to all"));
+    for person in [&mut admin, &mut ann, &mut ben, &mut cleo] {
+        let (_, to, text) = person.hears().await;
+        assert_eq!((to, text.as_str()), (ChatTo::Server, "to all"));
+    }
+
+    // Only so many at once, but nobody is thrown out.
+    for i in 0..20 {
+        cleo.send(say(ChatTo::Channel, &i.to_string()));
+    }
+    assert!(cleo.not_said().await.contains("too much"));
+    ann.send(say(ChatTo::User(cleo.id()), "still there?"));
+    cleo.until(
+        "a message",
+        |_, m| matches!(m, ServerMsg::Said { text, .. } if text == "still there?"),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rights_for_messages_and_pokes() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    admin.until("Ann joining", |r, _| r.users.len() == 2).await;
+    let poke = |user| ClientMsg::Poke {
+        user,
+        text: "hey".into(),
+    };
+    ann.send(poke(admin.id()));
+    let poked = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Poked { .. });
+    let poked = admin.until("a poke", poked).await;
+    let expected = ServerMsg::Poked {
+        from: ann.id(),
+        text: "hey".into(),
+    };
+    assert_eq!(poked, expected);
+
+    let uid = admin.options.identity.uid().clone();
+    for name in [
+        "i_client_needed_poke_power",
+        "i_client_needed_private_textmessage_power",
+    ] {
+        admin.send(right(RightsOf::Person(uid.clone()), name, 75));
+    }
+    let guests = admin.group("Guest", GroupKind::Server);
+    let name = "b_client_channel_textmessage_send";
+    admin.send(right(RightsOf::Group(guests), name, 0));
+    ann.until("losing the right", |r, _| !r.can(name)).await;
+    ann.send(poke(admin.id()));
+    assert!(ann.refused().await.contains("right"));
+    ann.send(say(ChatTo::User(admin.id()), "x"));
+    assert!(ann.not_said().await.contains("right"));
+    ann.send(say(ChatTo::Channel, "x"));
+    assert!(ann.not_said().await.contains("right"));
+
+    for _ in 0..4 {
+        admin.send(poke(ann.id()));
+    }
+    let refused = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Notice { good: false, text } if text.contains("too much"));
+    admin.until("a refusal", refused).await;
+
+    // -1 takes it away even from those who reach people without any number.
+    admin.send(right(RightsOf::Group(guests), "i_client_poke_power", -1));
+    let gone = |r: &Room, _: &ServerMsg| r.right("i_client_poke_power") < 0;
+    ann.until("losing the power", gone).await;
+    let ben = server.join("Ben").await;
+    ann.send(poke(ben.id()));
+    assert!(ann.refused().await.contains("right"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn being_away_is_seen_by_all() {
+    let server = start("");
+    let mut ann = server.join("Ann").await;
+    let id = ann.id();
+    ann.send(ClientMsg::SetAway(Some("lunch".into())));
+    let is = |text: Option<&'static str>| {
+        move |r: &Room, _: &ServerMsg| r.away.get(&id).map(String::as_str) == text
+    };
+    ann.until("being away", is(Some("lunch"))).await;
+    let mut ben = server.join("Ben").await;
+    ben.until("learning it later", is(Some("lunch"))).await;
+    ann.send(ClientMsg::SetAway(Some(String::new())));
+    ben.until("no reason", is(Some(""))).await;
+    ann.send(ClientMsg::SetAway(None));
+    ben.until("being back", is(None)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_clients_never_see_what_they_do_not_know() {
+    let server = start("");
+    let mut ann = server.join("Ann").await;
+    ann.send(ClientMsg::SetAway(Some("lunch".into())));
+    let options = ConnectOptions {
+        nick: "Old".into(),
+        identity: ClientIdentity::generate().unwrap(),
+        ..ann.options.clone()
+    };
+    let (session, room, events) = connect_speaking(&options, 2).await.unwrap();
+    let mut old = Person {
+        session,
+        room,
+        events,
+        options,
+    };
+    assert!(!old.room.has_chat());
+    let id = old.id();
+    let marked = move |r: &Room, _: &ServerMsg| r.cannot_chat.contains(&id);
+    ann.until("marking the old one", marked).await;
+    let mut ben = server.join("Ben").await;
+    ben.until("learning it later", marked).await;
+
+    ann.send(say(ChatTo::User(id), "hello"));
+    assert!(ann.not_said().await.contains("old version"));
+    ann.send(ClientMsg::Poke {
+        user: id,
+        text: String::new(),
+    });
+    assert!(ann.refused().await.contains("old version"));
+    ann.send(say(ChatTo::Channel, "hello"));
+    ann.send(ClientMsg::SetAway(None));
+    ann.hears().await;
+    // Dropped on this side already, so the connection survives.
+    old.send(say(ChatTo::Channel, "hello"));
+    old.session.set_status(true, false);
+    loop {
+        match timeout(Duration::from_secs(3), old.events.recv()).await {
+            Ok(Some(Event::Control(ServerMsg::UserStatus { .. }))) => break,
+            Ok(Some(Event::Control(msg))) => assert!(msg.since() <= 2, "{msg:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

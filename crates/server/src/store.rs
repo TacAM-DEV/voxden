@@ -12,6 +12,7 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 use aws_lc_rs::{digest, pbkdf2, rand};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use tracing::info;
 use voxden_proto::{rights, Channel, ChannelId, Group, GroupId, GroupKind, Uid, Value};
 
 use crate::{
@@ -21,7 +22,8 @@ use crate::{
 
 pub const DB_FILE: &str = "voxden.db";
 const LOCK_FILE: &str = "voxden.lock";
-const SCHEMA_VERSION: i64 = 1;
+/// 2: the same tables, but with rights for messages and pokes.
+const SCHEMA_VERSION: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
 CREATE TABLE channels (
@@ -124,17 +126,17 @@ impl Store {
                 dir.display()
             );
         }
-        let mut store = Self::with(open_file(&dir.join(DB_FILE))?, channels)?;
+        let mut store = Self::with(open_file(&dir.join(DB_FILE))?, channels, Some(dir))?;
         store._lock = Some(lock);
         Ok(store)
     }
 
     /// Gone when dropped.
     pub fn in_memory(channels: &[ChannelConfig]) -> Result<Self> {
-        Self::with(Connection::open_in_memory()?, channels)
+        Self::with(Connection::open_in_memory()?, channels, None)
     }
 
-    fn with(mut db: Connection, channels: &[ChannelConfig]) -> Result<Self> {
+    fn with(mut db: Connection, channels: &[ChannelConfig], dir: Option<&Path>) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(5))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
@@ -147,6 +149,19 @@ impl Store {
             tx.execute_batch(SCHEMA)?;
             let admins = fill(&tx, channels)?;
             first_key = Some(new_key(&tx, KeyFor::Group(admins))?);
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
+        }
+        if version == 1 {
+            if let Some(dir) = dir {
+                let copy = copy_to(&db, dir, "voxden-before-0.3.0")?;
+                info!(
+                    "{DB_FILE} is made ready for this version, copy: {}",
+                    copy.display()
+                );
+            }
+            let tx = db.transaction()?;
+            add_chat_rights(&tx)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -290,12 +305,16 @@ pub fn make_key(dir: &Path, person: Option<&str>) -> Result<(String, String)> {
 
 /// Copies the file away before something big changes. Returns where to.
 pub fn backup(store: &Store, dir: &Path) -> Result<PathBuf> {
+    copy_to(&store.db, dir, "voxden-before-import")
+}
+
+fn copy_to(db: &Connection, dir: &Path, name: &str) -> Result<PathBuf> {
     let path = (0..)
-        .map(|i| dir.join(format!("voxden-before-import-{}.db", now() + i)))
+        .map(|i| dir.join(format!("{name}-{}.db", now() + i)))
         .find(|p| !p.exists())
         .expect("there is always a free name");
     let target = path.to_str().context("the path is not valid text")?;
-    store.db.execute("VACUUM INTO ?1", [target])?;
+    db.execute("VACUUM INTO ?1", [target])?;
     #[cfg(unix)]
     std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     Ok(path)
@@ -685,6 +704,57 @@ pub fn is_password(stored: &[u8], password: &str) -> bool {
     }
 }
 
+/// For servers from before there were messages. Everybody may write to the channel and to
+/// single users and poke them, the admins also write to the whole server.
+fn add_chat_rights(tx: &Transaction) -> Result<()> {
+    const CHAT: [&str; 6] = [
+        "b_client_channel_textmessage_send",
+        "b_client_server_textmessage_send",
+        "i_client_private_textmessage_power",
+        "i_client_needed_private_textmessage_power",
+        "i_client_poke_power",
+        "i_client_needed_poke_power",
+    ];
+    let add = |group: GroupId, name: &str, value: i32| {
+        let sql = "INSERT OR IGNORE INTO rights VALUES (0, ?1, 0, ?2, ?3, 0, 0)";
+        tx.execute(sql, params![group, name, value]).map(|_| ())
+    };
+    // Rights from TeamSpeak 3 were stored all the time and are the owner's own choice.
+    let mut imported = false;
+    for name in CHAT {
+        let sql = "SELECT EXISTS (SELECT 1 FROM rights WHERE name = ?1)";
+        imported |= tx.query_row(sql, [name], |r| r.get::<_, bool>(0))?;
+    }
+    if !imported {
+        let sql = "SELECT g.id, coalesce(max(r.value), 0) FROM groups g LEFT JOIN rights r
+            ON r.layer = 0 AND r.a = g.id AND r.name = 'i_group_modify_power'
+            WHERE g.channel = 0 GROUP BY g.id";
+        let groups: Vec<(GroupId, i32)> = tx
+            .prepare(sql)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (group, power) in groups {
+            add(group, "b_client_channel_textmessage_send", 1)?;
+            let reach = if power > 0 { power } else { 50 };
+            add(group, "i_client_private_textmessage_power", reach)?;
+            add(group, "i_client_poke_power", reach)?;
+            if power > 0 {
+                add(group, "b_client_server_textmessage_send", 1)?;
+            }
+        }
+    }
+    // Somebody has to be able to change them.
+    if let Some((admins, _)) = strongest_group(tx)? {
+        let sql = "SELECT value FROM rights WHERE layer = 0 AND a = ?1
+            AND name = 'i_permission_modify_power'";
+        let power: Option<i32> = tx.query_row(sql, [admins], |r| r.get(0)).optional()?;
+        for name in CHAT {
+            add(admins, &rights::grant_of(name), power.unwrap_or(0))?;
+        }
+    }
+    Ok(())
+}
+
 /// The content of a new server. Returns the group of the admins.
 fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
     let set = |group, values: &[(&str, i32)]| {
@@ -721,6 +791,9 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
         &[
             ("b_channel_join_permanent", 1),
             ("b_channel_join_temporary", 1),
+            ("b_client_channel_textmessage_send", 1),
+            ("i_client_private_textmessage_power", 50),
+            ("i_client_poke_power", 50),
         ],
     )?;
 
@@ -734,6 +807,9 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
             ("b_channel_join_temporary", 1),
             ("i_channel_join_power", 50),
             ("i_client_talk_power", 50),
+            ("b_client_channel_textmessage_send", 1),
+            ("i_client_private_textmessage_power", 50),
+            ("i_client_poke_power", 50),
             ("b_channel_create_temporary", 1),
             ("b_channel_create_child", 1),
             ("b_channel_create_with_password", 1),
@@ -748,6 +824,9 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
         // What channels ask for, and what would weaken the admins.
         let not_for_a_group = name.starts_with("i_channel_needed_")
             || *name == "i_client_needed_talk_power"
+            // Everybody may talk to the admins.
+            || *name == "i_client_needed_private_textmessage_power"
+            || *name == "i_client_needed_poke_power"
             || *name == "b_channel_group_inheritance_end";
         if !not_for_a_group {
             let value = match *name {
@@ -865,6 +944,52 @@ mod tests {
         assert!(group.contains("Admin"));
         let mut store = store;
         assert!(store.use_key(&key, "ben", "Ben").unwrap().is_some());
+    }
+
+    /// Takes the new rights out again, as in a file from 0.2.
+    fn as_in_0_2(dir: &Path, extra: &str) {
+        drop(Store::open(dir, &channels()).unwrap());
+        let db = Connection::open(dir.join(DB_FILE)).unwrap();
+        db.execute_batch(&format!(
+            "DELETE FROM rights WHERE name LIKE '%textmessage%' OR name LIKE '%poke%';
+             {extra} PRAGMA user_version = 1;"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn a_file_from_0_2_gets_rights_for_messages() {
+        let new = Store::in_memory(&channels()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        as_in_0_2(dir.path(), "");
+        let store = Store::open(dir.path(), &channels()).unwrap();
+        assert_eq!(store.rules.values, new.rules.values, "like a new server");
+        drop(store);
+        drop(Store::open(dir.path(), &channels()).unwrap());
+        let copies = std::fs::read_dir(dir.path()).unwrap().filter(|f| {
+            let name = f.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("voxden-before-0.3.0-")
+        });
+        assert_eq!(copies.count(), 1, "copied once");
+    }
+
+    #[test]
+    fn imported_rights_for_messages_stay_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "b_client_channel_textmessage_send";
+        let extra = format!("INSERT INTO rights VALUES (0, 2, 0, '{name}', 1, 0, 0);");
+        as_in_0_2(dir.path(), &extra);
+        let store = Store::open(dir.path(), &channels()).unwrap();
+        assert_eq!(store.rules.needed(On::Group(2), name), 1);
+        assert_eq!(
+            store.rules.needed(On::Group(1), name),
+            0,
+            "guests stay silent"
+        );
+        let admins = On::Group(3);
+        assert_eq!(store.rules.needed(admins, "i_client_poke_power"), 0);
+        let grant = rights::grant_of("i_client_poke_power");
+        assert_eq!(store.rules.needed(admins, &grant), 75);
     }
 
     #[test]

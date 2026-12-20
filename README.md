@@ -141,6 +141,11 @@ Everything is done in the client: right-click a channel or a user, or open *Serv
 and rights*. That window shows switches such as *Kick from the server*; *Advanced* shows every
 right with its number, skip, negate and grant. You only see what you may do.
 
+Messages and pokes have the rights of TeamSpeak 3 too: switches for writing to the channel
+(everybody) and to the whole server (*Admin*), and a power for writing to single users and
+for poking them. Equal power is enough there, so without any numbers everybody reaches
+everybody; -1 takes it away.
+
 A ban is for the identity and, if wanted, the IP address. Anybody can make a new identity,
 so against strangers set a server password as well.
 

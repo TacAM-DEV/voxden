@@ -68,10 +68,13 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   mkdir -p "$mydesk"; echo stale > "$mydesk/VoxDen.lnk"
   run /setup/VoxDen-setup.exe /S /ALLUSERS /UPDATE "/D=C:\\Program Files\\VoxDen"
   check "the user desktop shortcut written anew" "[ -s \"$mydesk/VoxDen.lnk\" ] && ! grep -q stale \"$mydesk/VoxDen.lnk\""
+  check "no second one for everyone" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ]"
   rm -f "$mydesk/VoxDen.lnk"
+  run /setup/VoxDen-setup.exe /S /ALLUSERS /UPDATE "/D=C:\\Program Files\\VoxDen"
+  check "without one, an update makes one for everyone" "[ -s $c/users/Public/Desktop/VoxDen.lnk ]"
+  echo stale > "$mydesk/VoxDen.lnk"
   check "program still there" "[ -f \"$all/voxden.exe\" ]"
   check "TeamSpeak marker kept" "[ -f \"$all/take-over-ts3\" ]"
-  check "still no desktop shortcut" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ]"
   check "old one put aside" "[ -f \"$all/voxden.exe.old\" ]"
   check "one key only" "[ \"\$(value HKLM InstallLocation)\" = \"C:\\Program Files\\VoxDen\" ]"
 
@@ -80,4 +83,5 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   check "files gone" "[ ! -e \"$all/voxden.exe\" ] && [ ! -e \"$all/voxden.exe.old\" ] && [ ! -e \"$all/take-over-ts3\" ]"
   check "key gone" "[ -z \"\$(value HKLM InstallLocation)\" ]"
   check "shortcut gone" "[ ! -e $c/ProgramData/Microsoft/Windows/Start\ Menu/Programs/VoxDen.lnk ]"
+  check "desktop shortcuts gone" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ] && [ ! -e \"$mydesk/VoxDen.lnk\" ]"
   exit $failed'

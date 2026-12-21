@@ -34,8 +34,8 @@ BrandingText "${APP} ${VERSION}"
 ; Program Files, the common start menu. 2 = for everyone, chosen by the user: this setup
 ; runs itself again with administrator rights at "Install".
 Var AllUsers
-; 1 = an update started by VoxDen: no new desktop shortcut (one that is there is written anew),
-; the TeamSpeak marker stays.
+; 1 = an update started by VoxDen: the desktop shortcut is written anew, the TeamSpeak marker
+; stays.
 Var Update
 Var OnlyMe
 Var Everyone
@@ -124,6 +124,8 @@ Section "Desktop shortcut" SecDesktop
   ${If} $AllUsers == 2
     Return
   ${EndIf}
+  ; Written anew, so it shows the icon of this version.
+  Delete "$DESKTOP\${APP}.lnk"
   CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\voxden.exe"
 SectionEnd
 
@@ -238,23 +240,26 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
-; An update writes the desktop shortcuts anew that are there, so they show the icon of the new
-; version (Windows kept the old one). One that was deleted stays deleted. For everyone this
-; looks on the common desktop and on that of the user who runs the update.
+; An update always writes the desktop shortcut anew, so it shows the icon of the new version
+; (Windows kept the old one), the owner's choice. One on the desktop of the user who runs the
+; update is written there; otherwise, or if there is one too, on the common desktop.
 Function RenewDesktopShortcuts
-  Call RenewDesktopShortcut
-  ${If} $AllUsers == 1
-    SetShellVarContext current
-    Call RenewDesktopShortcut
-    SetShellVarContext all
+  StrCpy $0 0
+  SetShellVarContext current
+  ${If} ${FileExists} "$DESKTOP\${APP}.lnk"
+    Call WriteDesktopShortcut
+    StrCpy $0 1
+  ${EndIf}
+  SetShellVarContext all
+  ${If} $0 == 0
+  ${OrIf} ${FileExists} "$DESKTOP\${APP}.lnk"
+    Call WriteDesktopShortcut
   ${EndIf}
 FunctionEnd
 
-Function RenewDesktopShortcut
-  ${If} ${FileExists} "$DESKTOP\${APP}.lnk"
-    Delete "$DESKTOP\${APP}.lnk"
-    CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\voxden.exe"
-  ${EndIf}
+Function WriteDesktopShortcut
+  Delete "$DESKTOP\${APP}.lnk"
+  CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\voxden.exe"
 FunctionEnd
 
 Function SkipForEveryone
@@ -419,6 +424,12 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${APP}.lnk"
   Delete "$DESKTOP\${APP}.lnk"
+  ; An update for everyone may have written one on the desktop of the user who ran it.
+  SetShellVarContext current
+  Delete "$DESKTOP\${APP}.lnk"
+  ${If} $AllUsers == 1
+    SetShellVarContext all
+  ${EndIf}
   DeleteRegKey SHCTX "${UNINSTALL_KEY}"
   ; Settings and the identity stay in %APPDATA%\VoxDen: without the identity the user
   ; would lose their rights on every server.

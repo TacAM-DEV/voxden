@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.8.3 – 2026-12-21
 
-- **Desktop shortcuts get the new icon:** an update for everyone writes an existing VoxDen
-  desktop shortcut anew, so Windows shows the icon of the new version. One that was deleted
-  stays deleted.
+Protocol 7. Works with servers and clients of 0.2 to 0.8; only the client and the setup changed.
+
+- **Desktop shortcuts get the new icon:** an update for everyone always writes the VoxDen
+  desktop shortcut anew, on the desktop of the user who has one, otherwise for everyone, so
+  Windows shows the icon of the new version. The setup also replaces an old one, and removing
+  VoxDen removes it from both desktops.
+- **The icon cache is renewed once per version,** not at every start after an update for
+  everyone.
 - **Switch channels quickly one after the other:** a double click on the next channel within a
   second of the last one was taken as a triple click and did nothing. The server tree now counts
   double clicks per entry.

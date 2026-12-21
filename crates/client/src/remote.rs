@@ -131,6 +131,9 @@ fn state(shared: &Shared) -> State {
         state.talking = shared.sending.load(Relaxed);
         state.channel = channel.map(|c| c.name.clone());
         state.channels = room.channels.iter().map(|c| c.name.clone()).collect();
+        let last = shared.last_channel.lock().unwrap();
+        let last = actions::last_channel(&room, last.as_ref());
+        state.last_channel = last.map(|c| c.name.clone());
     }
     state
 }

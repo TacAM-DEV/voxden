@@ -37,6 +37,7 @@ impl Key {
             "talk-mode" => Action::ToggleTalkMode,
             "next-channel" => Action::NextChannel,
             "previous-channel" => Action::PreviousChannel,
+            "last-channel" => Action::LastChannel,
             "channel" => {
                 let name = settings["channel"].as_str().map(str::trim);
                 let name = name.filter(|n| !n.is_empty());
@@ -70,6 +71,7 @@ impl Key {
             Some(Action::ToggleTalkMode) => svg!("push-to-talk"),
             Some(Action::NextChannel) => svg!("next"),
             Some(Action::PreviousChannel) => svg!("previous"),
+            Some(Action::LastChannel) => svg!("back"),
             Some(Action::Channel(name)) => {
                 title = Some(name.clone());
                 let here = state.and_then(|s| s.channel.as_ref()) == Some(name);
@@ -102,6 +104,7 @@ pub fn is_possible(action: &Action, state: Option<&State>) -> bool {
         Action::ToggleMicrophone | Action::ToggleSpeakers | Action::ToggleTalkMode => true,
         Action::Talk | Action::NextChannel | Action::PreviousChannel => state.online,
         Action::Channel(name) => state.channels.contains(name),
+        Action::LastChannel => state.last_channel.is_some(),
     }
 }
 
@@ -128,7 +131,7 @@ mod tests {
         let manifest = include_str!("../../../streamdeck/manifest.json");
         let manifest: Value = serde_json::from_str(manifest).unwrap();
         let actions = manifest["Actions"].as_array().unwrap();
-        assert_eq!(actions.len(), 7);
+        assert_eq!(actions.len(), 8);
         for action in actions {
             let uuid = action["UUID"].as_str().unwrap();
             let key = Key::new(uuid, &json!({ "channel": "A" })).expect(uuid);
@@ -159,5 +162,19 @@ mod tests {
         state.channels.pop();
         assert!(key.look(Some(&state)).dim);
         assert_eq!(Key::new(uuid, &json!({})).unwrap().action(), None);
+    }
+
+    #[test]
+    fn last_channel_key() {
+        let key = Key::new("io.github.tacam-dev.voxden.last-channel", &json!({})).unwrap();
+        assert_eq!(key.action(), Some(Action::LastChannel));
+        let mut state = State {
+            online: true,
+            ..State::default()
+        };
+        // Nowhere to go back to yet, or a client up to 0.6.
+        assert!(key.look(Some(&state)).dim);
+        state.last_channel = Some("Lobby".into());
+        assert!(!key.look(Some(&state)).dim);
     }
 }

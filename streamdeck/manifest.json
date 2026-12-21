@@ -132,6 +132,22 @@
           "FontSize": 12
         }
       ]
+    },
+    {
+      "UUID": "io.github.tacam-dev.voxden.last-channel",
+      "Name": "Back to last channel",
+      "Tooltip": "Switches back to the channel you were in before.",
+      "Icon": "images/list/back",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "images/back",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
     }
   ]
 }

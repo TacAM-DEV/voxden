@@ -63,6 +63,11 @@ pub struct Shared {
     pub answers: Mutex<VecDeque<ServerMsg>>,
     /// Passwords of channels that were entered since the start, never saved.
     channel_passwords: Mutex<HashMap<ChannelId, String>>,
+    /// The channel the user was in before the current one, with its name in case the
+    /// number changes on a reconnect. See [`crate::actions::last_channel`].
+    pub last_channel: Mutex<Option<(ChannelId, String)>>,
+    /// The channel a reconnect is taking the user back to: that move is no channel change.
+    returning_to: Mutex<Option<ChannelId>>,
     /// What happened and what was written, for the lower part of the window.
     pub chats: Mutex<Chats>,
     /// Pictures and numbers that arrived.
@@ -107,6 +112,8 @@ impl Shared {
             other_version: AtomicBool::new(false),
             answers: Mutex::default(),
             channel_passwords: Mutex::default(),
+            last_channel: Mutex::default(),
+            returning_to: Mutex::default(),
             chats: Mutex::default(),
             inbox: Mutex::default(),
             attention: AtomicBool::new(false),
@@ -219,6 +226,7 @@ impl Shared {
             self.log(LogKind::Info, text);
         }
         let sound = Sound::for_message(&room, &msg);
+        self.remember_last_channel(&room, &msg);
         room.apply(msg);
         if gone == Some(room.my_id) {
             self.now_in(&room);
@@ -233,6 +241,25 @@ impl Shared {
         }
         if let Some(sound) = sound {
             self.play(sound);
+        }
+    }
+
+    /// Before `msg` is applied to `room`.
+    fn remember_last_channel(&self, room: &Room, msg: &ServerMsg) {
+        let (id, to) = match msg {
+            ServerMsg::UserMoved { id, channel, .. } => (*id, *channel),
+            _ => return,
+        };
+        if id != room.my_id {
+            return;
+        }
+        // Only the first move after a reconnect can be that one.
+        if self.returning_to.lock().unwrap().take() == Some(to) {
+            return;
+        }
+        let left = room.me().and_then(|me| room.channel(me.channel));
+        if let Some(left) = left.filter(|c| c.id != to) {
+            *self.last_channel.lock().unwrap() = Some((left.id, left.name.clone()));
         }
     }
 
@@ -309,6 +336,7 @@ impl Controller {
         *self.shared.phase.lock().unwrap() = Phase::Connecting;
         // Never send a password to another server than the one it was entered for.
         self.shared.channel_passwords.lock().unwrap().clear();
+        *self.shared.last_channel.lock().unwrap() = None;
         self.shared.answers.lock().unwrap().clear();
         *self.shared.away.lock().unwrap() = None;
         let mut last = self.last_address.lock().unwrap();
@@ -424,6 +452,7 @@ async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOp
             let found = room.channel(id).filter(|c| c.name == name).or_else(named);
             if let Some(c) = found.filter(|c| !c.default) {
                 let password = shared.channel_passwords.lock().unwrap().get(&c.id).cloned();
+                *shared.returning_to.lock().unwrap() = Some(c.id);
                 session.join(c.id, password);
             }
         }
@@ -660,13 +689,23 @@ mod tests {
         };
         let online = || matches!(*shared.phase.lock().unwrap(), Phase::Online);
         wait_for("connecting", online);
-        let (id, name) = {
+        let (first, id, name) = {
             let room = shared.room.lock().unwrap();
             let last = room.channels.last().unwrap();
-            (last.id, last.name.clone())
+            (room.channels[1].clone(), last.id, last.name.clone())
         };
+        let last_channel = || shared.last_channel.lock().unwrap().clone().map(|(_, n)| n);
+        shared.join(first.id, None);
+        wait_for("changing the channel", || is(&first.name));
         shared.join(id, None);
-        wait_for("changing the channel", || is(&name));
+        wait_for("changing the channel again", || is(&name));
+        assert_eq!(last_channel().as_ref(), Some(&first.name));
+        // The hotkey goes back and forth between the two.
+        crate::actions::perform(&voxden_remote::Action::LastChannel, &shared);
+        wait_for("going back", || is(&first.name));
+        assert_eq!(last_channel().as_ref(), Some(&name));
+        crate::actions::perform(&voxden_remote::Action::LastChannel, &shared);
+        wait_for("going back again", || is(&name));
         shared.set_away(Some("lunch".into()));
         let is_away = || {
             let room = shared.room.lock().unwrap();
@@ -682,6 +721,8 @@ mod tests {
         });
         let (_, endpoint, _, _) = start(address);
         wait_for("reconnecting", || online() && is(&name));
+        // Being taken back after the reconnect is no channel change of the user.
+        assert_eq!(last_channel(), Some(first.name.clone()));
         wait_for("being away still", is_away);
 
         // Leaving on purpose must not reconnect, neither online nor between two attempts.

@@ -10,13 +10,14 @@ use voxden_remote::Action;
 use crate::{controller::Shared, settings::TalkMode, sounds::Sound};
 
 /// All that exist once; `Channel` exists per channel.
-pub const FIXED: [Action; 6] = [
+pub const FIXED: [Action; 7] = [
     Action::Talk,
     Action::ToggleMicrophone,
     Action::ToggleSpeakers,
     Action::ToggleTalkMode,
     Action::NextChannel,
     Action::PreviousChannel,
+    Action::LastChannel,
 ];
 
 pub fn name(action: &Action) -> String {
@@ -28,6 +29,7 @@ pub fn name(action: &Action) -> String {
         Action::NextChannel => "Next channel".into(),
         Action::PreviousChannel => "Previous channel".into(),
         Action::Channel(name) => format!("Switch to \"{name}\""),
+        Action::LastChannel => "Back to the last channel".into(),
     }
 }
 
@@ -66,6 +68,15 @@ pub fn perform(action: &Action, shared: &Shared) {
                 shared.join(id, None);
             }
         }
+        Action::LastChannel => {
+            let last = shared.last_channel.lock().unwrap().clone();
+            let room = shared.room.lock().unwrap();
+            let target = last_channel(&room, last.as_ref()).map(|c| c.id);
+            drop(room);
+            if let Some(id) = target {
+                shared.join(id, None);
+            }
+        }
     }
 }
 
@@ -84,6 +95,17 @@ fn target(action: &Action, room: &Room) -> Option<ChannelId> {
         _ => None,
     }?;
     (there.id != mine).then_some(there.id)
+}
+
+/// Where [`Action::LastChannel`] leads: the channel the user left, unless it is gone or
+/// the user is there already. By name if its number changed, as after a reconnect.
+pub fn last_channel<'a>(room: &'a Room, last: Option<&(ChannelId, String)>) -> Option<&'a Channel> {
+    let (id, name) = last?;
+    let named = || room.channels.iter().find(|c| c.name == *name);
+    let same = room.channel(*id).filter(|c| c.name == *name);
+    let found = same.or_else(named)?;
+    let mine = room.me()?.channel;
+    (found.id != mine).then_some(found)
 }
 
 #[cfg(test)]
@@ -120,5 +142,15 @@ mod tests {
         assert_eq!(target(&Action::Channel("B".into()), &room), Some(20));
         room.users[0].channel = 30;
         assert_eq!(target(&Action::NextChannel, &room), Some(10));
+
+        let back = |last: (ChannelId, &str)| {
+            let last = (last.0, last.1.to_string());
+            last_channel(&room, Some(&last)).map(|c| c.id)
+        };
+        assert_eq!(back((20, "B")), Some(20), "also behind a password");
+        assert_eq!(back((99, "B")), Some(20), "by name after a reconnect");
+        assert_eq!(back((20, "X")), None, "gone");
+        assert_eq!(back((30, "C")), None, "already there");
+        assert_eq!(last_channel(&room, None), None);
     }
 }

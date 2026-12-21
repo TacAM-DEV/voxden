@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Back to the last channel:** a new hotkey and Stream Deck key take you back to the channel
+  you were in before, for example after somebody moved you. Pressed again, it goes back once
+  more. A reconnect does not count as a channel change.
+
 ## 0.6.0 – 2026-12-21
 
 Protocol 6. Works with servers and clients of 0.2 to 0.6; older clients get the new reasons as

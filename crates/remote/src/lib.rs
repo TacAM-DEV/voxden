@@ -22,6 +22,8 @@ pub enum Action {
     PreviousChannel,
     /// By name, because the numbers belong to one server.
     Channel(String),
+    /// Back to the channel the user was in before the current one.
+    LastChannel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +44,9 @@ pub struct State {
     pub talking: bool,
     pub channel: Option<String>,
     pub channels: Vec<String>,
+    /// Where [`Action::LastChannel`] leads, if anywhere. Missing from clients up to 0.6.
+    #[serde(default)]
+    pub last_channel: Option<String>,
 }
 
 /// Where the running client listens.

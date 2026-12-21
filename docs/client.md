@@ -81,8 +81,10 @@ version is what the other client says about itself.
 ## Hotkeys
 
 *Settings > Hotkeys*: push to talk, mute microphone, mute speakers, switch between push
-to talk and voice activation, next and previous channel, and switching to a certain
-channel. A hotkey is one key, a mouse button or a combination such as Ctrl + M.
+to talk and voice activation, next and previous channel, switching to a certain
+channel, and back to the last channel – the one you were in before, for example after
+somebody moved you or after a short visit; pressed again, it takes you back once more.
+A hotkey is one key, a mouse button or a combination such as Ctrl + M.
 
 <img src="images/hotkeys.png" alt="The hotkey settings with a key or combination for each action" width="820">
 
@@ -104,7 +106,7 @@ program for Windows, 6.4 or newer). The same file is meant for
 
 The keys do the same as the hotkeys and show whether you are talking or muted and which
 channel you are in. A key is dim while it cannot work, for example when VoxDen is not
-running or not connected.
+running or not connected. *Back to last channel* needs a client newer than 0.6.
 
 The plugin finds the running client by itself. The client only accepts connections from
 the same PC, and only with a token that changes on every start and that it keeps in its

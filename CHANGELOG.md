@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 – 2026-12-21
 
 Works with servers and clients of 0.2, 0.3 and 0.4.
+
+- **Installer for Windows**, `VoxDen-…-setup.exe`: for the current user, without administrator
+  rights, with a shortcut in the start menu and on the desktop and an entry under *Apps* to
+  remove it. The client can still update itself.
+- The installer can take over the settings of TeamSpeak 3: nickname, microphone, speakers, push
+  to talk or voice activation, noise suppression and volumes. On by default; only when VoxDen
+  has no settings yet, and TeamSpeak stays as it is. Also by hand: `voxden --take-over-ts3`.
 
 - The server can no longer be used to flood others. A connection attempt with a forged
   sender got about 2.7 times its size back, sent to that sender, as in the attacks on

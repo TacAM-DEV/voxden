@@ -2,8 +2,9 @@
 ;   makensis -DVERSION=0.4.1 -DSOURCE=dist/windows -DOUTFILE=... installer/voxden.nsi
 ; It installs for the current user, without administrator rights, so that the client can
 ; update itself in its folder; or, with /ALLUSERS and administrator rights, for everyone in
-; Program Files. The page "Who uses VoxDen?" starts itself again with /ALLUSERS for that.
-; A VoxDen for everyone updates with this setup: /S /ALLUSERS /D=its folder.
+; Program Files. For that the setup asks its questions as the user and, at "Install", runs
+; itself again with administrator rights: /S /ALLUSERS /DESKTOP=0|1 /TS3=0|1 /D=folder.
+; A VoxDen for everyone updates with this setup: /S /ALLUSERS /UPDATE /D=its folder.
 
 Unicode true
 !include "MUI2.nsh"
@@ -11,6 +12,8 @@ Unicode true
 !include "Sections.nsh"
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
+!include "StrFunc.nsh"
+${StrStr}
 
 !ifndef VERSION
   !error "VERSION is missing"
@@ -27,8 +30,12 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "${APP} ${VERSION}"
 
-; 1 = for everyone: HKLM, Program Files, the common start menu.
+; 0 = for this user. 1 = for everyone, done by this setup with administrator rights: HKLM,
+; Program Files, the common start menu. 2 = for everyone, chosen by the user: this setup
+; runs itself again with administrator rights at "Install".
 Var AllUsers
+; 1 = an update started by VoxDen: no desktop shortcut, the TeamSpeak marker stays.
+Var Update
 Var OnlyMe
 Var Everyone
 
@@ -68,6 +75,11 @@ Page custom ModePage ModeLeave
 
 Section "${APP}" SecApp
   SectionIn RO
+  Call CloseRunning
+  ${If} $AllUsers == 2
+    Call InstallForEveryone
+    Return
+  ${EndIf}
   SetOutPath "$INSTDIR"
   SetOverwrite on
   ; A running program can be renamed but not overwritten, as at an update for everyone.
@@ -77,7 +89,9 @@ Section "${APP}" SecApp
     Rename "$INSTDIR\voxden.exe" "$INSTDIR\voxden.exe.old"
   ${EndIf}
   ; Written again below if it is still wanted.
-  Delete "$INSTDIR\take-over-ts3"
+  ${If} $Update == 0
+    Delete "$INSTDIR\take-over-ts3"
+  ${EndIf}
   File "${SOURCE}/voxden.exe"
   File "${SOURCE}/LICENSE.txt"
   File "${SOURCE}/THIRD-PARTY.txt"
@@ -103,11 +117,17 @@ Section "${APP}" SecApp
 SectionEnd
 
 Section "Desktop shortcut" SecDesktop
+  ${If} $AllUsers == 2
+    Return
+  ${EndIf}
   CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\voxden.exe"
 SectionEnd
 
 Section "Take over TeamSpeak 3 settings" SecTs3
   ; Only fills settings that VoxDen does not have yet; never changes TeamSpeak.
+  ${If} $AllUsers == 2
+    Return
+  ${EndIf}
   ${If} $AllUsers == 1
     ; This setup runs as an administrator, who may be somebody else: VoxDen does it for
     ; each user at their first start.
@@ -147,6 +167,7 @@ SectionEnd
 Function .onInit
   SetRegView 64
   StrCpy $AllUsers 0
+  StrCpy $Update 0
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/ALLUSERS" $R1
@@ -170,6 +191,25 @@ Function .onInit
   ${EndIf}
   StrCpy $AllUsers 1
   SetShellVarContext all
+  StrCpy $Update 0
+  ClearErrors
+  ${GetOptions} $R0 "/UPDATE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+    !insertmacro UnselectSection ${SecDesktop}
+    !insertmacro UnselectSection ${SecTs3}
+  ${EndIf}
+  ; What the user chose in the setup that started this one.
+  ClearErrors
+  ${GetOptions} $R0 "/DESKTOP=" $R1
+  ${If} $R1 == "0"
+    !insertmacro UnselectSection ${SecDesktop}
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/TS3=" $R1
+  ${If} $R1 == "0"
+    !insertmacro UnselectSection ${SecTs3}
+  ${EndIf}
   ; An update names the folder with /D=; otherwise where it is, or Program Files.
   ClearErrors
   ${GetOptions} $R0 "/D=" $R1
@@ -202,27 +242,105 @@ Function ModePage
   Pop $0
   ${NSD_CreateRadioButton} 0 44u 100% 12u "For &everyone on this PC"
   Pop $Everyone
-  ${NSD_CreateLabel} 12u 58u -12u 30u "In Program Files. Windows asks for administrator rights now and at every update. Each user keeps their own settings and identity."
+  ${NSD_CreateLabel} 12u 58u -12u 30u "In Program Files. Windows asks for administrator rights when installing and at every update. Each user keeps their own settings and identity."
   Pop $0
-  ${NSD_Check} $OnlyMe
+  ; As it is installed now, else for this user.
+  ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $AllUsers == 2
+  ${OrIf} $0 != ""
+    ${NSD_Check} $Everyone
+  ${Else}
+    ${NSD_Check} $OnlyMe
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
 Function ModeLeave
   ${NSD_GetState} $Everyone $0
   ${If} $0 == ${BST_CHECKED}
-    ; Starts again with administrator rights, which Windows asks for.
-    ClearErrors
-    ExecShell "runas" '"$EXEPATH"' "/ALLUSERS"
-    ${If} ${Errors}
-      MessageBox MB_ICONEXCLAMATION "Without administrator rights ${APP} can be installed for you only."
-      Abort
+    StrCpy $AllUsers 2
+    ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 == ""
+      StrCpy $0 "$PROGRAMFILES64\${APP}"
     ${EndIf}
-    Quit
+    ; Other users may have TeamSpeak even if this one has not.
+    !insertmacro ClearSectionFlag ${SecTs3} ${SF_RO}
+    !insertmacro SelectSection ${SecTs3}
+  ${Else}
+    StrCpy $AllUsers 0
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 == ""
+      StrCpy $0 "$LOCALAPPDATA\Programs\${APP}"
+    ${EndIf}
+    ${IfNot} ${FileExists} "$APPDATA\TS3Client\settings.db"
+      !insertmacro UnselectSection ${SecTs3}
+      !insertmacro SetSectionFlag ${SecTs3} ${SF_RO}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $INSTDIR $0
+FunctionEnd
+
+; At "Install" for everyone: the same setup again, with administrator rights and the choices
+; of this one. Then the VoxDen of this user only goes, so that there is one.
+Function InstallForEveryone
+  StrCpy $1 0
+  ${If} ${SectionIsSelected} ${SecDesktop}
+    StrCpy $1 1
+  ${EndIf}
+  StrCpy $2 0
+  ${If} ${SectionIsSelected} ${SecTs3}
+    StrCpy $2 1
+  ${EndIf}
+  DetailPrint "Windows asks for administrator rights..."
+  ClearErrors
+  ; /D= comes last and without quotes.
+  ExecShellWait "runas" "$EXEPATH" "/S /ALLUSERS /DESKTOP=$1 /TS3=$2 /D=$INSTDIR"
+  ${If} ${Errors}
+    MessageBox MB_ICONEXCLAMATION "Without administrator rights ${APP} cannot be installed for everyone. Go back and choose $\"Only for me$\"."
+    Abort "Not installed: no administrator rights."
+  ${EndIf}
+  ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
+  ${IfNot} ${FileExists} "$INSTDIR\voxden.exe"
+  ${OrIf} $0 == ""
+    Abort "Not installed: the setup with administrator rights did not finish."
+  ${EndIf}
+  DetailPrint "Installed for everyone in $INSTDIR."
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\uninstall.exe"
+    DetailPrint "Removing the ${APP} that was installed for you only. Settings and identity stay."
+    ; In place, so that the setup waits for it; then it removes itself.
+    ExecWait '"$0\uninstall.exe" /S _?=$0'
+    Delete "$0\uninstall.exe"
+    RMDir "$0"
   ${EndIf}
 FunctionEnd
 
+; A running VoxDen of this user cannot be replaced. Settings are saved at every change,
+; so ending it loses nothing. Updates started by VoxDen are silent and leave it alone.
+Function CloseRunning
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  ReadEnvStr $1 USERNAME
+  nsExec::ExecToStack 'tasklist /NH /FI "IMAGENAME eq voxden.exe" /FI "USERNAME eq $1"'
+  Pop $0
+  Pop $2
+  ${StrStr} $3 $2 "voxden.exe"
+  ${If} $3 == ""
+    Return
+  ${EndIf}
+  MessageBox MB_OKCANCEL|MB_ICONINFORMATION "${APP} is running. It is closed now, so that it can be replaced." IDOK close
+  Abort "Not installed: ${APP} is still running."
+  close:
+  DetailPrint "Closing ${APP}..."
+  nsExec::Exec 'taskkill /F /IM voxden.exe /FI "USERNAME eq $1"'
+  Pop $0
+  Sleep 1000
+FunctionEnd
+
 Function StartApp
+  ; Only a setup run by hand with /ALLUSERS has administrator rights here.
   ${If} $AllUsers == 1
     ; Not with the rights of the administrator: Explorer starts it as the user signed in.
     Exec '"$WINDIR\explorer.exe" "$INSTDIR\voxden.exe"'

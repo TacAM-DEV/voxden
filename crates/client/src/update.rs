@@ -281,7 +281,7 @@ fn run_setup(setup: &Path, program: &Path) -> Result<()> {
     };
     let folder = program.parent().context("the program has no folder")?;
     // /D= must come last and without quotes.
-    let mut parameters = std::ffi::OsString::from("/S /ALLUSERS /D=");
+    let mut parameters = std::ffi::OsString::from("/S /ALLUSERS /UPDATE /D=");
     parameters.push(folder);
     let (verb, file, parameters) = (
         wide("runas".as_ref()),

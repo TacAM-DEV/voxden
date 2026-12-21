@@ -26,12 +26,13 @@ It asks who uses VoxDen:
 
 - **Only for me** (recommended): in `%LOCALAPPDATA%\Programs\VoxDen`, without administrator
   rights. VoxDen updates itself without asking.
-- **For everyone on this PC:** in `Program Files`. Windows asks for administrator rights, now
-  and at every update, which runs the new setup. Each user keeps their own settings and identity.
+- **For everyone on this PC:** in `Program Files`. Windows asks for administrator rights when
+  you click *Install* and at every update, which runs the new setup. Each user keeps their own
+  settings and identity. A VoxDen installed for you only goes away, so there is just one.
 
-It adds a shortcut in the start menu and, if you like, on the desktop. Remove it under
-*Settings > Apps*; your settings and identity stay in `%APPDATA%\VoxDen`. Before switching
-between the two, remove the other one. Windows warns because the installer is not signed: *More
+It adds a shortcut in the start menu and, if you like, on the desktop. If VoxDen is running, the
+setup closes it first. Remove it under *Settings > Apps*; your settings and identity stay in
+`%APPDATA%\VoxDen`. Windows warns because the installer is not signed: *More
 info*, then *Run anyway*. Without installer: `voxden.exe` from the `.zip` runs from any folder.
 
 **Take over TeamSpeak 3 settings** is on in the installer when TeamSpeak 3 is installed: your

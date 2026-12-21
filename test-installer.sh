@@ -28,17 +28,21 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
 
   echo "== for everyone"
   all="$c/Program Files/VoxDen"
-  run /setup/VoxDen-setup.exe /S /ALLUSERS
+  # As the setup of the user starts it at "Install".
+  run /setup/VoxDen-setup.exe /S /ALLUSERS /DESKTOP=0 /TS3=1 "/D=C:\\Program Files\\VoxDen"
   check "program in Program Files" "[ -f \"$all/voxden.exe\" ]"
   check "key in HKLM, 64 bit" "[ \"\$(value HKLM InstallLocation)\" = \"C:\\Program Files\\VoxDen\" ]"
   check "uninstall with /ALLUSERS" "value HKLM UninstallString | grep -q ALLUSERS"
   check "nothing in HKCU" "[ -z \"\$(value HKCU InstallLocation)\" ]"
   check "shortcut for everyone" "ls $c/ProgramData/Microsoft/Windows/Start\ Menu/Programs/VoxDen.lnk >/dev/null"
   check "TeamSpeak marker" "[ -f \"$all/take-over-ts3\" ]"
+  check "no desktop shortcut, as chosen" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ]"
 
   echo "== update for everyone, as the client starts it"
-  run /setup/VoxDen-setup.exe /S /ALLUSERS "/D=C:\\Program Files\\VoxDen"
+  run /setup/VoxDen-setup.exe /S /ALLUSERS /UPDATE "/D=C:\\Program Files\\VoxDen"
   check "program still there" "[ -f \"$all/voxden.exe\" ]"
+  check "TeamSpeak marker kept" "[ -f \"$all/take-over-ts3\" ]"
+  check "still no desktop shortcut" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ]"
   check "old one put aside" "[ -f \"$all/voxden.exe.old\" ]"
   check "one key only" "[ \"\$(value HKLM InstallLocation)\" = \"C:\\Program Files\\VoxDen\" ]"
 

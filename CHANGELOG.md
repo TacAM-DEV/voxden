@@ -14,9 +14,11 @@ Works with servers and clients of 0.2, 0.3 and 0.4.
   and its menu mutes, turns the sound off, sets you away and quits. Closing or minimizing the
   window can hide it there (*Settings > General*).
 - **Install for everyone on the PC:** the setup asks whether VoxDen is for you only, as before,
-  or for everyone, in Program Files with administrator rights. Such a VoxDen updates with the
-  signed setup, so Windows asks for administrator rights at each update, and each user gets
-  their own TeamSpeak 3 settings at their first start.
+  or for everyone, in Program Files; Windows asks for administrator rights at *Install*. Such a
+  VoxDen updates with the signed setup, so Windows asks at each update too, and each user gets
+  their own TeamSpeak 3 settings at their first start. A VoxDen installed for you only is removed
+  then.
+- The setup closes a running VoxDen instead of failing to replace it.
 - Dialogs for files open in front of the VoxDen window, no longer behind it.
 - Whoever loses their profile picture to an admin is told so.
 - *Reset* next to the volume of a user fits into the smallest window.

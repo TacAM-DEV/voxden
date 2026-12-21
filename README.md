@@ -94,6 +94,7 @@ back. **[The whole move, step by step](docs/teamspeak-import.md)**
 | [Move from TeamSpeak 3](docs/teamspeak-import.md) | the import step by step, what is taken over |
 | [How the protocol works](docs/protocol.md) | connecting, voice, messages, versions, protection against misuse, with diagrams |
 | [Development](docs/development.md) | build and test with Docker, crates, protocol, releases |
+| [Contributing](CONTRIBUTING.md) | how to work on an issue: claim, branch, test, comment – for people and LLM agents |
 | [Changelog](CHANGELOG.md) | what changed in each version |
 
 ## Known limits

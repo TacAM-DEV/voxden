@@ -4,6 +4,8 @@
 
 ## Build and test
 
+How to pick up and finish an issue together with others: [Contributing](../CONTRIBUTING.md).
+
 Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 
 ```

@@ -14,6 +14,7 @@ mod remote;
 mod settings;
 mod sounds;
 mod theme;
+mod ts3;
 mod update;
 
 use std::{io::Write, process::ExitCode};
@@ -25,6 +26,9 @@ fn main() -> ExitCode {
     if std::env::args().nth(1).as_deref() == Some("--list-audio") {
         print!("{}", audio::describe_devices());
         return ExitCode::SUCCESS;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--take-over-ts3") {
+        return ts3::run();
     }
     log_panics();
 

@@ -11,6 +11,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 ./dev.sh cargo clippy -q --locked --workspace --all-targets -- -D warnings
 ./dev.sh cargo test -q --locked --workspace
 ./build-windows.sh
+./build-installer.sh
 ./build-linux.sh
 ./build-streamdeck.sh
 
@@ -39,6 +40,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
     tar czf "../$dir.tar.gz" --owner=0 --group=0 "$dir"
   done
   # What running clients load to update themselves.
+  cp ../../windows/VoxDen-setup.exe "../VoxDen-$version-setup.exe"
   cp ../../windows/voxden.exe "../voxden-$version-windows.exe"
   cp ../../linux/voxden "../voxden-$version-linux"
   cp ../../streamdeck/VoxDen.streamDeckPlugin "../VoxDen-$version.streamDeckPlugin"

@@ -2,6 +2,7 @@
 
 [← Back to the README](../README.md)
 
+- [Install](#install)
 - [Messages, pokes and away](#messages-pokes-and-away)
 - [Profile pictures and connection details](#profile-pictures-and-connection-details)
 - [Hotkeys](#hotkeys)
@@ -17,6 +18,22 @@ tool bar and in *Settings*. Sounds tell you about connecting, disconnecting, cha
 messages and muting, and warn you when you talk while muted.
 
 <img src="images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, a user with a profile picture on the right, the messages in the channel below" width="820">
+
+## Install
+
+**Windows:** `VoxDen-…-setup.exe` from the [releases](https://github.com/zGLados/voxden/releases/latest).
+It installs VoxDen for you only, so it needs no administrator rights, and adds a shortcut in the
+start menu and, if you like, on the desktop. Remove it under *Settings > Apps*; your settings and
+identity stay in `%APPDATA%\VoxDen`. Windows warns because the installer is not signed: *More
+info*, then *Run anyway*. Without installer: `voxden.exe` from the `.zip` runs from any folder.
+
+**Take over TeamSpeak 3 settings** is on in the installer when TeamSpeak 3 is installed: your
+nickname, microphone, speakers, push to talk or voice activation, noise suppression and volumes.
+It only fills a VoxDen that has no settings yet and never changes TeamSpeak. Hotkeys, bookmarks,
+identities and the level of the voice activation are not taken over. What it took is in
+`%APPDATA%\VoxDen\ts3-settings.txt`; `voxden --take-over-ts3` does the same by hand.
+
+**Linux:** unpack `VoxDen-…-linux.tar.gz` and start `./voxden`.
 
 ## Messages, pokes and away
 

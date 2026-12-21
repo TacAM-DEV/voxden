@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 – 2026-12-21
+
+Protocol 7, as in 0.7. Works with servers and clients of 0.2 to 0.8; only the client changed.
 
 - **Stream Deck keys no longer flicker on Windows:** the client dropped the plugin every 2 s
   while no key was pressed, so the keys turned grey and back again.

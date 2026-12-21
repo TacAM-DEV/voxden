@@ -266,13 +266,20 @@ fn offer(manifest: &Manifest, current: &str, platform: &str) -> Result<Option<Of
 }
 
 /// The AppImage file this VoxDen runs from, if it was started from one. Its runtime says so in
-/// `APPIMAGE`.
+/// `APPIMAGE` and `APPDIR`, but programs started from another AppImage inherit both: only if
+/// this program lies inside `APPDIR` is it ours.
 fn appimage() -> Option<PathBuf> {
     if cfg!(windows) {
         return None;
     }
-    let path = PathBuf::from(std::env::var_os("APPIMAGE")?);
-    (path.is_absolute() && path.is_file()).then_some(path)
+    let program = std::env::current_exe().ok()?;
+    let inside = PathBuf::from(std::env::var_os("APPDIR")?);
+    let image = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    is_appimage_of(&program, &inside, &image).then_some(image)
+}
+
+fn is_appimage_of(program: &Path, inside: &Path, image: &Path) -> bool {
+    inside.is_absolute() && program.starts_with(inside) && image.is_absolute() && image.is_file()
 }
 
 /// Whether the program can be replaced where it is: not so in "Program Files".
@@ -660,6 +667,22 @@ mod tests {
         let old = signed(&key, "0.5.0", "voxden", b"program");
         let found = offer(&check_manifest(&old, &public).unwrap(), "0.4.1", PLATFORM).unwrap();
         assert_eq!(found.unwrap().setup, None);
+    }
+
+    #[test]
+    fn an_inherited_appimage_is_not_ours() {
+        let image = std::env::current_exe().unwrap();
+        let mount = Path::new("/tmp/.mount_VoxDenAb12");
+        let ours = mount.join("usr/bin/voxden");
+        assert!(is_appimage_of(&ours, mount, &image));
+        // Started from another AppImage, e.g. a launcher: its variables came along.
+        assert!(!is_appimage_of(Path::new("/home/me/voxden"), mount, &image));
+        assert!(!is_appimage_of(&ours, Path::new(""), &image));
+        assert!(!is_appimage_of(
+            &ours,
+            mount,
+            Path::new("relative.AppImage")
+        ));
     }
 
     #[test]

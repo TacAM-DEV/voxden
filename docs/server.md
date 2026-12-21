@@ -1,0 +1,77 @@
+# Run a server
+
+[← Back to the README](../README.md)
+
+- [Download or Docker](#download-or-docker)
+- [The first admin](#the-first-admin)
+- [Configuration](#configuration)
+- [Before you open the port](#before-you-open-the-port)
+- [Updates](#updates)
+
+## Download or Docker
+
+**Download:** `VoxDen-server-…-windows.zip` or `VoxDen-server-…-linux.tar.gz` from the
+[releases](https://github.com/zGLados/voxden/releases/latest). Start `voxden-server` in a folder
+of its own, or give it one: `voxden-server [DATA_DIR]`. It prints its address and fingerprint.
+
+**Linux, in a container** (only Docker is needed):
+
+```
+./start-server.sh          # builds, starts, prints address and fingerprint
+docker compose logs -f     # who joins and leaves
+docker compose down        # stops; configuration and identity are kept
+```
+
+The container starts again after a crash or a reboot. If the server runs in WSL, connect
+to the printed address, not to `127.0.0.1`: Windows does not forward UDP from there to
+WSL. The address can change when WSL restarts, and other PCs cannot reach it.
+
+Clients need **UDP port 9990**: open it in the firewall and forward it in the router.
+
+## The first admin
+
+On its first start the server prints a **one-time key for the first admin**: connect, then
+enter it under *Connection > Use a key*.
+
+<img src="images/usekey.png" alt="The window to enter a one-time key" width="600">
+
+Lost it? `voxden-server [DATA_DIR] admin-key` prints a new one, in Docker
+`docker compose exec voxden voxden-server /data admin-key`.
+
+Coming from TeamSpeak 3? The import makes keys for everybody who had a group there:
+[Move from TeamSpeak 3](teamspeak-import.md).
+
+## Configuration
+
+The server keeps everything in its data folder:
+
+| File | Holds |
+| --- | --- |
+| `voxden-server.toml` | name, address, password and user limit; restart the server after a change |
+| `voxden.db` | channels, groups, rights, bans and profile pictures; changed in the client |
+| `cert.der`, `key.der` | the server's identity; `key.der` is secret |
+
+Keep `cert.der` and `key.der`: with new ones every client warns that the server has changed.
+
+In Docker the files are in the volume `data`:
+
+```
+docker compose cp voxden:/data/voxden-server.toml .
+# edit it, then
+docker compose cp voxden-server.toml voxden:/data/ && docker compose restart
+```
+
+## Before you open the port
+
+- **Set a password** in `voxden-server.toml` before the server can be reached from the internet.
+  A ban holds an identity and, if wanted, an IP address, but anybody can make a new identity.
+- Give your users the address, the password and the fingerprint the server prints at the start.
+  The client shows the fingerprint on the first connection, so they can check it.
+
+<img src="images/trust.png" alt="The first connection to a server: the client shows the server's fingerprint and asks whether to trust it" width="820">
+
+## Updates
+
+The server does not update itself: `git pull && ./start-server.sh`, or replace the program.
+Server and clients do not have to be updated together: each version also speaks the protocol
+of the version before. What only one side knows is not available until both do.

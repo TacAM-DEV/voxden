@@ -1,0 +1,42 @@
+# Groups and rights
+
+[← Back to the README](../README.md)
+
+The rights work like those of TeamSpeak 3 and have the same names, so a server taken over
+from there keeps them as they were: [Move from TeamSpeak 3](teamspeak-import.md).
+
+<img src="images/rights.png" alt="The groups of an imported server and what they may do" width="820">
+
+## Groups
+
+- **Server groups** count on the whole server, and a user can be in several. New servers
+  have *Guest* (everybody without another group), *Member* and *Admin*.
+- **Channel groups** count in one channel and the channels inside of it. Who creates a
+  channel is *Channel Admin* there.
+- Single users and channels can have rights of their own.
+
+## How a right is worked out
+
+- A right is a switch (`b_...`) or a number (`i_...`). To kick somebody, for example, your
+  kick power has to be at least as high as the power that user's groups ask for.
+- Later layers override earlier ones: server groups, user, channel, channel group, user in
+  this channel. *Skip* protects a value from the channel and its groups; *negate* makes the
+  lowest value of several server groups count instead of the highest.
+
+## Where to change them
+
+Everything is done in the client: right-click a channel or a user, or open *Server > Groups
+and rights*. That window shows switches such as *Kick from the server*; *Advanced* shows every
+right with its number, skip, negate and grant. You only see what you may do.
+
+Members who are offline cannot be changed in the client yet.
+
+## Rights for single features
+
+- **Profile pictures and connection details:** everybody may have a picture and see the
+  details; admins also remove pictures of others and see IP addresses.
+- **Messages and pokes:** switches for writing to the channel (everybody) and to the whole
+  server (*Admin*), and a power for writing to single users and for poking them. Equal power
+  is enough there, so without any numbers everybody reaches everybody; -1 takes it away.
+- **Bans** hold the identity and, if wanted, the IP address. Anybody can make a new identity,
+  so against strangers set a server password as well.

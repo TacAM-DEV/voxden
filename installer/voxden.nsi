@@ -34,7 +34,8 @@ BrandingText "${APP} ${VERSION}"
 ; Program Files, the common start menu. 2 = for everyone, chosen by the user: this setup
 ; runs itself again with administrator rights at "Install".
 Var AllUsers
-; 1 = an update started by VoxDen: no desktop shortcut, the TeamSpeak marker stays.
+; 1 = an update started by VoxDen: no new desktop shortcut (one that is there is written anew),
+; the TeamSpeak marker stays.
 Var Update
 Var OnlyMe
 Var Everyone
@@ -98,6 +99,9 @@ Section "${APP}" SecApp
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortCut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\voxden.exe"
+  ${If} $Update == 1
+    Call RenewDesktopShortcuts
+  ${EndIf}
 
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayName" "${APP}"
   WriteRegStr SHCTX "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
@@ -231,6 +235,25 @@ Function .onInstSuccess
     nsExec::Exec '"$WINDIR\Sysnative\ie4uinit.exe" -show'
   ${Else}
     nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'
+  ${EndIf}
+FunctionEnd
+
+; An update writes the desktop shortcuts anew that are there, so they show the icon of the new
+; version (Windows kept the old one). One that was deleted stays deleted. For everyone this
+; looks on the common desktop and on that of the user who runs the update.
+Function RenewDesktopShortcuts
+  Call RenewDesktopShortcut
+  ${If} $AllUsers == 1
+    SetShellVarContext current
+    Call RenewDesktopShortcut
+    SetShellVarContext all
+  ${EndIf}
+FunctionEnd
+
+Function RenewDesktopShortcut
+  ${If} ${FileExists} "$DESKTOP\${APP}.lnk"
+    Delete "$DESKTOP\${APP}.lnk"
+    CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\voxden.exe"
   ${EndIf}
 FunctionEnd
 

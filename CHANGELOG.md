@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Desktop shortcuts get the new icon:** an update for everyone writes an existing VoxDen
+  desktop shortcut anew, so Windows shows the icon of the new version. One that was deleted
+  stays deleted.
 - **Switch channels quickly one after the other:** a double click on the next channel within a
   second of the last one was taken as a triple click and did nothing. The server tree now counts
   double clicks per entry.

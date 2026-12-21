@@ -63,7 +63,12 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   check "no desktop shortcut, as chosen" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ]"
 
   echo "== update for everyone, as the client starts it"
+  # A desktop shortcut of the user from before: the update writes it anew.
+  mydesk=$(dirname $(dirname "$me"))/Desktop
+  mkdir -p "$mydesk"; echo stale > "$mydesk/VoxDen.lnk"
   run /setup/VoxDen-setup.exe /S /ALLUSERS /UPDATE "/D=C:\\Program Files\\VoxDen"
+  check "the user desktop shortcut written anew" "[ -s \"$mydesk/VoxDen.lnk\" ] && ! grep -q stale \"$mydesk/VoxDen.lnk\""
+  rm -f "$mydesk/VoxDen.lnk"
   check "program still there" "[ -f \"$all/voxden.exe\" ]"
   check "TeamSpeak marker kept" "[ -f \"$all/take-over-ts3\" ]"
   check "still no desktop shortcut" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ]"

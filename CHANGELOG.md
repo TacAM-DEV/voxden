@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 – 2026-12-21
+
+Protocol 8. Works with servers and clients of 0.2 to 0.9. Icons and names of groups, and the
+dash for loss, need a server of 0.9; older clients simply do not show them.
 
 - **Permissions as in TeamSpeak 3** (#14): the menu *Permissions* (instead of *Server > Groups
   and rights*) has TeamSpeak's five areas – server groups, client, channel, channel groups and
@@ -18,8 +21,7 @@
   inside, above or below other channels. Ctrl-click and Shift-click pick several users to move
   them at once. A green or red mark shows where it lands and whether that is allowed; Escape
   cancels (#15).
-- **Connection details say what 0 % loss from a user can mean:** that loss is counted from
-  their voice, so it stays at 0 % until they talk.
+- **Connection details say what loss from a user means:** it is counted from their voice.
 - **A tighter look at users, like in TeamSpeak 3:** the lines about a user sit closer together
   (also for channels, the server and the connection details), and the profile picture shows
   large below them instead of small beside the name.

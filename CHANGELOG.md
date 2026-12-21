@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 – 2026-12-21
 
-Works with servers and clients of 0.2, 0.3 and 0.4.
+Works with servers and clients of 0.2 to 0.5; *Server > Members* needs a server of 0.5.
 
 - **Back up and restore your identity** under *Settings > Identity*: as a file or as one line of
   text for a password manager, encrypted with a password if you like. VoxDen reminds you until

@@ -18,6 +18,14 @@ volume. Mute, deafen, noise suppression and the choice of microphone and speaker
 tool bar and in *Settings*. Sounds tell you about connecting, disconnecting, channel changes,
 messages and muting, and warn you when you talk while muted.
 
+Drag users onto a channel to move them, yourself included: Ctrl-click picks several, Shift-click
+all from the one clicked before. Drag a channel onto another one to put it inside, or onto the
+upper or lower edge of a row to put it above or below. A green frame or line shows where it
+lands, a red one that the server would refuse; Escape cancels. A password and a full channel
+count as with a double-click, and moving others or channels needs the rights for it.
+
+<img src="images/drag.png" alt="Alice and Bob dragged together onto the channel Squad 1, which has a green frame" width="400">
+
 *Settings*, *Connection details* and, for admins, *Groups and rights*, *Members* and *Bans* open
 as windows of their own: move them next to the main window or onto another screen, and they stay
 open while you use it. Short questions, like a password or "Really delete?", stay inside the main

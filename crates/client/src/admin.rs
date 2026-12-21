@@ -430,7 +430,7 @@ impl Admin {
                 password: String::new(),
                 spec: ChannelSpec {
                     parent: channel.parent,
-                    after: above(room, channel),
+                    after: crate::drag::above(room, channel),
                     name: channel.name.clone(),
                     topic: channel.topic.clone(),
                     description: channel.description.clone(),
@@ -1458,12 +1458,6 @@ fn groups(room: &Room, kind: GroupKind) -> impl Iterator<Item = &Group> {
 }
 
 /// The channel before it on the same level.
-fn above(room: &Room, channel: &Channel) -> ChannelId {
-    let same_level = room.channels.iter().filter(|c| c.parent == channel.parent);
-    let above = same_level.take_while(|c| c.id != channel.id).last();
-    above.map_or(0, |c| c.id)
-}
-
 fn until(seconds: u64) -> String {
     if seconds == 0 {
         return "for ever".into();

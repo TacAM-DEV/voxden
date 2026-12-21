@@ -14,7 +14,9 @@ use voxden_core::{
     net::ConnectOptions,
     room::{spacer, Room, Spacer},
 };
-use voxden_proto::{Channel, ChannelId, GroupKind, User, UserId, APP_NAME, MAX_NICK_CHARS};
+use voxden_proto::{
+    Channel, ChannelId, ClientMsg, GroupKind, User, UserId, APP_NAME, MAX_NICK_CHARS,
+};
 use voxden_remote::Action;
 
 use crate::{
@@ -23,6 +25,7 @@ use crate::{
     audio::{self, Direction},
     chat::{LogKind, OLD_CLIENT, TOO_OLD},
     controller::{Controller, Phase, Shared},
+    drag::{self, Dragged, Drop, Place},
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
     identity::{identity_file, read_small, IdentityUi},
@@ -90,6 +93,13 @@ pub struct App {
     logo: TextureHandle,
     selection: Selection,
     clicks: Clicks,
+    /// Users picked with Ctrl or Shift, to drag them together.
+    picked: BTreeSet<UserId>,
+    /// The user clicked last without Shift: where Shift starts.
+    anchor: Option<UserId>,
+    /// The users in the order of the tree, from the frame before.
+    order: Vec<UserId>,
+    dragging: Option<Dragged>,
     show_connect: bool,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -170,6 +180,10 @@ impl App {
             logo: ctx.load_texture("logo", image, options),
             selection: Selection::Server,
             clicks: Clicks::default(),
+            picked: BTreeSet::new(),
+            anchor: None,
+            order: Vec::new(),
+            dragging: None,
             show_connect: true,
             show_settings: false,
             settings_tab: SettingsTab::Voice,
@@ -481,15 +495,151 @@ impl App {
         let paint = |p: &egui::Painter, r| icons::paint(p, r, Icon::Server, colors.icon, None);
         if tree_row(ui, row, paint).clicked() {
             self.selection = Selection::Server;
+            self.picked.clear();
         }
+        self.picked.retain(|id| room.user(*id).is_some());
         let mine = room.me().map(|u| u.channel);
+        let mut rows = Vec::new();
+        let mut order = Vec::new();
         for channel in &room.channels {
             let indent = 18.0 * (room.depth(channel) + 1) as f32;
-            self.channel_row(ui, room, channel, mine == Some(channel.id), indent);
+            let rect = self.channel_row(ui, room, channel, mine == Some(channel.id), indent);
+            rows.push((rect, Hit::Channel(channel.id)));
             for user in room.users_in(channel.id) {
-                self.user_row(ui, room, user, indent + 22.0);
+                let rect = self.user_row(ui, room, user, indent + 22.0);
+                rows.push((rect, Hit::User(channel.id)));
+                order.push(user.id);
             }
         }
+        self.order = order;
+        self.drag_and_drop(ui, room, &rows);
+    }
+
+    /// While something is dragged: shows where it would land, and moves it when dropped.
+    fn drag_and_drop(&mut self, ui: &mut egui::Ui, room: &Room, rows: &[(Rect, Hit)]) {
+        let Some(dragged) = self.dragging.clone() else {
+            return;
+        };
+        let (escape, released, down, pointer) = ui.input(|i| {
+            let p = &i.pointer;
+            let escape = i.key_pressed(egui::Key::Escape);
+            (
+                escape,
+                p.primary_released(),
+                p.primary_down(),
+                p.latest_pos(),
+            )
+        });
+        if escape {
+            self.dragging = None;
+            return;
+        }
+        let colors = palette(ui);
+        let hit = pointer.and_then(|p| rows.iter().position(|(r, _)| r.contains(p)));
+        let row_of = |channel| rows.iter().find(|(_, h)| *h == Hit::Channel(channel));
+        let mut target = None;
+        if let (Some(i), Some(pointer)) = (hit, pointer) {
+            let (rect, hit) = rows[i];
+            match (&dragged, hit) {
+                (Dragged::Users(users), Hit::Channel(channel) | Hit::User(channel)) => {
+                    let found = drag::users_into(room, users, channel);
+                    if let (Some((drop, allowed)), Some((rect, _))) = (found, row_of(channel)) {
+                        target = Some((drop, allowed, Mark::Frame(*rect)));
+                    }
+                }
+                (Dragged::Channel(id), Hit::Channel(channel)) => {
+                    let place = Place::at((pointer.y - rect.top()) / rect.height());
+                    if let Some((drop, allowed)) = drag::channel_to(room, *id, channel, place) {
+                        let mark = match place {
+                            Place::Above => Mark::Line(rect.top()),
+                            Place::Inside => Mark::Frame(rect),
+                            Place::Below => Mark::Line(below_all_of(room, rows, i)),
+                        };
+                        target = Some((drop, allowed, mark));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let tree = ui.min_rect();
+        let painter = ui.painter();
+        let cursor = match &target {
+            Some((_, allowed, mark)) => {
+                let color = if *allowed { colors.good } else { colors.error };
+                let stroke = Stroke::new(2.0_f32, color);
+                match mark {
+                    Mark::Frame(rect) => {
+                        let kind = egui::StrokeKind::Inside;
+                        painter.rect_stroke(*rect, 4.0, stroke, kind);
+                    }
+                    Mark::Line(y) => {
+                        painter.hline(tree.x_range(), *y, stroke);
+                    }
+                }
+                if *allowed {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::NoDrop
+                }
+            }
+            None => egui::CursorIcon::Grabbing,
+        };
+        ui.ctx().set_cursor_icon(cursor);
+        if let Some(pointer) = pointer {
+            let text = match &dragged {
+                Dragged::Users(users) if users.len() == 1 => room
+                    .user(users[0])
+                    .map_or(String::new(), |u| u.nick.clone()),
+                Dragged::Users(users) => format!("{} users", users.len()),
+                Dragged::Channel(id) => room.channel(*id).map_or(String::new(), |c| c.name.clone()),
+            };
+            dragged_label(ui.ctx(), pointer, &text);
+        }
+        if released || !down {
+            if let Some((drop, true, _)) = target {
+                self.drop(room, drop);
+            }
+            self.dragging = None;
+        }
+    }
+
+    fn drop(&mut self, room: &Room, drop: Drop) {
+        match drop {
+            Drop::Users { users, channel } => {
+                for user in users.iter().filter(|u| **u != room.my_id) {
+                    self.shared.send(ClientMsg::Move {
+                        user: *user,
+                        channel,
+                    });
+                }
+                // Myself as with a double click, which asks for a password.
+                if users.contains(&room.my_id) {
+                    self.join(channel);
+                }
+            }
+            Drop::Channel(id, spec) => self.shared.send(ClientMsg::EditChannel(id, spec)),
+        }
+    }
+
+    /// A click on a user: alone, with Ctrl one more or less, with Shift all from the one before.
+    fn pick(&mut self, ui: &egui::Ui, id: UserId) {
+        let modifiers = ui.input(|i| i.modifiers);
+        if modifiers.shift {
+            let range = drag::range(&self.order, self.anchor, id);
+            if !modifiers.command {
+                self.picked.clear();
+            }
+            self.picked.extend(range);
+        } else if modifiers.command {
+            if !self.picked.remove(&id) {
+                self.picked.insert(id);
+            }
+            self.anchor = Some(id);
+        } else {
+            self.picked = BTreeSet::from([id]);
+            self.anchor = Some(id);
+        }
+        self.selection = Selection::User(id);
     }
 
     fn channel_row(
@@ -499,7 +649,7 @@ impl App {
         channel: &Channel,
         mine: bool,
         indent: f32,
-    ) {
+    ) -> Rect {
         let color = palette(ui).channel;
         let mut text = channel.name.clone();
         if channel.max_users != 0 {
@@ -529,6 +679,10 @@ impl App {
         }
         if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::Channel(channel.id);
+            self.picked.clear();
+        }
+        if response.drag_started() {
+            self.dragging = Some(Dragged::Channel(channel.id));
         }
         if self.double_click(ui, &response, Selection::Channel(channel.id)) && !mine {
             self.join(channel.id);
@@ -541,9 +695,10 @@ impl App {
             }
             self.admin.channel_menu(ui, &self.shared, room, channel);
         });
+        response.rect
     }
 
-    fn user_row(&mut self, ui: &mut egui::Ui, room: &Room, user: &User, indent: f32) {
+    fn user_row(&mut self, ui: &mut egui::Ui, room: &Room, user: &User, indent: f32) -> Rect {
         let colors = palette(ui);
         let speaking = self.is_speaking(room, user.id);
         let mut marks = Vec::new();
@@ -562,7 +717,7 @@ impl App {
             indent,
             text: &user.nick,
             bold: user.id == room.my_id,
-            selected: self.selection == Selection::User(user.id),
+            selected: self.selection == Selection::User(user.id) || self.picked.contains(&user.id),
             marks: &marks,
             note: if blocked {
                 "blocked"
@@ -580,8 +735,27 @@ impl App {
                 p.circle_filled(rect.center(), r * 0.72, colors.idle);
             }
         });
-        if response.clicked() || response.secondary_clicked() {
+        if response.clicked() {
+            self.pick(ui, user.id);
+        }
+        if response.secondary_clicked() {
+            if !self.picked.contains(&user.id) {
+                self.picked = BTreeSet::from([user.id]);
+            }
             self.selection = Selection::User(user.id);
+        }
+        if response.drag_started() {
+            // Several picked ones go together, otherwise only this one.
+            if !self.picked.contains(&user.id) {
+                self.picked = BTreeSet::from([user.id]);
+                self.selection = Selection::User(user.id);
+            }
+            let users = self.order.iter().filter(|u| self.picked.contains(u));
+            let mut users: Vec<UserId> = users.copied().collect();
+            if users.is_empty() {
+                users.push(user.id);
+            }
+            self.dragging = Some(Dragged::Users(users));
         }
         if self.double_click(ui, &response, Selection::User(user.id)) && user.id != room.my_id {
             let mut chats = self.shared.chats.lock().unwrap();
@@ -617,6 +791,7 @@ impl App {
             }
             self.admin.user_menu(ui, &self.shared, room, user);
         });
+        response.rect
     }
 
     /// Whether this click on a row of the tree is the second of a double click, see [`Clicks`].
@@ -1650,6 +1825,59 @@ fn tool(ui: &mut egui::Ui, icon: Icon, enabled: bool, off: bool, text: &str) -> 
     response.on_hover_text(text)
 }
 
+/// A row of the tree, for finding what is under the pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    Channel(ChannelId),
+    /// A user, in this channel.
+    User(ChannelId),
+}
+
+/// Where a dragged thing would land.
+enum Mark {
+    Frame(Rect),
+    /// A line at this height.
+    Line(f32),
+}
+
+/// The bottom of the channel in row `i` with all that is inside it.
+fn below_all_of(room: &Room, rows: &[(Rect, Hit)], i: usize) -> f32 {
+    let Hit::Channel(top) = rows[i].1 else {
+        return rows[i].0.bottom();
+    };
+    let inside = |mut channel: ChannelId| {
+        while let Some(c) = room.channel(channel) {
+            if c.id == top {
+                return true;
+            }
+            channel = c.parent;
+        }
+        false
+    };
+    let rest = rows[i + 1..].iter().take_while(|(_, hit)| match hit {
+        Hit::Channel(c) | Hit::User(c) => inside(*c),
+    });
+    rest.last().unwrap_or(&rows[i]).0.bottom()
+}
+
+/// The name of what is dragged, beside the pointer.
+fn dragged_label(ctx: &egui::Context, pointer: egui::Pos2, text: &str) {
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("dragged"));
+    let painter = ctx.layer_painter(layer);
+    let visuals = ctx.style().visuals.clone();
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        FontId::proportional(13.0),
+        visuals.text_color(),
+    );
+    let at = pointer + Vec2::new(16.0, 10.0);
+    let rect = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(8.0, 4.0));
+    painter.rect_filled(rect, 4.0, visuals.window_fill);
+    let stroke = visuals.window_stroke;
+    painter.rect_stroke(rect, 4.0, stroke, egui::StrokeKind::Inside);
+    painter.galley(at, galley, visuals.text_color());
+}
+
 struct Row<'a> {
     indent: f32,
     text: &'a str,
@@ -1668,7 +1896,7 @@ fn tree_row(
     paint_icon: impl FnOnce(&egui::Painter, Rect),
 ) -> egui::Response {
     let size = Vec2::new(ui.available_width(), 22.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
     response.widget_info(|| {
         let kind = egui::WidgetType::SelectableLabel;
         egui::WidgetInfo::selected(kind, true, row.selected, row.text)

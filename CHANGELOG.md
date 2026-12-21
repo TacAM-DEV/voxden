@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Drag and drop in the server tree:** drag users onto a channel to move them, and channels
+  inside, above or below other channels. Ctrl-click and Shift-click pick several users to move
+  them at once. A green or red mark shows where it lands and whether that is allowed; Escape
+  cancels (#15).
 - **Connection details say what 0 % loss from a user can mean:** that loss is counted from
   their voice, so it stays at 0 % until they talk.
 - **A tighter look at users, like in TeamSpeak 3:** the lines about a user sit closer together

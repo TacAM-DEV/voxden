@@ -1,6 +1,14 @@
 //! Real server and real clients over localhost UDP, without sound cards.
 
-use std::{f32::consts::TAU, time::Duration};
+use std::{
+    f32::consts::TAU,
+    net::SocketAddr,
+    sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    },
+    time::Duration,
+};
 
 use tokio::{sync::mpsc::Receiver, time::timeout};
 use voxden_core::{
@@ -10,7 +18,7 @@ use voxden_core::{
     playback::Mixer,
     room::Room,
 };
-use voxden_proto::{RejectReason, ServerMsg, FRAME, OLDEST_PROTOCOL, PROTOCOL};
+use voxden_proto::{ClientMsg, RejectReason, ServerMsg, FRAME, OLDEST_PROTOCOL, PROTOCOL};
 use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
 
 struct TestServer {
@@ -394,4 +402,71 @@ async fn another_protocol_version_is_named_as_the_reason() {
         matches!(result, Err(ConnectError::OtherVersion)),
         "{result:?}"
     );
+}
+
+/// Passes UDP between one client and the server, each way as much later as `delay_ms` says.
+async fn slow_relay(server: &str, delay_ms: Arc<AtomicU64>) -> String {
+    use tokio::{net::UdpSocket, sync::Mutex};
+    let front = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let back = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+    let server: SocketAddr = server.parse().unwrap();
+    let address = front.local_addr().unwrap().to_string();
+    let client: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
+    let pass = |from: Arc<UdpSocket>, to: Arc<UdpSocket>, upstream: bool| {
+        let (client, delay_ms) = (client.clone(), delay_ms.clone());
+        async move {
+            let mut buffer = vec![0u8; 65_536];
+            loop {
+                let (size, sender) = from.recv_from(&mut buffer).await.unwrap();
+                let target = if upstream {
+                    *client.lock().await = Some(sender);
+                    server
+                } else {
+                    match *client.lock().await {
+                        Some(client) => client,
+                        None => continue,
+                    }
+                };
+                let (data, to) = (buffer[..size].to_vec(), to.clone());
+                let delay = Duration::from_millis(delay_ms.load(Relaxed));
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = to.send_to(&data, target).await;
+                });
+            }
+        }
+    };
+    tokio::spawn(pass(front.clone(), back.clone(), true));
+    tokio::spawn(pass(back, front, false));
+    address
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_measures_the_real_ping() {
+    let server = start("", 10);
+    let delay_ms = Arc::new(AtomicU64::new(0));
+    let address = slow_relay(&server.address, delay_ms.clone()).await;
+    let options = ConnectOptions {
+        address,
+        ..server.options("Ann", "")
+    };
+    let (session, room, mut events) = connect(&options).await.unwrap();
+    // The network gets slow only after the connection is made.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    delay_ms.store(100, Relaxed);
+    // Talking, like a user who only sends voice and gets nothing back. QUIC smooths the
+    // value, so it takes some seconds to get there.
+    talk(&session, 440.0, 400).await;
+    session.send(ClientMsg::GetStats(room.my_id));
+    let stats = loop {
+        if let ServerMsg::Stats(id, stats) = control(&mut events).await {
+            assert_eq!(id, room.my_id);
+            break stats;
+        }
+    };
+    let client = session.ping().as_millis();
+    eprintln!("client {client} ms, server {} ms", stats.ping_ms);
+    assert!(client >= 180, "client measured {client} ms");
+    // Before the fix the server stayed at the few milliseconds of the start.
+    assert!(stats.ping_ms >= 150, "server measured {} ms", stats.ping_ms);
 }

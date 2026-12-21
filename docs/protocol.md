@@ -71,6 +71,12 @@ lost: a late voice frame is worth nothing. One frame is 20 ms of mono audio.
 | --- | --- |
 | Client → server | `seq` (4, big-endian) · Opus (at most 1000) |
 | Server → client | `sender` (4, the user id) · `seq` (4) · Opus |
+| Server → client | empty, twice a second |
+
+The empty datagram carries nothing. The client acknowledges it like every QUIC packet, and
+that keeps the server's measurement of the ping current: without it, a user who only talks
+never had to answer the server, and *Connection details* kept showing the ping from the start.
+Every client ignores it, as a voice packet has at least 8 bytes.
 
 The server never decodes the audio. It only puts the sender's id in front, so nobody can speak
 as somebody else, and it sends the packet to the right people. In the echo channel your own

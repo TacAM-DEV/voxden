@@ -31,6 +31,8 @@ use store::Store;
 
 pub use config::{ChannelConfig, Config, Identity};
 
+/// How often the server makes the client answer, so its measured ping stays current.
+const PROBE_INTERVAL: Duration = Duration::from_millis(500);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections that have not logged in yet.
 const MAX_PENDING: usize = 64;
@@ -257,10 +259,22 @@ async fn serve(hub: Arc<Hub>, incoming: Incoming, pending: PendingSlot) -> Resul
             }
         }
     };
+    // The ping shown for a user is QUIC's measurement on the server, and it only learns
+    // something new when the client acknowledges a packet the server sent. A user who only
+    // talks gets nothing that needs an answer, so the value stayed where it was at the start.
+    // An empty datagram does: every client version ignores it as too short for voice.
+    let probe = async {
+        let mut tick = tokio::time::interval(PROBE_INTERVAL);
+        loop {
+            tick.tick().await;
+            let _ = conn.send_datagram(Vec::new().into());
+        }
+    };
     let result: Result<()> = tokio::select! {
         r = reader => r,
         r = writer => r,
         r = voice => r,
+        r = probe => r,
     };
     hub.leave(id);
     conn.close(VarInt::from_u32(0), b"");

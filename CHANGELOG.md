@@ -15,6 +15,12 @@
 - **Connection quality over time:** *Connection details…* shows small graphs of ping and packet
   loss over the last 5 minutes, collected while you look at the user.
 
+### Fixed
+
+- **The ping in *Connection details* follows the real delay** (server): it stayed at the value
+  from the start of a connection for users who only talk or listen. The server now sends an
+  empty datagram twice a second that the client acknowledges; all clients ignore it.
+
 ## 0.6.0 – 2026-12-21
 
 Protocol 6. Works with servers and clients of 0.2 to 0.6; older clients get the new reasons as

@@ -325,4 +325,3 @@ fn messages_of_protocol_4_never_change() {
     assert!(client_4().iter().all(|m| m.since() == 4));
     assert!(server_4().iter().all(|m| m.since() == 4));
 }
-

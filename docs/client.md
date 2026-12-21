@@ -103,10 +103,23 @@ configuration folder (`remote.json`).
 
 ## Your identity
 
-On the first start the client makes a key pair, `identity.key` in its folder (see below).
-There is no account: servers know you by this key, whatever your nickname is. Keep a copy
-in a safe place, as nobody can restore it, and give it to nobody. To use it on another PC,
-drop the file onto the VoxDen window there. *Settings > Identity* shows the public part.
+There is no account: on the first start the client makes a key, your identity, and servers
+know you by it, whatever your nickname is. Your groups and rights on every server belong to it.
+Nobody can restore it for you, so VoxDen reminds you to back it up until you have done so.
+
+<img src="images/identity.png" alt="Settings, Identity: the ID of the identity, and the buttons Back up, Restore and New identity" width="430">
+
+- **Back up…** saves it as a file or copies it as one line of text (`VOXDEN-IDENTITY-…`) for
+  your password manager. With a password the backup is encrypted, so whoever finds it cannot
+  use it without the password.
+- **Restore…** takes the text or the file, also on another PC. Dropping the file onto the window
+  does the same. The identity used so far is kept in the folder as `identity.old1.key`.
+- **New identity…** starts over: servers no longer know you.
+- **Lost it?** An admin of the server makes a key for you under *Server > Members*. With it your
+  new identity gets all your groups and rights back, and the old one counts no more.
+
+The identity is the file `identity.key` in the folder below. Give it to nobody: whoever has it
+is you.
 
 ## Updates
 

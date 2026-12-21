@@ -200,6 +200,8 @@ impl Shared {
             ServerMsg::Rights(..)
             | ServerMsg::Bans(_)
             | ServerMsg::NewKey { .. }
+            | ServerMsg::Members(_)
+            | ServerMsg::MemberKey { .. }
             | ServerMsg::NeedPassword { .. } => {
                 self.answers.lock().unwrap().push_back(msg);
                 return;

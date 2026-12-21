@@ -29,7 +29,11 @@ Everything is done in the client: right-click a channel or a user, or open *Serv
 and rights*. That window shows switches such as *Kick from the server*; *Advanced* shows every
 right with its number, skip, negate and grant. You only see what you may do.
 
-Members who are offline cannot be changed in the client yet.
+*Server > Members* lists everybody with a group or rights of their own, also while they are
+away, and makes a one-time key for one of them: for somebody who lost their identity, the key
+gives a new identity all their groups and rights. It needs the right to make keys
+(`b_virtualserver_token_add`), and a key never gives more than its maker could give by hand.
+Changing the groups of members who are away is not possible in the client yet.
 
 ## Rights for single features
 

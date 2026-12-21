@@ -952,3 +952,145 @@ async fn versions_before_profiles() {
         session.disconnect();
     }
 }
+
+async fn members_of(admin: &mut Person) -> Vec<voxden_proto::Member> {
+    admin.send(ClientMsg::GetMembers);
+    let answer = admin.until("the members", |_, m| matches!(m, ServerMsg::Members(_)));
+    match answer.await {
+        ServerMsg::Members(list) => list,
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_member_who_lost_their_identity_gets_a_key() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let ann = server.join("Ann").await;
+    let members = admin.group("Member", GroupKind::Server);
+    admin.send(ClientMsg::SetMember {
+        uid: ann.options.identity.uid().clone(),
+        group: members,
+        channel: 0,
+        member: true,
+    });
+    let ann_id = ann.id();
+    admin
+        .until("Ann a member", |r, _| {
+            r.users
+                .iter()
+                .any(|u| u.id == ann_id && u.groups == [members])
+        })
+        .await;
+
+    let found = members_of(&mut admin).await;
+    let entry = found.iter().find(|m| m.nick == "Ann").unwrap().clone();
+    assert!(entry.online && !entry.waiting);
+    assert_eq!(entry.groups, [members]);
+
+    // While she is here her identity works, so there is no key.
+    admin.send(ClientMsg::CreateMemberKey(entry.person));
+    assert!(admin.refused().await.contains("connected"));
+
+    // Guests may neither see the list nor make keys.
+    let mut bob = server.join("Bob").await;
+    bob.send(ClientMsg::GetMembers);
+    bob.refused().await;
+    bob.send(ClientMsg::CreateMemberKey(entry.person));
+    bob.refused().await;
+
+    // Ann's PC breaks: she is gone, with her identity.
+    ann.session.disconnect();
+    drop(ann);
+    admin
+        .until("Ann gone", |r, _| !r.users.iter().any(|u| u.id == ann_id))
+        .await;
+    let found = members_of(&mut admin).await;
+    assert!(!found.iter().find(|m| m.nick == "Ann").unwrap().online);
+
+    admin.send(ClientMsg::CreateMemberKey(entry.person));
+    let key = match admin
+        .until("the key", |_, m| matches!(m, ServerMsg::MemberKey { .. }))
+        .await
+    {
+        ServerMsg::MemberKey { nick, key } => {
+            assert_eq!(nick, "Ann");
+            key
+        }
+        _ => unreachable!(),
+    };
+    let mut new_ann = server.join("Ann").await;
+    new_ann.send(ClientMsg::UseKey(key.clone()));
+    new_ann
+        .until("Ann a member again", |r, _| {
+            r.me().unwrap().groups == [members]
+        })
+        .await;
+    // Used once, and the old identity counts no more.
+    let found = members_of(&mut admin).await;
+    assert_eq!(found.iter().filter(|m| m.nick == "Ann").count(), 1);
+    assert!(found.iter().find(|m| m.nick == "Ann").unwrap().online);
+    bob.send(ClientMsg::UseKey(key));
+    bob.refused().await;
+}
+
+#[tokio::test]
+async fn a_member_key_gives_no_more_than_its_maker_could() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let admin_entry = {
+        admin.send(ClientMsg::GetMembers);
+        match admin
+            .until("the members", |_, m| matches!(m, ServerMsg::Members(_)))
+            .await
+        {
+            ServerMsg::Members(list) => list.into_iter().find(|m| m.nick == "Admin").unwrap(),
+            _ => unreachable!(),
+        }
+    };
+    // A helper who may make keys, but only add people to low groups.
+    let mut ann = server.join("Ann").await;
+    admin.send(ClientMsg::CreateGroup {
+        kind: GroupKind::Server,
+        name: "Helper".into(),
+        like: None,
+    });
+    let exists = |r: &Room, _: &ServerMsg| r.groups.iter().any(|g| g.name == "Helper");
+    admin.until("the group", exists).await;
+    let helper = admin.group("Helper", GroupKind::Server);
+    for (name, value) in [
+        ("b_virtualserver_token_add", 1),
+        ("i_group_member_add_power", 10),
+    ] {
+        let value = Some(Value {
+            value,
+            ..Value::default()
+        });
+        admin.send(ClientMsg::SetRight(
+            RightsOf::Group(helper),
+            name.into(),
+            value,
+        ));
+        admin
+            .until(name, |_, m| {
+                matches!(m, ServerMsg::Rights(_, list) if list.iter().any(|(n, _)| n == name))
+            })
+            .await;
+    }
+    admin.send(ClientMsg::SetMember {
+        uid: ann.options.identity.uid().clone(),
+        group: helper,
+        channel: 0,
+        member: true,
+    });
+    ann.until("becoming a helper", |r, _| {
+        r.can("b_virtualserver_token_add")
+    })
+    .await;
+    admin.session.disconnect();
+    // The admin is away, but Ann cannot make herself one with the admin's key.
+    let gone = admin_entry.person;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ann.send(ClientMsg::CreateMemberKey(gone));
+    assert!(ann.refused().await.contains("right"));
+}

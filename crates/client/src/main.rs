@@ -6,8 +6,10 @@ mod app;
 mod audio;
 mod chat;
 mod controller;
+mod files;
 mod hotkey;
 mod icons;
+mod identity;
 mod keys;
 mod profile;
 mod remote;
@@ -43,7 +45,10 @@ fn main() -> ExitCode {
     let result = eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx)?))),
+        Box::new(|cc| {
+            files::set_owner(cc);
+            Ok(Box::new(app::App::new(&cc.egui_ctx)?))
+        }),
     );
     if let Err(e) = result {
         fatal(&format!("{APP_NAME} could not start: {e}"));

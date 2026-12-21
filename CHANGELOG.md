@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Works with servers and clients of 0.2, 0.3 and 0.4.
+
+- **Back up and restore your identity** under *Settings > Identity*: as a file or as one line of
+  text for a password manager, encrypted with a password if you like. VoxDen reminds you until
+  you have a backup. *New identity…* starts over.
+- **Server > Members** lists everybody with a group, also while they are away, and makes a
+  one-time key for one of them: for somebody who lost their identity, it brings all their groups
+  and rights to a new one.
+- Dialogs for files open in front of the VoxDen window, no longer behind it.
+
 ## 0.4.1 – 2026-12-21
 
 Works with servers and clients of 0.2, 0.3 and 0.4.

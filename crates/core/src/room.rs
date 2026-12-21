@@ -36,6 +36,11 @@ impl Room {
         self.protocol >= 4
     }
 
+    /// Whether the server lists its members and makes keys for them.
+    pub fn has_members(&self) -> bool {
+        self.protocol >= 5
+    }
+
     pub fn me(&self) -> Option<&User> {
         self.users.iter().find(|u| u.id == self.my_id)
     }
@@ -162,7 +167,9 @@ impl Room {
             | ServerMsg::NotSaid { .. }
             | ServerMsg::Poked { .. }
             | ServerMsg::Avatar { .. }
-            | ServerMsg::Stats(..) => {}
+            | ServerMsg::Stats(..)
+            | ServerMsg::Members(_)
+            | ServerMsg::MemberKey { .. } => {}
         }
         self.users.sort_by_key(|u| u.nick.to_lowercase());
     }

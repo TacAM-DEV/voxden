@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeSet,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{atomic::Ordering::Relaxed, Arc},
     time::Duration,
 };
@@ -25,6 +25,7 @@ use crate::{
     controller::{Controller, Phase, Shared},
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
+    identity::{identity_file, read_small, IdentityUi},
     keys::Keyboard,
     profile::{self, Profiles},
     remote,
@@ -59,8 +60,7 @@ pub struct App {
     password: String,
     /// The error says why there is none; without one there is no connection.
     identity: Result<Arc<ClientIdentity>, String>,
-    /// A file that was dropped on the window, until the user decides.
-    dropped_identity: Option<(PathBuf, Arc<ClientIdentity>)>,
+    identity_ui: IdentityUi,
     admin: Admin,
     profiles: Profiles,
     updater: Updater,
@@ -121,7 +121,7 @@ impl App {
             save_error: None,
             password: String::new(),
             identity,
-            dropped_identity: None,
+            identity_ui: IdentityUi::default(),
             admin: Admin::default(),
             profiles: Profiles::default(),
             updater,
@@ -1101,29 +1101,7 @@ impl App {
     }
 
     fn identity_settings(&mut self, ui: &mut egui::Ui) {
-        let dim = palette(ui).dim;
-        match &self.identity {
-            Ok(identity) => {
-                ui.label("Servers know you by this, not by your nickname:");
-                ui.label(RichText::new(grouped(identity.uid())).monospace());
-            }
-            Err(e) => {
-                ui.colored_label(palette(ui).error, e);
-            }
-        }
-        ui.separator();
-        ui.label(
-            "Your rights on a server belong to the file identity.key. Keep a copy of it in a \
-             safe place, and give it to nobody: whoever has it is you.",
-        );
-        if ui.button("Show the file").clicked() {
-            if let Err(e) = open_folder(&voxden_remote::config_dir()) {
-                let text = format!("Cannot open the folder: {e}");
-                self.shared.log(LogKind::Error, text);
-            }
-        }
-        let hint = "On another PC: drop the file onto this window to use it there.";
-        ui.label(RichText::new(hint).color(dim));
+        self.identity_ui.page(ui, &self.identity, &self.shared);
     }
 
     /// A file was dropped onto the window: a profile picture or an identity.
@@ -1142,56 +1120,11 @@ impl App {
                 }
             }
         } else {
-            let read = std::fs::metadata(&path)
-                .map_err(anyhow::Error::from)
-                .and_then(|m| {
-                    anyhow::ensure!(m.len() < 10_000, "this is not a VoxDen identity");
-                    ClientIdentity::from_pem(&std::fs::read_to_string(&path)?)
-                });
-            match read {
-                Ok(identity) => self.dropped_identity = Some((path, identity)),
-                Err(e) => self.shared.log(LogKind::Error, format!("{e:#}")),
+            let text = read_small(&path).unwrap_or_default();
+            if !self.identity_ui.take_dropped(&text) {
+                let text = "This is neither a picture nor a VoxDen identity";
+                self.shared.log(LogKind::Error, text);
             }
-        }
-    }
-
-    /// Asks before another identity is used.
-    fn identity_drop(&mut self, ctx: &egui::Context, idle: bool) {
-        let Some((path, identity)) = self.dropped_identity.clone() else {
-            return;
-        };
-        let mut done = false;
-        dialog(ctx, "identity").show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.label(RichText::new("Use this identity?").font(bold(18.0)));
-            ui.label(RichText::new(grouped(identity.uid())).monospace());
-            ui.label(
-                "Servers will know you as this one from now on. The identity you use now is \
-                 kept in the same folder.",
-            );
-            if !idle {
-                ui.colored_label(palette(ui).warning, "Disconnect first.");
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(idle, egui::Button::new("Use it")).clicked() {
-                    match ClientIdentity::replace(&identity_file(), &path) {
-                        Ok(identity) => {
-                            self.identity = Ok(identity);
-                            self.shared.log(LogKind::Good, "Identity changed");
-                        }
-                        Err(e) => {
-                            let text = format!("Identity not changed: {e:#}");
-                            self.shared.log(LogKind::Error, text);
-                        }
-                    }
-                    done = true;
-                }
-                done |= ui.button("Cancel").clicked();
-            });
-        });
-        if done {
-            self.dropped_identity = None;
         }
     }
 
@@ -1268,6 +1201,15 @@ impl eframe::App for App {
                 .frame(frame.fill(ctx.style().visuals.selection.bg_fill))
                 .show(ctx, |ui| self.update_line(ui, idle));
         }
+        if self.identity.is_ok()
+            && self.identity_ui.remind(self.settings.identity_backed_up)
+            && !is_covered
+        {
+            let frame = Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4));
+            egui::TopBottomPanel::top("identity")
+                .frame(frame)
+                .show(ctx, |ui| self.identity_ui.reminder(ui));
+        }
         egui::TopBottomPanel::bottom("status")
             .frame(Frame::side_top_panel(&ctx.style()).inner_margin(Margin::symmetric(8, 4)))
             .show(ctx, |ui| self.status_bar(ui, &phase, &room));
@@ -1343,7 +1285,15 @@ impl eframe::App for App {
             self.about_dialog(ctx);
         }
         self.dropped_file(ctx, online.then_some(&room));
-        self.identity_drop(ctx, idle);
+        let changes = self
+            .identity_ui
+            .show(ctx, &self.identity, &self.shared, idle);
+        if let Some(identity) = changes.identity {
+            self.identity = Ok(identity);
+        }
+        if let Some(backed_up) = changes.backed_up {
+            self.settings.identity_backed_up = backed_up;
+        }
         self.apply_settings(ctx);
     }
 
@@ -1353,10 +1303,6 @@ impl eframe::App for App {
         }
         self.controller.shutdown();
     }
-}
-
-fn identity_file() -> PathBuf {
-    voxden_remote::config_dir().join("identity.key")
 }
 
 /// A fingerprint in lines of 16 characters, easier to compare.
@@ -1374,7 +1320,7 @@ fn short_uid(uid: &str) -> String {
     uid.chars().take(16).collect()
 }
 
-fn open_folder(path: &Path) -> std::io::Result<()> {
+pub fn open_folder(path: &Path) -> std::io::Result<()> {
     let program = if cfg!(windows) {
         "explorer"
     } else {

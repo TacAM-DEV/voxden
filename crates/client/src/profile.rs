@@ -98,57 +98,9 @@ pub fn is_picture(path: &Path) -> bool {
     ending.is_some_and(|e| ENDINGS.iter().any(|known| e.eq_ignore_ascii_case(known)))
 }
 
-/// Asks the user for a file. Blocks, so it needs its own thread. `None` = cancelled.
-#[cfg(windows)]
+/// Asks the user for a picture. Blocks, so it needs its own thread. `None` = cancelled.
 fn choose_file() -> Result<Option<PathBuf>> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
-        OFN_NOCHANGEDIR, OPENFILENAMEW,
-    };
-    let endings = ENDINGS.map(|e| format!("*.{e}")).join(";");
-    let filter: Vec<u16> = format!("Pictures\0{endings}\0\0").encode_utf16().collect();
-    let title: Vec<u16> = "Profile picture\0".encode_utf16().collect();
-    let mut file = [0u16; 4096];
-    // SAFETY: all fields may be zero.
-    let mut dialog: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    dialog.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-    dialog.lpstrFilter = filter.as_ptr();
-    dialog.lpstrTitle = title.as_ptr();
-    dialog.lpstrFile = file.as_mut_ptr();
-    dialog.nMaxFile = file.len() as u32;
-    dialog.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
-    // SAFETY: the strings end with zeros and live until the call returns.
-    if unsafe { GetOpenFileNameW(&mut dialog) } == 0 {
-        // SAFETY: no conditions.
-        let error = unsafe { CommDlgExtendedError() };
-        ensure!(
-            error == 0,
-            "the dialog for files does not open (error {error})"
-        );
-        return Ok(None);
-    }
-    let end = file.iter().position(|c| *c == 0).unwrap_or(file.len());
-    Ok(Some(std::ffi::OsString::from_wide(&file[..end]).into()))
-}
-
-#[cfg(not(windows))]
-fn choose_file() -> Result<Option<PathBuf>> {
-    let endings = ENDINGS.map(|e| format!("*.{e}")).join(" ");
-    let zenity = [
-        "--file-selection".into(),
-        "--title=Profile picture".into(),
-        format!("--file-filter=Pictures | {endings}"),
-    ];
-    let kdialog = ["--getopenfilename".into(), ".".into(), endings.clone()];
-    for (program, arguments) in [("zenity", zenity), ("kdialog", kdialog)] {
-        if let Ok(answer) = std::process::Command::new(program).args(arguments).output() {
-            let path = String::from_utf8_lossy(&answer.stdout);
-            let path = path.trim_end_matches('\n');
-            return Ok((!path.is_empty()).then(|| path.into()));
-        }
-    }
-    anyhow::bail!("install zenity or kdialog to choose a file, or drop it onto this window")
+    crate::files::open("Profile picture", ("Pictures", &ENDINGS))
 }
 
 #[derive(Default)]

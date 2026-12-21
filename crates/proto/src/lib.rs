@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 4;
+pub const PROTOCOL: u8 = 5;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -180,6 +180,19 @@ pub struct Stats {
     pub address: Option<String>,
 }
 
+/// Somebody the server knows because they have a group or rights of their own, also while
+/// they are away.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub person: i64,
+    pub nick: String,
+    /// Server groups.
+    pub groups: Vec<GroupId>,
+    /// Taken over from TeamSpeak 3 and not yet claimed with a key.
+    pub waiting: bool,
+    pub online: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
     Hello {
@@ -262,6 +275,11 @@ pub enum ClientMsg {
     /// Removes the picture of somebody else.
     DeleteAvatar(UserId),
     GetStats(UserId),
+    // Since protocol 5.
+    GetMembers,
+    /// A one-time key that gives its user everything this member has, for somebody who lost
+    /// their identity. The member's old identity no longer counts once it is used.
+    CreateMemberKey(i64),
 }
 
 impl ClientMsg {
@@ -274,6 +292,7 @@ impl ClientMsg {
             | Self::GetAvatar(_)
             | Self::DeleteAvatar(_)
             | Self::GetStats(_) => 4,
+            Self::GetMembers | Self::CreateMemberKey(_) => 5,
             _ => 2,
         }
     }
@@ -375,6 +394,12 @@ pub enum ServerMsg {
         data: Vec<u8>,
     },
     Stats(UserId, Stats),
+    // Since protocol 5.
+    Members(Vec<Member>),
+    MemberKey {
+        nick: String,
+        key: String,
+    },
 }
 
 impl ServerMsg {
@@ -389,6 +414,7 @@ impl ServerMsg {
             Self::About { .. } | Self::HasAvatar { .. } | Self::Avatar { .. } | Self::Stats(..) => {
                 4
             }
+            Self::Members(_) | Self::MemberKey { .. } => 5,
             _ => 2,
         }
     }

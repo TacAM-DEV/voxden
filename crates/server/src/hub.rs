@@ -14,9 +14,9 @@ use tokio::sync::mpsc;
 use tracing::{error, info};
 use voxden_proto::{
     clean_chat, clean_line, clean_nick, is_avatar, rights, Ban, Channel, ChannelId, ChannelSpec,
-    ChatTo, ClientMsg, Group, GroupId, GroupKind, LeftWhy, RejectReason, RightsOf, ServerMsg,
-    Stats, Traffic, Uid, User, UserId, Value, VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS,
-    MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+    ChatTo, ClientMsg, Group, GroupId, GroupKind, LeftWhy, Member, RejectReason, RightsOf,
+    ServerMsg, Stats, Traffic, Uid, User, UserId, Value, VoicePacket, CLOSE_REMOVED,
+    MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
 };
 
 use crate::{
@@ -1177,6 +1177,14 @@ impl State {
                 return Err(Refusal::Done);
             }
             ClientMsg::GetStats(user) => self.stats(id, user)?,
+            ClientMsg::GetMembers => {
+                self.send_members(id)?;
+                return Err(Refusal::Done);
+            }
+            ClientMsg::CreateMemberKey(person) => {
+                self.create_member_key(id, person)?;
+                return Err(Refusal::Done);
+            }
             ClientMsg::KickFromChannel { user, reason } => {
                 self.beats_user(
                     id,
@@ -1292,6 +1300,80 @@ impl State {
                 });
             }
         }
+        Ok(())
+    }
+
+    fn send_members(&self, id: UserId) -> Answer {
+        self.has(id, None, "b_virtualserver_token_add")?;
+        let online: std::collections::HashSet<&Uid> =
+            self.clients.values().map(|c| &c.user.uid).collect();
+        let mut members: Vec<Member> = self
+            .store
+            .people
+            .iter()
+            .map(|(person, p)| Member {
+                person: *person,
+                nick: p.nick.clone(),
+                groups: self
+                    .store
+                    .rules
+                    .server_groups
+                    .get(person)
+                    .cloned()
+                    .unwrap_or_default(),
+                waiting: p.uid.is_none(),
+                online: p.uid.as_ref().is_some_and(|u| online.contains(u)),
+            })
+            .collect();
+        members.sort_by_key(|m| (m.nick.to_lowercase(), m.person));
+        self.clients[&id].send(ServerMsg::Members(members));
+        Ok(())
+    }
+
+    /// For a member who lost their identity: whoever uses the key gets what they had.
+    fn create_member_key(&mut self, id: UserId, person: PersonId) -> Answer {
+        self.has(id, None, "b_virtualserver_token_add")?;
+        let member = self
+            .store
+            .people
+            .get(&person)
+            .ok_or_else(|| Refusal::from("this member is gone"))?
+            .clone();
+        let online = self
+            .clients
+            .values()
+            .any(|c| Some(&c.user.uid) == member.uid.as_ref());
+        if online {
+            return Err("this member is connected: their identity still works".into());
+        }
+        // A key must not give more than its maker could give by hand.
+        let rules = &self.store.rules;
+        let mut groups = rules
+            .server_groups
+            .get(&person)
+            .cloned()
+            .unwrap_or_default();
+        let in_channels = rules
+            .channel_groups
+            .iter()
+            .filter(|((p, _), _)| *p == person);
+        groups.extend(in_channels.map(|(_, group)| *group));
+        let power = self.right(id, None, "i_group_member_add_power");
+        for group in groups {
+            beats(
+                power,
+                rules.needed(On::Group(group), "i_group_needed_member_add_power"),
+            )?;
+        }
+        let key = self
+            .store
+            .change(|tx| store::new_key(tx, KeyFor::Person(person)))?;
+        let by = &self.user(id)?.nick;
+        info!(%by, nick = %member.nick, "key for a member made");
+        self.clients[&id].send(ServerMsg::MemberKey {
+            nick: member.nick,
+            key,
+        });
         Ok(())
     }
 

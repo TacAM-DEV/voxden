@@ -6,9 +6,9 @@ use std::{collections::HashMap, time::UNIX_EPOCH};
 use eframe::egui::{self, Button, RichText, TextEdit, Ui, Vec2};
 use voxden_core::room::{spacer, Room};
 use voxden_proto::{
-    rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group, GroupId, GroupKind, RightsOf,
-    ServerMsg, User, UserId, Value, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS,
-    MAX_TOPIC_CHARS,
+    rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group, GroupId, GroupKind, Member,
+    RightsOf, ServerMsg, User, UserId, Value, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS,
+    MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
 };
 
 use crate::{
@@ -60,6 +60,10 @@ enum Dialog {
         group: String,
         key: String,
     },
+    MemberKey {
+        nick: String,
+        key: String,
+    },
     NewGroup {
         kind: GroupKind,
         name: String,
@@ -93,6 +97,7 @@ struct RightsWindow {
 pub struct Admin {
     dialog: Option<Dialog>,
     bans: Option<Vec<Ban>>,
+    members: Option<Vec<Member>>,
     rights: Option<RightsWindow>,
 }
 
@@ -337,6 +342,12 @@ impl Admin {
             }
             ui.close_menu();
         }
+        let button = Button::new("Members…");
+        let may = room.has_members() && room.can("b_virtualserver_token_add");
+        if ui.add_enabled(may, button).clicked() {
+            shared.send(ClientMsg::GetMembers);
+            ui.close_menu();
+        }
         let button = Button::new("Bans…");
         if ui
             .add_enabled(room.can("b_client_ban_list"), button)
@@ -575,6 +586,10 @@ impl Admin {
                     self.dialog = Some(Dialog::NewKey { group, key })
                 }
                 ServerMsg::Bans(bans) => self.bans = Some(bans),
+                ServerMsg::Members(members) => self.members = Some(members),
+                ServerMsg::MemberKey { nick, key } => {
+                    self.dialog = Some(Dialog::MemberKey { nick, key })
+                }
                 ServerMsg::Rights(target, values) => {
                     if let Some(window) = self.rights.as_mut().filter(|w| w.target == target) {
                         // Not while the user is changing a number in there.
@@ -587,6 +602,7 @@ impl Admin {
             }
         }
         self.bans_window(ctx, shared, room);
+        self.members_window(ctx, shared, room);
         self.rights_window(ctx, shared, room);
         self.show_dialog(ctx, shared, room);
     }
@@ -762,6 +778,22 @@ impl Admin {
                         close |= ui.button("Close").clicked();
                     });
                 }
+                Dialog::MemberKey { nick, key } => {
+                    heading(ui, &format!("Key for \"{nick}\""));
+                    ui.label(RichText::new(&*key).monospace().size(18.0));
+                    ui.label(
+                        "Give it only to them. With it, their new identity gets all their groups \
+                         and rights, and the old one counts no more. Works once: Connection > \
+                         Use a key.",
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(key.clone());
+                        }
+                        close |= ui.button("Close").clicked();
+                    });
+                }
                 Dialog::NewGroup { kind, name, like } => {
                     heading(
                         ui,
@@ -862,6 +894,72 @@ impl Admin {
             });
         if !open {
             self.bans = None;
+        }
+    }
+
+    fn members_window(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+        let Some(members) = &self.members else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Members")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                let dim = palette(ui).dim;
+                ui.label(
+                    "Everybody with a group or rights of their own, also while away. Lost \
+                     their identity? Their key brings all their groups to a new one.",
+                );
+                if ui.button("Refresh").clicked() {
+                    shared.send(ClientMsg::GetMembers);
+                }
+                if members.is_empty() {
+                    ui.label("Nobody has a group yet.");
+                    return;
+                }
+                egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                    egui::Grid::new("members")
+                        .num_columns(4)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for title in ["Name", "Groups", "", ""] {
+                                ui.label(RichText::new(title).color(dim));
+                            }
+                            ui.end_row();
+                            for member in members {
+                                ui.label(&member.nick);
+                                let names: Vec<&str> = member
+                                    .groups
+                                    .iter()
+                                    .filter_map(|g| room.group(*g))
+                                    .map(|g| g.name.as_str())
+                                    .collect();
+                                ui.label(names.join(", "));
+                                let state = if member.online {
+                                    "connected"
+                                } else if member.waiting {
+                                    "waits for their key"
+                                } else {
+                                    ""
+                                };
+                                ui.label(RichText::new(state).color(dim));
+                                let button = Button::new("Key…");
+                                let response = ui
+                                    .add_enabled(!member.online, button)
+                                    .on_hover_text("A one-time key that gives its user everything this member has")
+                                    .on_disabled_hover_text("Connected: their identity works");
+                                if response.clicked() {
+                                    shared.send(ClientMsg::CreateMemberKey(member.person));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            });
+        if !open {
+            self.members = None;
         }
     }
 

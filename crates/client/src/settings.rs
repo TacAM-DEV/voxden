@@ -53,6 +53,8 @@ pub struct Settings {
     pub user_volumes: BTreeMap<String, f32>,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
+    /// The user backed up the identity at least once; until then VoxDen reminds of it.
+    pub identity_backed_up: bool,
 }
 
 impl Default for Settings {
@@ -78,6 +80,7 @@ impl Default for Settings {
             volumes: BTreeMap::new(),
             user_volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),
+            identity_backed_up: false,
         }
     }
 }

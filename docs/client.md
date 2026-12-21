@@ -23,7 +23,7 @@ as windows of their own: move them next to the main window or onto another scree
 open while you use it. Short questions, like a password or "Really delete?", stay inside the main
 window.
 
-<img src="images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, a user with a profile picture on the right, the messages in the channel below" width="820">
+<img src="images/client.png" alt="The VoxDen client: channels and users on the left; on the right a user, her profile picture large below the lines about her; the messages in the channel below" width="820">
 
 ## Install
 
@@ -92,7 +92,7 @@ name. It is only for you – nobody is told, not even the server. The block belo
 identity, so it stays when they change their name, and it applies on every server.
 *Settings > General* lists everybody you blocked, to unblock them again.
 
-<img src="images/block.png" alt="Bob marked as blocked in the list, his menu with Unblock, and only the message of Alice in the channel" width="820">
+<img src="images/block.png" alt="Bob marked as blocked in the list, his menu with Unblock, and in the channel only the messages of the others" width="820">
 
 ## Profile pictures and connection details
 
@@ -190,7 +190,7 @@ At the start the client looks for a new version in the releases on GitHub and of
 while you are not connected. Updates are signed, and the client only accepts those signed
 with the project's key. If the new version does not start, the old one comes back.
 
-<img src="images/update.png" alt="A client of version 0.3.0 offers VoxDen 0.4.0 with Update and restart or Later" width="820">
+<img src="images/update.png" alt="A client of version 0.8.2 offers VoxDen 0.8.3 with Update and restart or Later" width="820">
 
 *Settings > General* turns the question at the start off, *Help > Look for a new version*
 asks by hand. The folder of the program has to be writable for you.

@@ -5,7 +5,7 @@
 The rights work like those of TeamSpeak 3 and have the same names, so a server taken over
 from there keeps them as they were: [Move from TeamSpeak 3](teamspeak-import.md).
 
-<img src="images/rights.png" alt="The groups of an imported server and what they may do" width="820">
+<img src="images/rights.png" alt="The groups of a server, and what the group Admin may do" width="820">
 
 ## Groups
 

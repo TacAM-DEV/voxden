@@ -88,7 +88,7 @@ back. **[The whole move, step by step](docs/teamspeak-import.md)**
 
 | Page | What is in it |
 | --- | --- |
-| [Using the client](docs/client.md) | messages, profile pictures, hotkeys, Stream Deck, identity, updates, files |
+| [Using the client](docs/client.md) | messages, profile pictures, hotkeys, Stream Deck, tray icon, identity, updates, files |
 | [Run a server](docs/server.md) | download or Docker, the first admin, configuration, before you open the port |
 | [Groups and rights](docs/rights.md) | server and channel groups, how a right is worked out |
 | [Move from TeamSpeak 3](docs/teamspeak-import.md) | the import step by step, what is taken over |

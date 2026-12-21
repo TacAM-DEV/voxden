@@ -25,6 +25,12 @@ pub fn set_owner(window: &impl raw_window_handle::HasWindowHandle) {
     let _ = window;
 }
 
+/// The VoxDen window as a number, 0 before it exists.
+#[cfg(windows)]
+pub fn main_window() -> isize {
+    OWNER.load(Relaxed)
+}
+
 /// `None` = cancelled.
 pub fn open(title: &str, filter: Filter) -> Result<Option<PathBuf>> {
     dialog(title, filter, None)

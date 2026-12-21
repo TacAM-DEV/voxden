@@ -101,6 +101,19 @@ The plugin finds the running client by itself. The client only accepts connectio
 the same PC, and only with a token that changes on every start and that it keeps in its
 configuration folder (`remote.json`).
 
+## The icon in the tray
+
+Next to the clock VoxDen shows how things stand, like TeamSpeak does: <img src="../assets/tray/idle.png" alt="connected" width="24"> <img src="../assets/tray/talking.png" alt="talking" width="24"> <img src="../assets/tray/muted.png" alt="microphone muted" width="24"> <img src="../assets/tray/deafened.png" alt="sound off" width="24"> <img src="../assets/tray/away.png" alt="away" width="24"> <img src="../assets/tray/offline.png" alt="not connected" width="24">
+connected, talking, microphone muted, sound off, away, not connected. A click shows the window;
+a right-click opens a menu with the same switches.
+
+<img src="images/tray.png" alt="The tray menu: Show VoxDen, Mute microphone, Turn the sound off, Away, Quit" width="260">
+
+Under *Settings > General* closing or minimizing the window can hide it in the tray, so VoxDen
+stays connected without a window in the taskbar. *Quit* in the menu ends it. On Linux the desktop
+needs StatusNotifierItem icons (KDE, Xfce, GNOME with the AppIndicator extension); without them
+the window stays as it is.
+
 ## Your identity
 
 There is no account: on the first start the client makes a key, your identity, and servers

@@ -32,6 +32,7 @@ use crate::{
     settings::{Appearance, Settings, TalkMode},
     sounds::Sound,
     theme::{self, bold, palette},
+    tray::Tray,
     update::{self, State, Updater},
 };
 
@@ -61,6 +62,9 @@ pub struct App {
     /// The error says why there is none; without one there is no connection.
     identity: Result<Arc<ClientIdentity>, String>,
     identity_ui: IdentityUi,
+    tray: Tray,
+    /// The window was hidden in the tray when it was minimized; again only after a restore.
+    hidden_minimized: bool,
     admin: Admin,
     profiles: Profiles,
     updater: Updater,
@@ -109,6 +113,7 @@ impl App {
             shared.log(LogKind::Error, text.as_str());
             text
         });
+        let tray = Tray::spawn(shared.clone(), ctx.clone());
         let updater = Updater::new(ctx.clone());
         if settings.check_updates {
             updater.check(true);
@@ -122,6 +127,8 @@ impl App {
             password: String::new(),
             identity,
             identity_ui: IdentityUi::default(),
+            tray,
+            hidden_minimized: false,
             admin: Admin::default(),
             profiles: Profiles::default(),
             updater,
@@ -208,7 +215,7 @@ impl App {
                 }
                 ui.separator();
                 if ui.button("Quit").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    self.tray.quit(ui.ctx());
                 }
             });
             ui.add_enabled_ui(online, |ui| {
@@ -286,12 +293,33 @@ impl App {
         changed
     }
 
+    /// Hides the window in the tray instead of closing or minimizing it, if the user wants so.
+    fn hide_in_tray(&mut self, ctx: &egui::Context) {
+        if !self.tray.shown() {
+            return;
+        }
+        let (close, minimized) =
+            ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized));
+        if close && self.settings.close_to_tray && !self.tray.quitting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.tray.hide_window(ctx);
+        }
+        match minimized {
+            Some(true) if self.settings.minimize_to_tray && !self.hidden_minimized => {
+                self.hidden_minimized = true;
+                self.tray.hide_window(ctx);
+            }
+            Some(false) => self.hidden_minimized = false,
+            _ => {}
+        }
+    }
+
     fn poll_updates(&mut self, ctx: &egui::Context) {
         if self.shared.other_version.swap(false, Relaxed) {
             self.updater.check(false);
         }
         if self.updater.state() == State::Done {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.tray.quit(ctx);
         }
     }
 
@@ -964,6 +992,16 @@ impl App {
                     volume_slider(ui, volume)
                 });
                 ui.separator();
+                let tray = self.tray.shown();
+                ui.add_enabled_ui(tray, |ui| {
+                    let text = "Closing the window keeps VoxDen running in the tray";
+                    ui.checkbox(&mut self.settings.close_to_tray, text);
+                    let text = "Minimizing the window hides it in the tray";
+                    ui.checkbox(&mut self.settings.minimize_to_tray, text);
+                })
+                .response
+                .on_disabled_hover_text("This desktop shows no icons in the tray");
+                ui.separator();
                 ui.horizontal(|ui| {
                     let text = "Look for a new version at the start";
                     ui.checkbox(&mut self.settings.check_updates, text);
@@ -1180,6 +1218,7 @@ impl eframe::App for App {
             self.settings.talk_mode = mode;
         }
         self.poll_recording(ctx);
+        self.hide_in_tray(ctx);
         // The user may have changed it in the meantime.
         if ctx.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
             theme::ask_desktop(ctx);

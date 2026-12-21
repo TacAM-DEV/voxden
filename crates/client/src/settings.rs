@@ -55,6 +55,10 @@ pub struct Settings {
     pub known_servers: BTreeMap<String, String>,
     /// The user backed up the identity at least once; until then VoxDen reminds of it.
     pub identity_backed_up: bool,
+    /// The close button hides the window in the tray instead of ending VoxDen.
+    pub close_to_tray: bool,
+    /// Minimizing hides the window in the tray instead of the taskbar.
+    pub minimize_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -81,6 +85,8 @@ impl Default for Settings {
             user_volumes: BTreeMap::new(),
             known_servers: BTreeMap::new(),
             identity_backed_up: false,
+            close_to_tray: false,
+            minimize_to_tray: false,
         }
     }
 }

@@ -10,6 +10,9 @@ Works with servers and clients of 0.2, 0.3 and 0.4.
 - **Server > Members** lists everybody with a group, also while they are away, and makes a
   one-time key for one of them: for somebody who lost their identity, it brings all their groups
   and rights to a new one.
+- **An icon in the tray** shows whether you are talking, muted, have the sound off or are away,
+  and its menu mutes, turns the sound off, sets you away and quits. Closing or minimizing the
+  window can hide it there (*Settings > General*).
 - Dialogs for files open in front of the VoxDen window, no longer behind it.
 
 ## 0.4.1 – 2026-12-21

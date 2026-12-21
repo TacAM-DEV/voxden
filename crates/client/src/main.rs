@@ -16,6 +16,7 @@ mod remote;
 mod settings;
 mod sounds;
 mod theme;
+mod tray;
 mod ts3;
 mod update;
 

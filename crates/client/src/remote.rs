@@ -59,9 +59,12 @@ fn serve(
     ctx: egui::Context,
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
-    // Any program, even a web page, can connect. Without the token it gets nothing.
-    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
+    // Any program, even a web page, can connect. Without the token it gets nothing. Set on the
+    // reading copy: on Windows it is a socket of its own and keeps its own timeout.
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(2)))?;
     let given = read_json::<String>(&mut reader)?.unwrap_or_default();
     // Takes the same time however much of the token is right.
     if aws_lc_rs::constant_time::verify_slices_are_equal(given.as_bytes(), token.as_bytes())
@@ -69,7 +72,9 @@ fn serve(
     {
         return Ok(());
     }
-    stream.set_read_timeout(None)?;
+    // Waits for key presses as long as it takes; otherwise Windows dropped the Stream Deck
+    // every 2 s and its keys flickered.
+    reader.get_ref().set_read_timeout(None)?;
 
     let closed = Arc::new(AtomicBool::new(false));
     let (reader_closed, reader_shared) = (closed.clone(), shared.clone());
@@ -200,5 +205,20 @@ mod tests {
         assert!(talks(true));
         client.stream.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(talks(false), "the microphone must not stay open");
+    }
+
+    #[test]
+    fn a_quiet_stream_deck_stays_connected() {
+        let shared = Shared::new(Settings::default());
+        let endpoint = listen(shared, egui::Context::default()).unwrap();
+        let mut client = Client::new(&endpoint, &endpoint.token);
+        assert_eq!(client.state(), Some(State::default()));
+        // Longer than the time a program has to give the token.
+        std::thread::sleep(Duration::from_millis(2500));
+        client.send(&Request::Press(Action::ToggleMicrophone));
+        assert!(
+            client.state().unwrap().muted,
+            "the client dropped the connection"
+        );
     }
 }

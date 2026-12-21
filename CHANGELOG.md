@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Stream Deck keys no longer flicker on Windows:** the client dropped the plugin every 2 s
+  while no key was pressed, so the keys turned grey and back again.
 - **AppImage for Linux:** `VoxDen-…-x86_64.AppImage` runs on most Linux desktops as one file
   and updates itself as a whole; the `.tar.gz` stays.
 - **TacAM colors:** the dark look takes the grays, blue, red, amber and green of TacAM, as in

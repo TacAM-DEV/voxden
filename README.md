@@ -8,14 +8,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zGLados/voxden/releases/latest"><img src="https://img.shields.io/github/v/release/zGLados/voxden?label=download" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/zGLados/voxden" alt="License: GPL-3.0"></a>
+  <a href="https://github.com/TacAM-DEV/voxden/releases/latest"><img src="https://img.shields.io/github/v/release/TacAM-DEV/voxden?label=download" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/TacAM-DEV/voxden" alt="License: GPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-informational" alt="Windows and Linux">
 </p>
 
 <p align="center"><img src="docs/images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, a user with a profile picture on the right, the messages in the channel below" width="820"></p>
 
-> **Early version (0.4.0):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
+> **Early version (0.6.0):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
 > Mumble clients cannot connect.
 
 ## Features
@@ -44,7 +44,7 @@
 
 ## Quick start
 
-1. **Download** from the [latest release](https://github.com/zGLados/voxden/releases/latest):
+1. **Download** from the [latest release](https://github.com/TacAM-DEV/voxden/releases/latest):
    on Windows `VoxDen-…-setup.exe`, which can also take over your TeamSpeak 3 settings, and the
    server; on Linux the `.tar.gz` files.
 2. **Start `voxden-server`.** It creates its configuration in the folder it is started from

@@ -21,7 +21,7 @@ password = ""
 max_users = 64
 
 # Users connected at the same time from one address (IPv6: from one /64 network), for
-# example several people behind one router. Admins do not count. 0 = no limit.
+# example several people behind one router. Members do not count. 0 = no limit.
 max_users_per_address = 8
 
 # Channels, groups and rights are changed in the client and stored in voxden.db.

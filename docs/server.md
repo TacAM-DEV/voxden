@@ -12,7 +12,7 @@
 ## Download or Docker
 
 **Download:** `VoxDen-server-…-windows.zip` or `VoxDen-server-…-linux.tar.gz` from the
-[releases](https://github.com/zGLados/voxden/releases/latest). Start `voxden-server` in a folder
+[releases](https://github.com/TacAM-DEV/voxden/releases/latest). Start `voxden-server` in a folder
 of its own, or give it one: `voxden-server [DATA_DIR]`. It prints its address and fingerprint.
 
 **Linux, in a container** (only Docker is needed):
@@ -87,7 +87,8 @@ A and AAAA records to *DNS only*: its proxy does not forward UDP.
 - After **10 wrong passwords in 10 minutes** an address has to wait 10 minutes, even with the
   right password. At most **8 users** from one address can be connected at a time
   (`max_users_per_address`, 0 = no limit), for example several people behind one router. With
-  IPv6 a whole /64 network counts as one address. Admins are not held by either.
+  IPv6 a whole /64 network counts as one address. Members, whom the server knows by their key,
+  are not held by either: nobody else at their address can use the key.
 - More on this: [Protection against misuse](protocol.md#protection-against-misuse).
 - Give your users the address, the password and the fingerprint the server prints at the start.
   The client shows the fingerprint on the first connection, so they can check it.

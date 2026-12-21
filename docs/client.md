@@ -21,7 +21,7 @@ messages and muting, and warn you when you talk while muted.
 
 ## Install
 
-**Windows:** `VoxDen-…-setup.exe` from the [releases](https://github.com/zGLados/voxden/releases/latest).
+**Windows:** `VoxDen-…-setup.exe` from the [releases](https://github.com/TacAM-DEV/voxden/releases/latest).
 It asks who uses VoxDen:
 
 - **Only for me** (recommended): in `%LOCALAPPDATA%\Programs\VoxDen`, without administrator
@@ -96,7 +96,7 @@ VoxDen only looks at the keys, so the game gets them as well.
 ## Stream Deck
 
 Install `VoxDen-….streamDeckPlugin` from the
-[releases](https://github.com/zGLados/voxden/releases/latest) with a double-click (Stream Deck
+[releases](https://github.com/TacAM-DEV/voxden/releases/latest) with a double-click (Stream Deck
 program for Windows, 6.4 or newer). The same file is meant for
 [OpenDeck](https://github.com/nekename/OpenDeck) on Linux.
 

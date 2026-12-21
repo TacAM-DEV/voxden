@@ -44,4 +44,4 @@ If VoxDen crashes, send the file crash.log from there to the owner.
 The licenses of the libraries in use are in THIRD-PARTY.txt.
 
 VoxDen is free software under the GNU General Public License, version 3: see
-LICENSE.txt. The source code is at https://github.com/zGLados/voxden
+LICENSE.txt. The source code is at https://github.com/TacAM-DEV/voxden

@@ -1,17 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 – 2026-12-21
 
-Protocol 6. Works with servers and clients of 0.2 to 0.5; older clients get the new reasons as
+Protocol 6. Works with servers and clients of 0.2 to 0.6; older clients get the new reasons as
 "server full" or as a ban for some minutes.
 
 - **Wrong passwords lock an address for a while:** after 10 wrong server passwords in 10 minutes
   an address waits 10 minutes, even with the right password.
 - **Users per address:** at most 8 users at a time from one address, set by
   `max_users_per_address` in `voxden-server.toml` (0 = no limit). With IPv6 a /64 network counts
-  as one address. Admins are not held by either limit.
+  as one address. Members, whom the server knows by their key, are not held by either.
 - **How the protocol works:** a new page with diagrams of connecting and of the way voice takes,
   and what protects the server against misuse.
+- **New home:** the project is now at [TacAM-DEV/voxden](https://github.com/TacAM-DEV/voxden).
+  Older clients still find their updates through GitHub's redirect.
 
 ## 0.5.0 – 2026-12-21
 

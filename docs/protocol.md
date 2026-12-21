@@ -113,6 +113,6 @@ be updated one after the other.
 | Speaking as somebody else | the server sets the sender of every voice packet |
 | A false server | the client checks the fingerprint, and the identity never leaves the PC |
 
-Admins (with `b_client_ignore_bans`) are known by their key and are not held by the limits per
-address. Attacks that only send a lot of data to the host cannot be stopped by a program. That is
+Members (everybody with a group or rights of their own) are known by their key, which nobody else
+at the same address can use, so the limits per address do not hold them. Attacks that only send a lot of data to the host cannot be stopped by a program. That is
 a job for the hoster's protection.

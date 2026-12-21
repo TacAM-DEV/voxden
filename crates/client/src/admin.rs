@@ -105,6 +105,9 @@ pub struct Admin {
     dialog: Option<Dialog>,
     bans: Option<Vec<Ban>>,
     members: Option<Vec<Member>>,
+    /// The widest the groups of *Members* have been since it opened. The column never gets
+    /// narrower, so the buttons do not move away from an open group menu.
+    groups_width: f32,
     rights: Option<RightsWindow>,
 }
 
@@ -921,8 +924,10 @@ impl Admin {
 
     fn members_window(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
         let Some(members) = &self.members else {
+            self.groups_width = 0.0;
             return;
         };
+        let groups_width = &mut self.groups_width;
         let mut open = true;
         let mut ban = None;
         // Older servers can only make keys.
@@ -967,7 +972,13 @@ impl Admin {
                                     .filter_map(|g| room.group(*g))
                                     .map(|g| g.name.as_str())
                                     .collect();
-                                ui.label(names.join(", "));
+                                let shown = ui
+                                    .horizontal(|ui| {
+                                        ui.set_min_width(*groups_width);
+                                        ui.label(names.join(", "));
+                                    })
+                                    .response;
+                                *groups_width = groups_width.max(shown.rect.width());
                                 let state = if member.online {
                                     "connected"
                                 } else if member.waiting {

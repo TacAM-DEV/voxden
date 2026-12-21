@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Works with servers and clients of 0.2, 0.3 and 0.4.
+
+- The server can no longer be used to flood others. A connection attempt with a forged
+  sender got about 2.7 times its size back, sent to that sender, as in the attacks on
+  TeamSpeak 3 servers. Now it only gets one small packet, smaller than what it sent, until the
+  sender proves the address is its own. Connecting takes one more round trip for that.
+- Forged connection attempts no longer take the places of real ones, and one address can only
+  have 4 connections at a time that have not logged in yet.
+- The Stream Deck plugin's token is compared in constant time.
+
 ## 0.4.0 – 2026-12-20
 
 Works with servers and clients of 0.2 and 0.3.

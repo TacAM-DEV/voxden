@@ -9,8 +9,9 @@ pub mod store;
 pub mod ts3;
 
 use std::{
-    net::SocketAddr,
-    sync::Arc,
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -19,7 +20,6 @@ use quinn::{
     crypto::rustls::{HandshakeData, QuicServerConfig},
     Endpoint, Incoming, VarInt,
 };
-use tokio::sync::Semaphore;
 use tracing::{debug, warn};
 use voxden_proto::{
     alpn_up_to, protocol_of, read_msg, write_msg, ClientMsg, RejectReason, ServerMsg,
@@ -34,6 +34,8 @@ pub use config::{ChannelConfig, Config, Identity};
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections that have not logged in yet.
 const MAX_PENDING: usize = 64;
+/// Of those, from one address, so nobody alone can keep the others out.
+const MAX_PENDING_PER_ADDRESS: usize = 4;
 /// Small on purpose: under congestion old voice is worthless, so it must not queue up.
 const VOICE_SEND_BUFFER: usize = 16 * 1024;
 
@@ -65,6 +67,45 @@ impl RateLimit {
             self.tokens -= 1.0;
         }
         ok
+    }
+}
+
+/// Counts the connections that have not logged in yet.
+#[derive(Clone, Default)]
+struct Pending(Arc<Mutex<HashMap<IpAddr, usize>>>);
+
+/// One of them; gives its place back when dropped.
+struct PendingSlot {
+    pending: Pending,
+    ip: IpAddr,
+}
+
+impl Pending {
+    fn take(&self, ip: IpAddr) -> Option<PendingSlot> {
+        let ip = ip.to_canonical();
+        let mut counts = self.0.lock().unwrap();
+        let all: usize = counts.values().sum();
+        let mine = counts.get(&ip).copied().unwrap_or(0);
+        if all >= MAX_PENDING || mine >= MAX_PENDING_PER_ADDRESS {
+            return None;
+        }
+        *counts.entry(ip).or_default() += 1;
+        Some(PendingSlot {
+            pending: self.clone(),
+            ip,
+        })
+    }
+}
+
+impl Drop for PendingSlot {
+    fn drop(&mut self) {
+        let mut counts = self.pending.0.lock().unwrap();
+        if let Some(count) = counts.get_mut(&self.ip) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.ip);
+            }
+        }
     }
 }
 
@@ -125,9 +166,21 @@ impl Server {
     }
 
     pub async fn run(self) {
-        let pending = Arc::new(Semaphore::new(MAX_PENDING));
+        let pending = Pending::default();
         while let Some(incoming) = self.endpoint.accept().await {
-            let Ok(permit) = pending.clone().try_acquire_owned() else {
+            // The sender of a first packet can be forged. Until it has proved that it gets
+            // what is sent to its address, it gets one small packet and nothing is kept for
+            // it, so nobody can use the server against others or fill it with forged
+            // connections.
+            if !incoming.remote_address_validated() {
+                if incoming.may_retry() {
+                    let _ = incoming.retry();
+                } else {
+                    incoming.ignore();
+                }
+                continue;
+            }
+            let Some(permit) = pending.take(incoming.remote_address().ip()) else {
                 incoming.refuse();
                 continue;
             };
@@ -143,11 +196,7 @@ impl Server {
     }
 }
 
-async fn serve(
-    hub: Arc<Hub>,
-    incoming: Incoming,
-    pending: tokio::sync::OwnedSemaphorePermit,
-) -> Result<()> {
+async fn serve(hub: Arc<Hub>, incoming: Incoming, pending: PendingSlot) -> Result<()> {
     let peer = incoming.remote_address();
     let login = async {
         let conn = incoming.await?;
@@ -222,6 +271,21 @@ async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_address_cannot_take_all_pending_places() {
+        let pending = Pending::default();
+        let ip = |last| IpAddr::from([192, 0, 2, last]);
+        let mine: Vec<_> = (0..10).filter_map(|_| pending.take(ip(1))).collect();
+        assert_eq!(mine.len(), MAX_PENDING_PER_ADDRESS);
+        // The same address written as IPv6 counts as the same.
+        let mapped = IpAddr::from(std::net::Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped());
+        assert!(pending.take(mapped).is_none());
+        let others: Vec<_> = (0..=255).filter_map(|n| pending.take(ip(n))).collect();
+        assert_eq!(mine.len() + others.len(), MAX_PENDING);
+        drop(mine);
+        assert!(pending.take(ip(1)).is_some());
+    }
 
     #[test]
     fn rate_limit_stops_a_flood() {

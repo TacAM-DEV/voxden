@@ -62,7 +62,11 @@ fn serve(
     // Any program, even a web page, can connect. Without the token it gets nothing.
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    if read_json::<String>(&mut reader)?.as_deref() != Some(token) {
+    let given = read_json::<String>(&mut reader)?.unwrap_or_default();
+    // Takes the same time however much of the token is right.
+    if aws_lc_rs::constant_time::verify_slices_are_equal(given.as_bytes(), token.as_bytes())
+        .is_err()
+    {
         return Ok(());
     }
     stream.set_read_timeout(None)?;

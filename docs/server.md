@@ -65,6 +65,9 @@ docker compose cp voxden-server.toml voxden:/data/ && docker compose restart
 
 - **Set a password** in `voxden-server.toml` before the server can be reached from the internet.
   A ban holds an identity and, if wanted, an IP address, but anybody can make a new identity.
+- The server answers a connection attempt with a forged sender with one small packet only, so it
+  cannot be used to flood others (a problem TeamSpeak 3 servers have). One address can have 4
+  connections at a time that have not logged in yet, all together 64.
 - Give your users the address, the password and the fingerprint the server prints at the start.
   The client shows the fingerprint on the first connection, so they can check it.
 

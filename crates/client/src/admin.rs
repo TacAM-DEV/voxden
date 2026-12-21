@@ -15,7 +15,7 @@ use crate::{
     app::dialog,
     chat::{OLD_CLIENT, TOO_OLD},
     controller::Shared,
-    theme::{bold, palette},
+    theme::{self, bold, palette},
 };
 
 const MAX_REASON_CHARS: usize = 200;
@@ -637,7 +637,7 @@ impl Admin {
             let mut buttons = |ui: &mut Ui, yes: &str, ready: bool| {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let button = Button::new(yes).min_size(Vec2::new(100.0, 28.0));
+                    let button = theme::primary(yes).min_size(Vec2::new(100.0, 28.0));
                     let clicked = ui.add_enabled(ready, button).clicked();
                     let button = Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
                     close |= ui.add(button).clicked();

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="VoxDen">
   <!-- A den whose lit entrance is a speech bubble, with a voice inside. Flat colors only. -->
-  <rect width="128" height="128" rx="28" fill="#141518"/>
-  <path fill="#3b3f47" d="M10 100 C14 62 28 20 64 20 C100 20 114 62 118 100 a4 4 0 0 1 -4 4 H14 a4 4 0 0 1 -4 -4 Z"/>
-  <path fill="#f2b705" d="M32 88 V68 a32 32 0 0 1 64 0 V88 a6 6 0 0 1 -6 6 H62 L46 111 V94 H38 a6 6 0 0 1 -6 -6 Z"/>
-  <path fill="none" stroke="#141518" stroke-width="6" stroke-linecap="round" d="M44 64 V72 M54 56 V80 M64 48 V86 M74 56 V80 M84 64 V72"/>
+  <rect width="128" height="128" rx="28" fill="#16181c"/>
+  <path fill="#2f3338" d="M10 100 C14 62 28 20 64 20 C100 20 114 62 118 100 a4 4 0 0 1 -4 4 H14 a4 4 0 0 1 -4 -4 Z"/>
+  <path fill="#c13a3a" d="M32 88 V68 a32 32 0 0 1 64 0 V88 a6 6 0 0 1 -6 6 H62 L46 111 V94 H38 a6 6 0 0 1 -6 -6 Z"/>
+  <path fill="none" stroke="#16181c" stroke-width="6" stroke-linecap="round" d="M44 64 V72 M54 56 V80 M64 48 V86 M74 56 V80 M84 64 V72"/>
 </svg>

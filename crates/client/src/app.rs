@@ -941,7 +941,7 @@ impl App {
                 && !self.settings.nick.trim().is_empty();
             ui.horizontal(|ui| {
                 let text = if busy { "Connecting…" } else { "Connect" };
-                let button = egui::Button::new(text).min_size(Vec2::new(110.0, 28.0));
+                let button = theme::primary(text).min_size(Vec2::new(110.0, 28.0));
                 submit |= ui.add_enabled(ready, button).clicked();
                 let button = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
                 cancel = ui.add(button).clicked();
@@ -1612,10 +1612,9 @@ fn tool(ui: &mut egui::Ui, icon: Icon, enabled: bool, off: bool, text: &str) -> 
     let colors = palette(ui);
     let style = ui.style().interact(&response);
     if off {
-        ui.painter()
-            .rect_filled(rect, 3.0, ui.visuals().selection.bg_fill);
+        ui.painter().rect_filled(rect, 5.0, colors.off);
     } else if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, style.bg_fill);
+        ui.painter().rect_filled(rect, 5.0, style.bg_fill);
     }
     let color = if enabled {
         colors.icon
@@ -1651,11 +1650,14 @@ fn tree_row(
         egui::WidgetInfo::selected(kind, true, row.selected, row.text)
     });
     let painter = ui.painter_at(rect);
-    let highlight = ui.visuals().selection.bg_fill;
+    let colors = palette(ui);
+    // As the active entry in TacAM's control panel: a lighter row with a red bar.
     if row.selected {
-        painter.rect_filled(rect, 3.0, highlight);
+        painter.rect_filled(rect, 4.0, colors.row_selected);
+        let bar = Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
+        painter.rect_filled(bar, 1.5, colors.accent);
     } else if response.hovered() {
-        painter.rect_filled(rect, 3.0, highlight.gamma_multiply(0.4));
+        painter.rect_filled(rect, 4.0, colors.row_hovered);
     }
     let left = rect.left_center() + Vec2::new(4.0 + row.indent, 0.0);
     let square = |x: f32| Rect::from_center_size(left + Vec2::new(x, 1.0), Vec2::splat(15.0));
@@ -1672,7 +1674,6 @@ fn tree_row(
         font,
         ui.visuals().text_color(),
     );
-    let colors = palette(ui);
     for (i, icon) in row.marks.iter().enumerate() {
         let x = text.right() - left.x + 16.0 + i as f32 * 20.0;
         let is_sound = matches!(icon, Icon::Microphone | Icon::Speaker);

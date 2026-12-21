@@ -19,30 +19,45 @@ pub struct Palette {
     pub error: Color32,
     pub warning: Color32,
     pub good: Color32,
+    /// TacAM red: what is chosen or active.
+    pub accent: Color32,
+    /// Behind a chosen row, which also gets a bar in [`Palette::accent`].
+    pub row_selected: Color32,
+    pub row_hovered: Color32,
+    /// Behind a tool that is switched off, such as the muted microphone.
+    pub off: Color32,
 }
 
 pub fn palette(ui: &egui::Ui) -> Palette {
     if ui.visuals().dark_mode {
         Palette {
             dim: tacam::MUTED,
-            icon: Color32::from_rgb(140, 175, 215),
+            icon: tacam::ICON,
             channel: tacam::AMBER,
             idle: tacam::BLUE,
-            talking: Color32::from_rgb(110, 200, 255),
+            talking: tacam::GREEN,
             error: tacam::RED_LIGHT,
             warning: tacam::AMBER,
             good: tacam::GREEN,
+            accent: tacam::RED,
+            row_selected: tacam::PANEL_HOVER,
+            row_hovered: tacam::PANEL,
+            off: Color32::from_rgb(0x5a, 0x26, 0x28),
         }
     } else {
         Palette {
             dim: Color32::from_gray(100),
-            icon: tacam::NAVY,
+            icon: Color32::from_rgb(0x4a, 0x50, 0x58),
             channel: Color32::from_rgb(200, 140, 10),
             idle: tacam::BLUE,
-            talking: Color32::from_rgb(25, 150, 235),
+            talking: Color32::from_rgb(30, 150, 60),
             error: tacam::RED,
             warning: Color32::from_rgb(150, 95, 0),
             good: Color32::from_rgb(30, 130, 65),
+            accent: tacam::RED,
+            row_selected: Color32::from_rgb(0xdd, 0xe0, 0xe5),
+            row_hovered: Color32::from_rgb(0xe8, 0xea, 0xee),
+            off: Color32::from_rgb(0xf3, 0xd0, 0xd0),
         }
     }
 }
@@ -54,15 +69,23 @@ mod tacam {
     pub const RED: Color32 = Color32::from_rgb(0xc1, 0x3a, 0x3a);
     pub const RED_LIGHT: Color32 = Color32::from_rgb(0xd9, 0x54, 0x54);
     pub const BLUE: Color32 = Color32::from_rgb(0x3f, 0x7f, 0xbf);
-    pub const NAVY: Color32 = Color32::from_rgb(0x1a, 0x3a, 0x5c);
     pub const GREEN: Color32 = Color32::from_rgb(0x4c, 0xbf, 0x6a);
     pub const AMBER: Color32 = Color32::from_rgb(0xe0, 0xa5, 0x26);
     pub const BACKGROUND: Color32 = Color32::from_rgb(0x16, 0x18, 0x1c);
     pub const RAISED: Color32 = Color32::from_rgb(0x1f, 0x22, 0x27);
     pub const PANEL: Color32 = Color32::from_rgb(0x26, 0x2a, 0x30);
     pub const PANEL_HOVER: Color32 = Color32::from_rgb(0x2e, 0x33, 0x3a);
+    /// rgba(255, 255, 255, 0.08) on the panels.
+    pub const BORDER: Color32 = Color32::from_rgb(0x36, 0x39, 0x3e);
     pub const TEXT: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf0);
     pub const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xa8);
+    /// The HUD's muted text.
+    pub const ICON: Color32 = Color32::from_rgb(0xbf, 0xbf, 0xbf);
+}
+
+/// The button for what a window is there for, in TacAM red.
+pub fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(text).color(Color32::WHITE)).fill(tacam::RED)
 }
 
 pub fn set_appearance(ctx: &egui::Context, appearance: Appearance) {
@@ -114,34 +137,28 @@ pub fn install(ctx: &egui::Context) {
     light.panel_fill = Color32::from_rgb(240, 241, 244);
     light.window_fill = Color32::from_rgb(246, 247, 249);
     light.extreme_bg_color = Color32::WHITE;
-    light.selection.bg_fill = Color32::from_rgb(205, 222, 240);
-    light.selection.stroke = Stroke::new(1.0_f32, tacam::NAVY);
-    light.hyperlink_color = tacam::NAVY;
-    light.text_cursor.stroke.color = tacam::RED;
+    light.hyperlink_color = tacam::BLUE;
     let mut dark = Visuals::dark();
     dark.panel_fill = tacam::RAISED;
     dark.window_fill = tacam::PANEL;
     dark.extreme_bg_color = tacam::BACKGROUND;
     dark.faint_bg_color = Color32::from_rgb(0x23, 0x26, 0x2c);
-    dark.selection.bg_fill = tacam::NAVY;
-    dark.selection.stroke = Stroke::new(1.0_f32, tacam::TEXT);
     dark.hyperlink_color = Color32::from_rgb(110, 165, 220);
-    dark.text_cursor.stroke.color = tacam::RED_LIGHT;
-    dark.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x34, 0x39, 0x40));
+    dark.window_stroke = Stroke::new(1.0_f32, tacam::BORDER);
     let w = &mut dark.widgets;
     w.noninteractive.bg_fill = tacam::RAISED;
-    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x34, 0x39, 0x40));
-    (w.inactive.bg_fill, w.inactive.weak_bg_fill) = (tacam::PANEL, tacam::PANEL);
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, tacam::BORDER);
+    (w.inactive.bg_fill, w.inactive.weak_bg_fill) = (tacam::PANEL_HOVER, tacam::PANEL_HOVER);
     (w.hovered.bg_fill, w.hovered.weak_bg_fill) = (tacam::PANEL_HOVER, tacam::PANEL_HOVER);
-    // Pressed and open buttons in TacAM red.
-    for state in [&mut w.active, &mut w.open] {
-        (state.bg_fill, state.weak_bg_fill) = (tacam::RED, tacam::RED);
-    }
-    w.hovered.bg_stroke = Stroke::new(1.0_f32, tacam::BLUE);
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(0x5a));
     for (theme, mut visuals, text, border) in [
         (Theme::Light, light, 25, 190),
-        (Theme::Dark, dark, 0xf0, 0x40),
+        (Theme::Dark, dark, tacam::TEXT.r(), 0x3c),
     ] {
+        // Chosen tabs, toggles and selected text: TacAM red with white writing.
+        visuals.selection.bg_fill = tacam::RED;
+        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+        visuals.text_cursor.stroke.color = tacam::RED_LIGHT;
         let w = &mut visuals.widgets;
         for state in [
             &mut w.noninteractive,
@@ -150,15 +167,21 @@ pub fn install(ctx: &egui::Context) {
             &mut w.active,
             &mut w.open,
         ] {
-            state.corner_radius = CornerRadius::same(3);
+            state.corner_radius = CornerRadius::same(5);
             state.fg_stroke.color = Color32::from_gray(text);
+        }
+        // Pressed and open: TacAM red.
+        for state in [&mut w.active, &mut w.open] {
+            (state.bg_fill, state.weak_bg_fill) = (tacam::RED, tacam::RED);
+            state.fg_stroke.color = Color32::WHITE;
+            state.bg_stroke = Stroke::new(1.0_f32, tacam::RED_LIGHT);
         }
         if theme == Theme::Dark {
             w.noninteractive.fg_stroke.color = Color32::from_gray(0xd8);
         }
         w.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(border));
-        visuals.window_corner_radius = CornerRadius::same(5);
-        visuals.menu_corner_radius = CornerRadius::same(3);
+        visuals.window_corner_radius = CornerRadius::same(6);
+        visuals.menu_corner_radius = CornerRadius::same(5);
         ctx.set_visuals_of(theme, visuals);
     }
     ctx.all_styles_mut(|s| {

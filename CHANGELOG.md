@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **TacAM look throughout:** as in TacAM's control panel, the chosen entry in the tree has a red bar,
+  chosen tabs and main buttons (*Connect*, *Use it*, *Poke* …) are TacAM red, muted tools a dark
+  red; talking is green. Logo, tray icons and Stream Deck keys take the TacAM colors too: red
+  speech bubble, green while talking, amber channel key.
+
 ## 0.8.0 – 2026-12-21
 
 Protocol 7, as in 0.7. Works with servers and clients of 0.2 to 0.8; only the client changed.

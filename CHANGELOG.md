@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 – 2026-12-21
+
+Protocol 7. Works with servers and clients of 0.2 to 0.8; only the client changed.
 
 - **TacAM look throughout:** as in TacAM's control panel, the chosen entry in the tree has a red bar,
   chosen tabs and main buttons (*Connect*, *Use it*, *Poke* …) are TacAM red, muted tools a dark

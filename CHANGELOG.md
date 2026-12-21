@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Ctrl and Shift in the server tree on Windows**: picking more users with Ctrl or Shift
+  did not work on Windows, because the keys were read from the frame instead of the click.
+  Found in a test on Windows.
+
 ## 0.9.0 – 2026-12-21
 
 Protocol 8. Works with servers and clients of 0.2 to 0.9. Icons and names of groups, and the

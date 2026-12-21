@@ -629,7 +629,7 @@ impl App {
 
     /// A click on a user: alone, with Ctrl one more or less, with Shift all from the one before.
     fn pick(&mut self, ui: &egui::Ui, id: UserId) {
-        let modifiers = ui.input(|i| i.modifiers);
+        let modifiers = ui.input(click_modifiers);
         if modifiers.shift {
             let range = drag::range(&self.order, self.anchor, id);
             if !modifiers.command {
@@ -1869,6 +1869,28 @@ fn tool(ui: &mut egui::Ui, icon: Icon, enabled: bool, off: bool, text: &str) -> 
     response.on_hover_text(text)
 }
 
+/// The keys held with the click of this frame. On Windows the click knows them even when the
+/// state of the frame does not yet (seen with Ctrl in Windows Sandbox).
+fn click_modifiers(input: &egui::InputState) -> egui::Modifiers {
+    let click = input.events.iter().rev().find_map(|event| match event {
+        egui::Event::PointerButton {
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers,
+            ..
+        } => Some(*modifiers),
+        _ => None,
+    });
+    let modifiers = click.unwrap_or_default();
+    egui::Modifiers {
+        alt: modifiers.alt || input.modifiers.alt,
+        ctrl: modifiers.ctrl || input.modifiers.ctrl,
+        shift: modifiers.shift || input.modifiers.shift,
+        mac_cmd: modifiers.mac_cmd || input.modifiers.mac_cmd,
+        command: modifiers.command || input.modifiers.command,
+    }
+}
+
 /// A row of the tree, for finding what is under the pointer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Hit {
@@ -2106,6 +2128,30 @@ fn device_choice(ui: &mut egui::Ui, label: &str, names: &[String], choice: &mut 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_brings_its_own_keys() {
+        let modifiers = |click: egui::Modifiers, held: egui::Modifiers| {
+            let raw = egui::RawInput {
+                modifiers: held,
+                events: vec![egui::Event::PointerButton {
+                    pos: egui::pos2(1.0, 1.0),
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: click,
+                }],
+                ..egui::RawInput::default()
+            };
+            let ctx = egui::Context::default();
+            let mut got = egui::Modifiers::NONE;
+            let _ = ctx.run(raw, |ctx| got = ctx.input(click_modifiers));
+            got
+        };
+        let none = egui::Modifiers::NONE;
+        assert!(modifiers(egui::Modifiers::CTRL, none).ctrl, "as on Windows");
+        assert!(modifiers(none, egui::Modifiers::SHIFT).shift, "as on Linux");
+        assert_eq!(modifiers(none, none), none);
+    }
 
     #[test]
     fn channels_can_be_double_clicked_one_after_the_other() {

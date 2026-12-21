@@ -99,7 +99,8 @@ identity, so it stays when they change their name, and it applies on every serve
 *Self > Profile picture…* or a picture file dropped onto the window. The client cuts out the
 middle, makes it small (256 x 256) and sends only that, without what a photo tells about the
 place and the camera. Like in TeamSpeak 3 the picture belongs to one server, which keeps it,
-also while you are away. Everybody on the server can see it; select a user to do so.
+also while you are away. Everybody on the server can see it: select a user, and it shows large
+below what the client knows about them, as in TeamSpeak 3.
 
 Select a user to see the version of their client and how long they have been connected.
 Right-click and *Connection details…*, or a click with the middle mouse button, shows more:

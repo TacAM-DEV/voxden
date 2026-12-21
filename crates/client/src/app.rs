@@ -718,19 +718,7 @@ impl App {
                 let me = id == room.my_id;
                 let kind = if me { "You" } else { "User" };
                 let picture = self.profiles.picture(ui.ctx(), &self.shared, room, id);
-                match picture {
-                    Some(picture) => {
-                        ui.horizontal(|ui| {
-                            profile::image(ui, &picture, 64.0);
-                            ui.vertical(|ui| {
-                                ui.add_space(8.0);
-                                name(ui, &user.nick, kind);
-                            });
-                        });
-                        ui.separator();
-                    }
-                    None => title(ui, &user.nick, kind),
-                }
+                title(ui, &user.nick, kind);
                 let on_off = |muted| if muted { "muted" } else { "on" }.to_string();
                 let names = |kind, ids: &[_]| {
                     let all = room.groups.iter().filter(|g| g.kind == kind);
@@ -770,6 +758,11 @@ impl App {
                     self.user_volume(ui, user);
                     ui.add_space(4.0);
                     self.block_button(ui, user);
+                }
+                // Like in TeamSpeak 3: the picture large, below everything else.
+                if let Some(picture) = picture {
+                    ui.add_space(8.0);
+                    profile::image(ui, &picture, ui.available_width().min(256.0));
                 }
             }
             Selection::Server => {
@@ -1752,10 +1745,14 @@ fn name(ui: &mut egui::Ui, text: &str, kind: &str) {
     ui.label(RichText::new(text).font(bold(20.0)));
 }
 
+/// Lines of facts sit close together, like in TeamSpeak 3, not as far apart as buttons.
+pub const FACT_ROW: f32 = 16.0;
+
 fn facts(ui: &mut egui::Ui, facts: &[(&str, String)]) {
     egui::Grid::new("facts")
         .num_columns(2)
-        .spacing([16.0, 6.0])
+        .spacing([14.0, 4.0])
+        .min_row_height(FACT_ROW)
         .show(ui, |ui| {
             for (name, value) in facts {
                 ui.label(RichText::new(*name).color(palette(ui).dim));

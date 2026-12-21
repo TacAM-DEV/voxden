@@ -376,7 +376,8 @@ impl Profiles {
             }
             let dim = palette(ui).dim;
             egui::Grid::new("details")
-                .spacing([16.0, 6.0])
+                .spacing([14.0, 4.0])
+                .min_row_height(crate::app::FACT_ROW)
                 .show(ui, |ui| {
                     for (name, value) in rows {
                         ui.label(RichText::new(name).color(dim));
@@ -397,7 +398,8 @@ impl Profiles {
                 ("Right now", speed.unwrap_or_default()),
             ];
             egui::Grid::new("traffic")
-                .spacing([16.0, 6.0])
+                .spacing([14.0, 4.0])
+                .min_row_height(crate::app::FACT_ROW)
                 .min_col_width(90.0)
                 .show(ui, |ui| {
                     ui.label("");

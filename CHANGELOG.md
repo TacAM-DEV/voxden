@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **A tighter look at users, like in TeamSpeak 3:** the lines about a user sit closer together
+  (also for channels, the server and the connection details), and the profile picture shows
+  large below them instead of small beside the name.
+
 ## 0.8.3 – 2026-12-21
 
 Protocol 7. Works with servers and clients of 0.2 to 0.8; only the client and the setup changed.

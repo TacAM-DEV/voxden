@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Switch channels quickly one after the other:** a double click on the next channel within a
+  second of the last one was taken as a triple click and did nothing. The server tree now counts
+  double clicks per entry.
+
 ## 0.8.2 – 2026-12-21
 
 Protocol 7. Works with servers and clients of 0.2 to 0.8; only the client and the setup changed.

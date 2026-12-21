@@ -37,11 +37,30 @@ use crate::{
 };
 
 /// What the right side of the window describes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Selection {
     Server,
     Channel(ChannelId),
     User(UserId),
+}
+
+/// Double clicks in the server tree, counted here instead of by egui: egui takes a click
+/// within twice the double-click time of the click before last as a triple click, so a
+/// double click on the next channel right after one on this channel did nothing.
+#[derive(Default)]
+struct Clicks {
+    /// The entry clicked last, and when, unless that click ended a double click.
+    last: Option<(Selection, f64)>,
+}
+
+impl Clicks {
+    /// A click on `what` at `now` (seconds). Returns whether it is the second of a double click:
+    /// on the same entry within `delay`.
+    fn click(&mut self, what: Selection, now: f64, delay: f64) -> bool {
+        let double = matches!(self.last, Some((last, at)) if last == what && now - at <= delay);
+        self.last = if double { None } else { Some((what, now)) };
+        double
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,6 +89,7 @@ pub struct App {
     updater: Updater,
     logo: TextureHandle,
     selection: Selection,
+    clicks: Clicks,
     show_connect: bool,
     show_settings: bool,
     settings_tab: SettingsTab,
@@ -149,6 +169,7 @@ impl App {
             updater,
             logo: ctx.load_texture("logo", image, options),
             selection: Selection::Server,
+            clicks: Clicks::default(),
             show_connect: true,
             show_settings: false,
             settings_tab: SettingsTab::Voice,
@@ -509,7 +530,7 @@ impl App {
         if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::Channel(channel.id);
         }
-        if response.double_clicked() && !mine {
+        if self.double_click(ui, &response, Selection::Channel(channel.id)) && !mine {
             self.join(channel.id);
         }
         response.context_menu(|ui| {
@@ -562,7 +583,7 @@ impl App {
         if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::User(user.id);
         }
-        if response.double_clicked() && user.id != room.my_id {
+        if self.double_click(ui, &response, Selection::User(user.id)) && user.id != room.my_id {
             let mut chats = self.shared.chats.lock().unwrap();
             chats.open_person(&user.uid, &user.nick);
         }
@@ -596,6 +617,16 @@ impl App {
             }
             self.admin.user_menu(ui, &self.shared, room, user);
         });
+    }
+
+    /// Whether this click on a row of the tree is the second of a double click, see [`Clicks`].
+    fn double_click(&mut self, ui: &egui::Ui, response: &egui::Response, what: Selection) -> bool {
+        if !response.clicked() {
+            return false;
+        }
+        let now = ui.input(|i| i.time);
+        let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+        self.clicks.click(what, now, delay)
     }
 
     /// How loud this user is for us; nobody else notices.
@@ -1801,4 +1832,50 @@ fn device_choice(ui: &mut egui::Ui, label: &str, names: &[String], choice: &mut 
                 }
             });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channels_can_be_double_clicked_one_after_the_other() {
+        let mut clicks = Clicks::default();
+        let delay = 0.5;
+        let (one, two, three) = (
+            Selection::Channel(1),
+            Selection::Channel(2),
+            Selection::Channel(3),
+        );
+        // 100 ms within a double click, 400 ms to the next: egui counted the third and fourth
+        // click as a triple click.
+        assert!(!clicks.click(one, 0.0, delay));
+        assert!(clicks.click(one, 0.1, delay));
+        assert!(!clicks.click(two, 0.5, delay));
+        assert!(clicks.click(two, 0.6, delay));
+        assert!(!clicks.click(three, 1.0, delay));
+        assert!(clicks.click(three, 1.1, delay));
+    }
+
+    #[test]
+    fn a_double_click_needs_the_same_entry_in_time() {
+        let mut clicks = Clicks::default();
+        let delay = 0.5;
+        assert!(!clicks.click(Selection::Channel(1), 0.0, delay));
+        assert!(
+            !clicks.click(Selection::Channel(2), 0.1, delay),
+            "another channel"
+        );
+        assert!(!clicks.click(Selection::Channel(2), 0.7, delay), "too late");
+        assert!(clicks.click(Selection::Channel(2), 0.8, delay));
+        assert!(
+            !clicks.click(Selection::Channel(2), 0.9, delay),
+            "a third click starts anew"
+        );
+        assert!(!clicks.click(Selection::User(1), 2.0, delay));
+        assert!(
+            !clicks.click(Selection::Channel(1), 2.1, delay),
+            "a user is not a channel"
+        );
+    }
 }

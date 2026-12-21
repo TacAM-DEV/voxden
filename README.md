@@ -15,7 +15,7 @@
 
 <p align="center"><img src="docs/images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, a user with a profile picture on the right, the messages in the channel below" width="820"></p>
 
-> **Early version (0.6.0):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
+> **Early version (0.7.0):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
 > Mumble clients cannot connect.
 
 ## Features

@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 – 2026-12-21
+
+Protocol 7. Works with servers and clients of 0.2 to 0.7; changing and banning members who are
+away needs a server of 0.7.
 
 - **TeamSpeak 3 channel passwords are taken over:** after the import the old password still
   opens its channel, until an admin sets a new one. Before, these channels stayed closed.

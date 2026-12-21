@@ -1,24 +1,31 @@
 //! Menus and windows for managing channels, users, groups and rights. The server decides
 //! what is allowed; here it is only used to hide what would be refused anyway.
 
-use std::{collections::HashMap, time::UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::UNIX_EPOCH,
+};
 
 use eframe::egui::{self, Button, RichText, TextEdit, Ui, Vec2};
 use voxden_core::room::{spacer, Room};
 use voxden_proto::{
-    rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group, GroupId, GroupKind, Member,
-    RightsOf, ServerMsg, User, UserId, Value, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS,
-    MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+    icon_id, is_icon, rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group, GroupId,
+    GroupKind, Member, RightsOf, ServerMsg, User, UserId, Value, MAX_AWAY_CHARS,
+    MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
 };
 
 use crate::{
     app::dialog,
+    badges::{self, Badges},
     chat::{OLD_CLIENT, TOO_OLD},
     controller::Shared,
+    permissions::{self, Area, CATEGORIES},
     theme::{self, bold, palette},
 };
 
 const MAX_REASON_CHARS: usize = 200;
+const NO_RIGHT_TO_SEE: &str = "You do not have the right to see these rights";
 
 const BAN_TIMES: &[(u32, &str)] = &[
     (3600, "1 hour"),
@@ -94,11 +101,17 @@ struct RightsWindow {
     /// What the rights belong to, if it is not a group from the list.
     title: String,
     values: HashMap<String, Value>,
-    advanced: bool,
     search: String,
+    /// In the view of TeamSpeak 3: only what is set here.
+    only_granted: bool,
     /// A number that is being changed, sent when the user is done.
     changing: Option<String>,
+    /// Why an icon was not taken.
+    problem: Option<String>,
 }
+
+/// An icon file being chosen in its own thread, for the group it is meant for.
+type IconFile = Arc<Mutex<Option<(RightsOf, Result<Vec<u8>, String>)>>>;
 
 #[derive(Default)]
 pub struct Admin {
@@ -109,6 +122,10 @@ pub struct Admin {
     /// narrower, so the buttons do not move away from an open group menu.
     groups_width: f32,
     rights: Option<RightsWindow>,
+    /// The rights of groups as TeamSpeak 3 shows them, instead of switches. Kept in the
+    /// settings.
+    pub ts3_view: bool,
+    icon_file: IconFile,
 }
 
 /// One switch of the simple view. `main` are the rights it stands for, `also` those that
@@ -344,14 +361,6 @@ impl Admin {
             self.new_channel(room, 0);
             ui.close_menu();
         }
-        let sees = room.can(SEE_RIGHTS[0]) || room.can(SEE_RIGHTS[1]);
-        let button = Button::new("Groups and rights…");
-        if ui.add_enabled(sees, button).clicked() {
-            if let Some(group) = room.groups.first() {
-                self.open_rights(shared, RightsOf::Group(group.id), String::new());
-            }
-            ui.close_menu();
-        }
         let button = Button::new("Members…");
         let may = room.has_members() && room.can("b_virtualserver_token_add");
         if ui.add_enabled(may, button).clicked() {
@@ -365,6 +374,24 @@ impl Admin {
         {
             shared.send(ClientMsg::GetBans);
             ui.close_menu();
+        }
+    }
+
+    /// "Permissions" in the menu bar, as in TeamSpeak 3.
+    pub fn permissions_menu(&mut self, ui: &mut Ui, shared: &Shared, room: &Room) {
+        for area in Area::ALL {
+            let button = Button::new(format!("{}…", area.name()));
+            let button = ui.add_enabled(room.can(area.may_see()), button);
+            if button.on_disabled_hover_text(NO_RIGHT_TO_SEE).clicked() {
+                self.open_area(shared, room, area);
+                ui.close_menu();
+            }
+        }
+    }
+
+    fn open_area(&mut self, shared: &Shared, room: &Room, area: Area) {
+        if let Some((target, title)) = area.first(room) {
+            self.open_rights(shared, target, title);
         }
     }
 
@@ -566,16 +593,38 @@ impl Admin {
         shared.send(ClientMsg::GetRights(target.clone()));
         let old = self.rights.take();
         self.rights = Some(RightsWindow {
-            // Single channels and users mostly have numbers.
-            advanced: match target {
-                RightsOf::Group(_) => old.is_some_and(|w| w.advanced),
-                _ => true,
-            },
             target,
             title,
             values: HashMap::new(),
-            search: String::new(),
+            search: old.as_ref().map_or(String::new(), |w| w.search.clone()),
+            only_granted: old.is_some_and(|w| w.only_granted),
             changing: None,
+            problem: None,
+        });
+    }
+
+    /// Lets the user choose a PNG file for the group that is open.
+    fn choose_icon(&self, ctx: &egui::Context, target: RightsOf) {
+        let (slot, ctx) = (self.icon_file.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let read = || -> Result<Option<Vec<u8>>, String> {
+                let chosen = crate::files::open("Icon", ("PNG pictures", &["png"]));
+                let Some(path) = chosen.map_err(|e| format!("{e:#}"))? else {
+                    return Ok(None);
+                };
+                let data = std::fs::read(&path).map_err(|e| format!("{e}"))?;
+                match is_icon(&data) {
+                    true => Ok(Some(data)),
+                    false => Err("Icons are PNG files of 64 × 64 pixels and 8 KB at most.".into()),
+                }
+            };
+            let result = match read() {
+                Ok(None) => return,
+                Ok(Some(data)) => Ok(data),
+                Err(e) => Err(e),
+            };
+            *slot.lock().unwrap() = Some((target, result));
+            ctx.request_repaint();
         });
     }
 
@@ -587,7 +636,31 @@ impl Admin {
         self.rights = None;
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+    pub fn show(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room, badges: &mut Badges) {
+        if let Some((target, result)) = self.icon_file.lock().unwrap().take() {
+            match result {
+                Ok(data) => {
+                    // The server takes them in this order, so the icon is there in time.
+                    let id = icon_id(&data);
+                    shared.send(ClientMsg::AddIcon(data));
+                    let value = Value {
+                        value: id as i32,
+                        ..Value::default()
+                    };
+                    shared.send(ClientMsg::SetRight(
+                        target.clone(),
+                        "i_icon_id".into(),
+                        Some(value),
+                    ));
+                    shared.send(ClientMsg::GetRights(target));
+                }
+                Err(problem) => {
+                    if let Some(window) = &mut self.rights {
+                        window.problem = Some(problem);
+                    }
+                }
+            }
+        }
         let answers = std::mem::take(&mut *shared.answers.lock().unwrap());
         for answer in answers {
             match answer {
@@ -620,7 +693,7 @@ impl Admin {
         }
         self.bans_window(ctx, shared, room);
         self.members_window(ctx, shared, room);
-        self.rights_window(ctx, shared, room);
+        self.rights_window(ctx, shared, room, badges);
         self.show_dialog(ctx, shared, room);
     }
 
@@ -1044,7 +1117,13 @@ impl Admin {
         }
     }
 
-    fn rights_window(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+    fn rights_window(
+        &mut self,
+        ctx: &egui::Context,
+        shared: &Shared,
+        room: &Room,
+        badges: &mut Badges,
+    ) {
         let Some(window) = &mut self.rights else {
             return;
         };
@@ -1057,59 +1136,55 @@ impl Admin {
             self.rights = None;
             return;
         }
+        let area = Area::of(&window.target, room);
         let mut open = true;
-        let size = Vec2::new(760.0, 500.0);
-        let mut chosen = None;
+        let size = Vec2::new(820.0, 540.0);
+        let mut chosen: Option<(RightsOf, String)> = None;
         let mut new_dialog = None;
-        crate::window::show(ctx, "Groups and rights", size, &mut open, |ui| {
+        let mut choose_icon = false;
+        let ts3_view = &mut self.ts3_view;
+        crate::window::show(ctx, "Permissions", size, &mut open, |ui| {
+            // The five areas of TeamSpeak 3's menu, as tabs.
+            ui.horizontal_wrapped(|ui| {
+                for other in Area::ALL {
+                    let may = room.can(other.may_see());
+                    let tab = ui
+                        .add_enabled(may, egui::SelectableLabel::new(other == area, other.name()));
+                    if tab.on_disabled_hover_text(NO_RIGHT_TO_SEE).clicked() && other != area {
+                        chosen = other.first(room);
+                    }
+                }
+            });
+            ui.separator();
             // As big as the user makes the window.
             let size = ui.available_size();
             ui.horizontal_top(|ui| {
-                let groups_list = egui::ScrollArea::vertical().id_salt("groups");
+                let list = egui::ScrollArea::vertical().id_salt("targets");
                 let down = egui::Layout::top_down(egui::Align::Min);
-                ui.allocate_ui_with_layout(Vec2::new(150.0, size.y), down, |ui| {
-                    groups_list.auto_shrink(false).show(ui, |ui| {
-                        for (kind, title, right) in [
-                            (
-                                GroupKind::Server,
-                                "Server groups",
-                                "b_virtualserver_servergroup_create",
-                            ),
-                            (
-                                GroupKind::Channel,
-                                "Channel groups",
-                                "b_virtualserver_channelgroup_create",
-                            ),
-                        ] {
-                            ui.label(RichText::new(title).color(palette(ui).dim));
-                            for group in groups(room, kind) {
-                                let target = RightsOf::Group(group.id);
-                                let is_open = window.target == target;
-                                if ui.selectable_label(is_open, &group.name).clicked() && !is_open {
-                                    chosen = Some(target);
-                                }
-                            }
-                            if room.can(right) && ui.small_button("New…").clicked() {
-                                new_dialog = Some(Dialog::NewGroup {
-                                    kind,
-                                    name: String::new(),
-                                    like: None,
-                                });
-                            }
-                            ui.add_space(8.0);
+                ui.allocate_ui_with_layout(Vec2::new(170.0, size.y), down, |ui| {
+                    list.auto_shrink(false).show(ui, |ui| {
+                        if let Some(dialog) = targets(ui, room, area, &window.target, &mut chosen) {
+                            new_dialog = Some(dialog);
                         }
                     });
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    if let Some(dialog) = window.show(ui, shared, room) {
+                    let shown = window.show(ui, shared, room, badges, ts3_view);
+                    if let Some(dialog) = shown.dialog {
                         new_dialog = Some(dialog);
                     }
+                    choose_icon |= shown.choose_icon;
                 });
             });
         });
-        if let Some(target) = chosen {
-            self.open_rights(shared, target, String::new());
+        if choose_icon {
+            let target = window.target.clone();
+            window.problem = None;
+            self.choose_icon(ctx, target);
+        }
+        if let Some((target, title)) = chosen {
+            self.open_rights(shared, target, title);
         }
         if new_dialog.is_some() {
             self.dialog = new_dialog;
@@ -1118,6 +1193,130 @@ impl Admin {
             self.rights = None;
         }
     }
+}
+
+/// The left side of the rights window: what the rights of this area can belong to.
+fn targets(
+    ui: &mut Ui,
+    room: &Room,
+    area: Area,
+    open: &RightsOf,
+    chosen: &mut Option<(RightsOf, String)>,
+) -> Option<Dialog> {
+    let mut item = |ui: &mut Ui, target: RightsOf, text: &str, title: String| {
+        let is_open = *open == target;
+        if ui.selectable_label(is_open, text).clicked() && !is_open {
+            *chosen = Some((target, title));
+        }
+    };
+    let channels = |ui: &mut Ui, item: &mut dyn FnMut(&mut Ui, &Channel)| {
+        for channel in room.channels.iter().filter(|c| spacer(c).is_none()) {
+            ui.horizontal(|ui| {
+                ui.add_space(12.0 * room.depth(channel) as f32);
+                item(ui, channel);
+            });
+        }
+    };
+    match area {
+        Area::ServerGroups | Area::ChannelGroups => {
+            let (kind, right) = match area {
+                Area::ServerGroups => (GroupKind::Server, "b_virtualserver_servergroup_create"),
+                _ => (GroupKind::Channel, "b_virtualserver_channelgroup_create"),
+            };
+            for group in groups(room, kind) {
+                item(ui, RightsOf::Group(group.id), &group.name, String::new());
+            }
+            if room.can(right) && ui.small_button("New…").clicked() {
+                return Some(Dialog::NewGroup {
+                    kind,
+                    name: String::new(),
+                    like: None,
+                });
+            }
+        }
+        Area::ChannelPermissions => channels(ui, &mut |ui, channel| {
+            let title = permissions::title_of_channel(&channel.name);
+            item(ui, RightsOf::Channel(channel.id), &channel.name, title);
+        }),
+        Area::ClientPermissions => {
+            for user in &room.users {
+                let title = permissions::title_of_user(&user.nick);
+                item(ui, RightsOf::Person(user.uid.clone()), &user.nick, title);
+            }
+        }
+        Area::ChannelClientPermissions => {
+            let RightsOf::PersonInChannel(uid, channel) = open else {
+                return None;
+            };
+            // As in TeamSpeak 3: a user, and the channel for them.
+            ui.label(RichText::new("User").color(palette(ui).dim));
+            let nick = |uid: &str| {
+                room.users
+                    .iter()
+                    .find(|u| u.uid == uid)
+                    .map(|u| u.nick.as_str())
+            };
+            egui::ComboBox::from_id_salt("user in channel")
+                .width(150.0)
+                .selected_text(nick(uid).unwrap_or("?"))
+                .show_ui(ui, |ui| {
+                    for user in &room.users {
+                        let target = RightsOf::PersonInChannel(user.uid.clone(), *channel);
+                        let channel_name = room.channel(*channel).map_or("", |c| c.name.as_str());
+                        let title = permissions::title_in_channel(&user.nick, channel_name);
+                        item(ui, target, &user.nick, title);
+                    }
+                });
+            ui.add_space(6.0);
+            ui.label(RichText::new("Channel").color(palette(ui).dim));
+            let nick = nick(uid).unwrap_or("?").to_string();
+            channels(ui, &mut |ui, c| {
+                let title = permissions::title_in_channel(&nick, &c.name);
+                item(
+                    ui,
+                    RightsOf::PersonInChannel(uid.clone(), c.id),
+                    &c.name,
+                    title,
+                );
+            });
+        }
+    }
+    None
+}
+
+/// An icon to click, framed when it is the chosen one.
+fn icon_button<'a>(
+    badges: &'a mut Badges,
+    shared: &'a Shared,
+    id: u32,
+    chosen: bool,
+) -> impl egui::Widget + 'a {
+    move |ui: &mut Ui| {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::click());
+        if chosen || response.hovered() {
+            let color = if chosen {
+                palette(ui).accent
+            } else {
+                palette(ui).dim
+            };
+            ui.painter().rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.5_f32, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let painter = ui.painter_at(rect);
+        badges.paint(ui.ctx(), &painter, shared, rect.shrink(4.0), id);
+        response
+    }
+}
+
+/// What the right side of the rights window asks for.
+#[derive(Default)]
+struct Shown {
+    dialog: Option<Dialog>,
+    choose_icon: bool,
 }
 
 impl ChannelForm {
@@ -1258,8 +1457,15 @@ impl RightsWindow {
         shared.send(ClientMsg::GetRights(self.target.clone()));
     }
 
-    fn show(&mut self, ui: &mut Ui, shared: &Shared, room: &Room) -> Option<Dialog> {
-        let mut dialog = None;
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        shared: &Shared,
+        room: &Room,
+        badges: &mut Badges,
+        ts3_view: &mut bool,
+    ) -> Shown {
+        let mut shown = Shown::default();
         let group = match self.target {
             RightsOf::Group(id) => room.group(id),
             _ => None,
@@ -1269,10 +1475,10 @@ impl RightsWindow {
             ui.label(RichText::new(title).font(bold(18.0)));
             if let Some(group) = group.filter(|_| room.can("i_group_modify_power")) {
                 if ui.small_button("Rename…").clicked() {
-                    dialog = Some(Dialog::RenameGroup(group.id, group.name.clone()));
+                    shown.dialog = Some(Dialog::RenameGroup(group.id, group.name.clone()));
                 }
                 if !group.default && ui.small_button("Delete…").clicked() {
-                    dialog = Some(Dialog::DeleteGroup(group.clone()));
+                    shown.dialog = Some(Dialog::DeleteGroup(group.clone()));
                 }
             }
             if let Some(group) = group.filter(|g| g.kind == GroupKind::Server && !g.default) {
@@ -1293,21 +1499,129 @@ impl RightsWindow {
             };
             ui.label(RichText::new(text).color(palette(ui).dim));
         }
+        if group.is_some() && room.has_group_looks() {
+            shown.choose_icon = self.looks(ui, shared, room, badges);
+        }
+        if let Some(problem) = &self.problem {
+            ui.colored_label(palette(ui).error, problem);
+        }
+        // Single channels and users mostly have numbers, so only groups have switches.
+        let ts3 = group.is_none() || *ts3_view;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.advanced, "Advanced");
-            if self.advanced {
+            if group.is_some() {
+                ui.selectable_value(ts3_view, false, "Simple");
+                ui.selectable_value(ts3_view, true, "TeamSpeak 3")
+                    .on_hover_text("Every right with its name, by the categories of TeamSpeak 3");
+                ui.add_space(8.0);
+            }
+            if ts3 {
+                ui.checkbox(&mut self.only_granted, "Granted only")
+                    .on_hover_text("Only the rights set here");
                 let edit = TextEdit::singleline(&mut self.search).hint_text("Search");
-                ui.add(edit.desired_width(200.0));
+                ui.add(edit.desired_width(180.0));
             }
         });
         ui.separator();
         egui::ScrollArea::both()
             .auto_shrink(false)
-            .show(ui, |ui| match self.advanced {
-                true => self.advanced(ui, shared),
+            .show(ui, |ui| match ts3 {
+                true => self.tree(ui, shared),
                 false => self.simple(ui, shared, room),
             });
-        dialog
+        shown
+    }
+
+    /// Icon, order and name of a group, as TeamSpeak 3 shows them with the group. Returns
+    /// whether the user wants to add an icon.
+    fn looks(&mut self, ui: &mut Ui, shared: &Shared, room: &Room, badges: &mut Badges) -> bool {
+        let may = room.can("i_permission_modify_power");
+        let value = |name: &str| self.values.get(name).map_or(0, |v| v.value);
+        let mut icon = value("i_icon_id") as u32;
+        let mut sort = value("i_group_sort_id");
+        let mut show_name = value("i_group_show_name_in_tree").clamp(0, 2);
+        let mut add = false;
+        let mut new_icon = None;
+        ui.add_space(4.0);
+        ui.add_enabled_ui(may, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Icon");
+                badges.show(ui, shared, icon, 18.0);
+                ui.menu_button("Choose", |ui| {
+                    if ui.button("None").clicked() {
+                        new_icon = Some(0);
+                    }
+                    let mut pick = |ui: &mut Ui, badges: &mut Badges, id: u32, hint: &str| {
+                        let picked = ui.add(icon_button(badges, shared, id, id == icon));
+                        if picked.on_hover_text(hint).clicked() {
+                            new_icon = Some(id);
+                        }
+                    };
+                    ui.label(RichText::new("Of the client").color(palette(ui).dim));
+                    ui.horizontal(|ui| {
+                        for (id, name) in badges::OWN {
+                            pick(ui, badges, id, name);
+                        }
+                    });
+                    ui.label(RichText::new("Of the server").color(palette(ui).dim));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.set_max_width(220.0);
+                        for id in &room.icons {
+                            pick(ui, badges, *id, "Added by an admin");
+                        }
+                    });
+                    if room.can("b_icon_manage") {
+                        if ui.button("Add an icon…").clicked() {
+                            add = true;
+                            ui.close_menu();
+                        }
+                        let on_server = room.icons.contains(&icon);
+                        let remove = Button::new("Remove this icon from the server");
+                        if ui.add_enabled(on_server, remove).clicked() {
+                            shared.send(ClientMsg::DeleteIcon(icon));
+                            ui.close_menu();
+                        }
+                    }
+                    if new_icon.is_some() {
+                        ui.close_menu();
+                    }
+                });
+                ui.add_space(12.0);
+                ui.label("Order")
+                    .on_hover_text("Lower comes first, as i_group_sort_id");
+                if self.number(ui, "i_group_sort_id", &mut sort) {
+                    self.set_number(shared, "i_group_sort_id", sort);
+                }
+                ui.add_space(12.0);
+                ui.label("Name in the list");
+                let texts = ["not shown", "before the nickname", "after the nickname"];
+                egui::ComboBox::from_id_salt("show name")
+                    .selected_text(texts[show_name as usize])
+                    .show_ui(ui, |ui| {
+                        for (mode, text) in texts.iter().enumerate() {
+                            let mode = mode as i32;
+                            if ui.selectable_value(&mut show_name, mode, *text).clicked() {
+                                self.set_number(shared, "i_group_show_name_in_tree", mode);
+                            }
+                        }
+                    });
+            });
+        });
+        if let Some(id) = new_icon {
+            icon = id;
+            self.set_number(shared, "i_icon_id", icon as i32);
+        }
+        ui.add_space(4.0);
+        add
+    }
+
+    /// Sets a number, or takes it away at 0.
+    fn set_number(&self, shared: &Shared, name: &str, number: i32) {
+        let value = (number != 0).then_some(Value {
+            value: number,
+            ..Value::default()
+        });
+        self.set(shared, name, value);
+        self.refresh(shared);
     }
 
     fn simple(&mut self, ui: &mut Ui, shared: &Shared, room: &Room) {
@@ -1344,7 +1658,8 @@ impl RightsWindow {
         }
     }
 
-    fn advanced(&mut self, ui: &mut Ui, shared: &Shared) {
+    /// Every right, in the categories of TeamSpeak 3.
+    fn tree(&mut self, ui: &mut Ui, shared: &Shared) {
         let dim = palette(ui).dim;
         let mut idle: Vec<&String> = self
             .values
@@ -1357,32 +1672,52 @@ impl RightsWindow {
             .map(|n| (n.clone(), "Stored, but does nothing in VoxDen yet"));
         let known = rights::KNOWN.iter().map(|(n, t)| (n.to_string(), *t));
         let search = self.search.to_lowercase();
+        let granted = |n: &String| self.values.contains_key(n);
         let shown: Vec<(String, &str)> = known
             .chain(idle)
             .filter(|(n, t)| n.contains(&search) || t.to_lowercase().contains(&search))
+            .filter(|(n, _)| !self.only_granted || granted(n))
             .collect();
-        egui::Grid::new("rights")
-            .num_columns(5)
-            .striped(true)
-            .show(ui, |ui| {
-                for (title, hint) in [
-                    ("Right", ""),
-                    ("Value", "Off or empty: not set here"),
-                    ("Skip", "Channels and channel groups do not change it"),
-                    ("Negate", "Of several server groups the lowest value counts"),
-                    ("Grant", "Power needed to hand this right out"),
-                ] {
-                    let label = ui.label(RichText::new(title).color(dim));
-                    if !hint.is_empty() {
-                        label.on_hover_text(hint);
-                    }
-                }
-                ui.end_row();
-                for (name, text) in shown {
-                    self.row(ui, shared, &name, text);
-                    ui.end_row();
-                }
-            });
+        if shown.is_empty() {
+            ui.label(RichText::new("Nothing is set here.").color(dim));
+            return;
+        }
+        for category in CATEGORIES {
+            let rows: Vec<&(String, &str)> = shown
+                .iter()
+                .filter(|(n, _)| permissions::category(n) == category)
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            egui::CollapsingHeader::new(RichText::new(category).strong())
+                .id_salt(category)
+                .default_open(true)
+                .show(ui, |ui| {
+                    egui::Grid::new(category)
+                        .num_columns(5)
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for (title, hint) in [
+                                ("Right", ""),
+                                ("Value", "Off or empty: not set here"),
+                                ("Skip", "Channels and channel groups do not change it"),
+                                ("Negate", "Of several server groups the lowest value counts"),
+                                ("Grant", "Power needed to hand this right out"),
+                            ] {
+                                let label = ui.label(RichText::new(title).color(dim));
+                                if !hint.is_empty() {
+                                    label.on_hover_text(hint);
+                                }
+                            }
+                            ui.end_row();
+                            for (name, text) in rows {
+                                self.row(ui, shared, name, text);
+                                ui.end_row();
+                            }
+                        });
+                });
+        }
     }
 
     fn row(&mut self, ui: &mut Ui, shared: &Shared, name: &str, text: &str) {

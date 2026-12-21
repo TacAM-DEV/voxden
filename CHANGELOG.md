@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Permissions as in TeamSpeak 3** (#14): the menu *Permissions* (instead of *Server > Groups
+  and rights*) has TeamSpeak's five areas – server groups, client, channel, channel groups and
+  a client in a channel – also as tabs in its window. The *TeamSpeak 3* view (instead of
+  *Advanced*) shows the rights in TeamSpeak's categories, with *Granted only*; the client
+  remembers which view you used. Groups show their icon, order and name position at the top,
+  with a choice of icons and *Add an icon…*.
 - **Icons of groups, as in TeamSpeak 3** (#13, protocol 8, needs the new server): a group can
   have an icon, shown at the right end of its members' rows and below a selected user's name,
   and can show its name before or after the nickname. Five icons are built into the client

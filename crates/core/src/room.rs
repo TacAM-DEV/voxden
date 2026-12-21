@@ -43,6 +43,11 @@ impl Room {
     }
 
     /// Whether the server lists its members and makes keys for them.
+    /// Whether the server has icons and names of groups.
+    pub fn has_group_looks(&self) -> bool {
+        self.protocol >= 8
+    }
+
     pub fn has_members(&self) -> bool {
         self.protocol >= 5
     }

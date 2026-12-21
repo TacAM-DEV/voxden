@@ -80,7 +80,7 @@ back. **[The whole move, step by step](docs/teamspeak-import.md)**
     <td width="33%"><a href="docs/client.md#stream-deck"><img src="docs/images/streamdeck.png" alt="Stream Deck keys showing the state"></a><br><b>Stream Deck</b></td>
   </tr>
   <tr>
-    <td><a href="docs/rights.md"><img src="docs/images/rights.png" alt="Groups and their rights"></a><br><b>Groups and rights</b></td>
+    <td><a href="docs/rights.md"><img src="docs/images/rights.png" alt="The window Permissions with the server groups and what Admin may do"></a><br><b>Groups and rights</b></td>
     <td><a href="docs/client.md#profile-pictures-and-connection-details"><img src="docs/images/details.png" alt="Connection details of a user"></a><br><b>Connection details</b></td>
     <td><a href="docs/client.md#updates"><img src="docs/images/update.png" alt="The client offers a new version"></a><br><b>Signed updates</b></td>
   </tr>

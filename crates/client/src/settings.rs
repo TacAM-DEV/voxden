@@ -70,6 +70,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Minimizing hides the window in the tray instead of the taskbar.
     pub minimize_to_tray: bool,
+    /// The rights of groups as TeamSpeak 3 shows them.
+    pub ts3_rights: bool,
 }
 
 impl Default for Settings {
@@ -100,6 +102,7 @@ impl Default for Settings {
             identity_backed_up: false,
             close_to_tray: false,
             minimize_to_tray: false,
+            ts3_rights: false,
         }
     }
 }

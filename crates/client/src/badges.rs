@@ -16,6 +16,15 @@ use crate::{
     profile,
 };
 
+/// The pictures of the client, for choosing one.
+pub const OWN: [(u32, &str); 5] = [
+    (100, "Red shield"),
+    (200, "Amber shield"),
+    (300, "Green shield"),
+    (500, "Person"),
+    (600, "Microphone"),
+];
+
 const ASK_AGAIN: Duration = Duration::from_secs(30);
 
 #[derive(Default)]

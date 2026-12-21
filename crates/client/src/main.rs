@@ -15,6 +15,7 @@ mod icons;
 mod identity;
 mod keys;
 mod logfile;
+mod permissions;
 mod profile;
 mod remote;
 mod settings;

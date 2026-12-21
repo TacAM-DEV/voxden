@@ -280,7 +280,10 @@ impl App {
             ui.add_enabled_ui(online, |ui| {
                 ui.menu_button("Server", |ui| {
                     self.admin.server_menu(ui, &self.shared, room)
-                })
+                });
+                ui.menu_button("Permissions", |ui| {
+                    self.admin.permissions_menu(ui, &self.shared, room)
+                });
             });
             ui.menu_button("Self", |ui| {
                 if ui.selectable_label(muted, "Mute microphone").clicked() {
@@ -1780,7 +1783,9 @@ impl eframe::App for App {
             self.show_settings = open;
         }
         if online {
-            self.admin.show(ctx, &self.shared, &room);
+            self.admin.ts3_view = self.settings.ts3_rights;
+            self.admin.show(ctx, &self.shared, &room, &mut self.badges);
+            self.settings.ts3_rights = self.admin.ts3_view;
             self.profiles.show(ctx, &self.shared, &room);
         }
         self.pokes(ctx);

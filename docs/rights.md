@@ -5,7 +5,7 @@
 The rights work like those of TeamSpeak 3 and have the same names, so a server taken over
 from there keeps them as they were: [Move from TeamSpeak 3](teamspeak-import.md).
 
-<img src="images/rights.png" alt="The groups of a server, and what the group Admin may do" width="820">
+<img src="images/rights.png" alt="The window Permissions on Server Groups: the group Admin with its icon, order and name in the list, and the switches of what it may do" width="820">
 
 ## Groups
 
@@ -25,9 +25,19 @@ from there keeps them as they were: [Move from TeamSpeak 3](teamspeak-import.md)
 
 ## Where to change them
 
-Everything is done in the client: right-click a channel or a user, or open *Server > Groups
-and rights*. That window shows switches such as *Kick from the server*; *Advanced* shows every
-right with its number, skip, negate and grant. You only see what you may do.
+Everything is done in the client: right-click a channel or a user (*Rights…*), or use the
+menu *Permissions*. As in TeamSpeak 3 it has five areas, which are also tabs at the top of
+the window: *Server Groups*, *Client Permissions*, *Channel Permissions*, *Channel Groups* and
+*Channel Client Permissions* (a user in one channel). You only see what you may do.
+
+For a group the window shows its icon, its order among the other groups and whether its name
+shows before or after the nickname of its members (see below). *Simple* shows switches such
+as *Kick from the server*. *TeamSpeak 3* shows every right with its number, skip, negate and
+grant, in the categories of TeamSpeak 3; *Granted only* leaves out what is not set. The
+client remembers which of the two you used. Single users and channels always show the
+TeamSpeak 3 view.
+
+<img src="images/permissions.png" alt="The group Admin in the TeamSpeak 3 view with Granted only: the category Virtual Server with its rights, each with value, skip, negate and grant" width="820">
 
 *Server > Members* lists everybody with a group or rights of their own, also while they are
 away, and makes a one-time key for one of them: for somebody who lost their identity, the key
@@ -48,9 +58,9 @@ newer.
 - **Icons and names of groups:** as in TeamSpeak 3 these are rights of the group:
   `i_icon_id` (the icon next to the names of its members), `i_group_sort_id` (lower comes
   first) and `i_group_show_name_in_tree` (1: the group name before the nickname, 2: after it).
-  The icons 100, 200, 300, 500 and 600 are pictures of the client; others are PNG files of up to
-  64 × 64 pixels and 8 KB that the server keeps, at most 100. Adding and removing them needs
-  `b_icon_manage`. New servers show a red shield by *Admin*. Needs a server of VoxDen 0.9 or
+  Set them at the top of the group in *Permissions*. The icons 100, 200, 300, 500 and 600 are
+  pictures of the client; *Add an icon…* there takes PNG files of up to 64 × 64 pixels and
+  8 KB, which the server keeps, at most 100. Adding and removing them needs `b_icon_manage`. New servers show a red shield by *Admin*. Needs a server of VoxDen 0.9 or
   newer.
 - **Messages and pokes:** switches for writing to the channel (everybody) and to the whole
   server (*Admin*), and a power for writing to single users and for poking them. Equal power

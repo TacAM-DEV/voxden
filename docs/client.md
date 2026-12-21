@@ -27,7 +27,7 @@ count as with a double-click, and moving others or channels needs the rights for
 
 <img src="images/drag.png" alt="Alice and Bob dragged together onto the channel Squad 1, which has a green frame" width="400">
 
-*Settings*, *Connection details* and, for admins, *Groups and rights*, *Members* and *Bans* open
+*Settings*, *Connection details* and, for admins, *Permissions*, *Members* and *Bans* open
 as windows of their own: move them next to the main window or onto another screen, and they stay
 open while you use it. Short questions, like a password or "Really delete?", stay inside the main
 window.
@@ -108,7 +108,7 @@ identity, so it stays when they change their name, and it applies on every serve
 As in TeamSpeak 3, groups can have an icon: it shows at the right end of the row of each of
 their members, and with the group name below the name of a selected user. Groups can also
 put their name before or after the nickname, such as *[Admin] Alex*. Admins set both on the
-group, see [rights](rights.md).
+group in *Permissions*, see [rights](rights.md).
 
 <img src="images/group-icons.png" alt="Alex in the list with the red shield of the group Admin at the end of his row, and the shield with the group name below his name on the right" width="820">
 

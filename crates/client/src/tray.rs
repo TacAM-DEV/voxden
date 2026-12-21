@@ -198,11 +198,11 @@ impl Tray {
             .spawn(move || {
                 if let Err(e) = platform::run(thread.clone()) {
                     thread.shown.store(false, Relaxed);
-                    eprintln!("No icon in the tray: {e:#}");
+                    crate::logfile::problem(&format!("No icon in the tray: {e:#}"));
                 }
             });
         if let Err(e) = spawned {
-            eprintln!("No icon in the tray: {e}");
+            crate::logfile::problem(&format!("No icon in the tray: {e}"));
         }
         Self { common }
     }

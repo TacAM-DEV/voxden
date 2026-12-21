@@ -18,6 +18,8 @@ Works with servers and clients of 0.2, 0.3 and 0.4.
   VoxDen updates with the signed setup, so Windows asks at each update too, and each user gets
   their own TeamSpeak 3 settings at their first start. A VoxDen installed for you only is removed
   then.
+- **A log file:** `voxden.log` next to the settings keeps connections, errors and starts, to look
+  at later. Messages of people are not in it.
 - The setup closes a running VoxDen instead of failing to replace it.
 - Dialogs for files open in front of the VoxDen window, no longer behind it.
 - Whoever loses their profile picture to an admin is told so.

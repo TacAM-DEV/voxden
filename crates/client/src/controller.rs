@@ -164,7 +164,9 @@ impl Shared {
     }
 
     pub fn log(&self, kind: LogKind, text: impl Into<String>) {
-        self.chats.lock().unwrap().log(kind, text.into());
+        let text = text.into();
+        crate::logfile::event(kind, &text);
+        self.chats.lock().unwrap().log(kind, text);
     }
 
     fn drop_session(&self) -> Option<Session> {

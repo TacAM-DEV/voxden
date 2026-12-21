@@ -158,8 +158,9 @@ asks by hand. The folder of the program has to be writable for you.
 ## Files and settings
 
 `%APPDATA%\VoxDen\settings.json` (Linux: `~/.config/VoxDen/settings.json`) holds the settings
-and the trusted fingerprints. The password is not stored. If the client crashes, the reason is
-in `crash.log` next to it.
+and the trusted fingerprints. The password is not stored. `voxden.log` next to it keeps what
+the log in the window shows, such as connections and errors, and each start, but no messages of
+people; at 1 MB it becomes `voxden.old.log`. If the client crashes, the reason is in `crash.log`.
 
 Linux: the theme follows the desktop if it has a settings portal and `dbus-send` is installed,
 otherwise it is dark.

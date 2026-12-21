@@ -11,6 +11,7 @@ mod hotkey;
 mod icons;
 mod identity;
 mod keys;
+mod logfile;
 mod profile;
 mod remote;
 mod settings;
@@ -34,6 +35,7 @@ fn main() -> ExitCode {
         return ts3::run();
     }
     log_panics();
+    logfile::open();
     ts3::take_over_if_asked();
 
     let options = eframe::NativeOptions {
@@ -71,6 +73,7 @@ fn log_panics() {
         {
             let _ = writeln!(file, "{} {info}", env!("CARGO_PKG_VERSION"));
         }
+        logfile::problem(&format!("crashed: {info}"));
         default(info);
     }));
 }

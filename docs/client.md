@@ -22,14 +22,22 @@ messages and muting, and warn you when you talk while muted.
 ## Install
 
 **Windows:** `VoxDen-…-setup.exe` from the [releases](https://github.com/zGLados/voxden/releases/latest).
-It installs VoxDen for you only, so it needs no administrator rights, and adds a shortcut in the
-start menu and, if you like, on the desktop. Remove it under *Settings > Apps*; your settings and
-identity stay in `%APPDATA%\VoxDen`. Windows warns because the installer is not signed: *More
+It asks who uses VoxDen:
+
+- **Only for me** (recommended): in `%LOCALAPPDATA%\Programs\VoxDen`, without administrator
+  rights. VoxDen updates itself without asking.
+- **For everyone on this PC:** in `Program Files`. Windows asks for administrator rights, now
+  and at every update, which runs the new setup. Each user keeps their own settings and identity.
+
+It adds a shortcut in the start menu and, if you like, on the desktop. Remove it under
+*Settings > Apps*; your settings and identity stay in `%APPDATA%\VoxDen`. Before switching
+between the two, remove the other one. Windows warns because the installer is not signed: *More
 info*, then *Run anyway*. Without installer: `voxden.exe` from the `.zip` runs from any folder.
 
 **Take over TeamSpeak 3 settings** is on in the installer when TeamSpeak 3 is installed: your
 nickname, microphone, speakers, push to talk or voice activation, noise suppression and volumes.
-It only fills a VoxDen that has no settings yet and never changes TeamSpeak. Hotkeys, bookmarks,
+It only fills a VoxDen that has no settings yet and never changes TeamSpeak. Installed for
+everyone, VoxDen takes over the settings of each user at their own first start. Hotkeys, bookmarks,
 identities and the level of the voice activation are not taken over. What it took is in
 `%APPDATA%\VoxDen\ts3-settings.txt`; `voxden --take-over-ts3` does the same by hand.
 

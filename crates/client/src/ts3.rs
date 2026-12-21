@@ -177,6 +177,21 @@ fn report_bytes(text: &str) -> Vec<u8> {
     }
 }
 
+/// A VoxDen installed for all users takes over the settings of each user at their first
+/// start, as the setup ran with the rights of an administrator, who may be somebody else.
+pub fn take_over_if_asked() {
+    let asked = std::env::current_exe()
+        .ok()
+        .and_then(|program| Some(program.parent()?.join(MARKER)))
+        .is_some_and(|marker| marker.exists());
+    if asked && !config_dir().join("settings.json").exists() {
+        let _ = take_over();
+    }
+}
+
+/// Written by the setup next to the program.
+const MARKER: &str = "take-over-ts3";
+
 fn take_over() -> Result<String> {
     if config_dir().join("settings.json").exists() {
         return Ok("VoxDen has settings already; they stay as they are.\n".into());

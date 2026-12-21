@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Installs dist/windows/VoxDen-setup.exe silently in Wine, for the user and for everyone,
+# updates over it and removes it again, and checks files, shortcuts and registry each time.
+# Wine counts as administrator, so this does not test the questions of Windows (UAC).
+set -euo pipefail
+cd "$(dirname "$0")"
+[ -f dist/windows/VoxDen-setup.exe ] || { echo "Build it first: ./build-installer.sh" >&2; exit 1; }
+docker image inspect voxden-wine >/dev/null 2>&1 || docker build -t voxden-wine -f docker/wine.Dockerfile docker
+docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
+  export WINEDEBUG=-all WINEPREFIX=/tmp/wine
+  wineboot -i >/dev/null 2>&1
+  # Waits for the setup and its uninstaller, which runs from a copy in the temporary folder.
+  run() { wine "$@" >/dev/null 2>&1; wineserver -w; }
+  c=/tmp/wine/drive_c
+  me=$(ls -d $c/users/*/AppData/Local | grep -v Public | head -1)
+  key="Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VoxDen"
+  value() { wine reg query "$1\\$key" /v "$2" /reg:64 2>/dev/null | tr -d "\r" | awk -v n="$2" "\$1==n {sub(/.*REG_SZ +/, \"\"); print}"; }
+  check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi; }
+  failed=0
+
+  echo "== for me"
+  run /setup/VoxDen-setup.exe /S
+  check "program in AppData" "[ -f \"$me/Programs/VoxDen/voxden.exe\" ]"
+  check "key in HKCU" "[ -n \"\$(value HKCU InstallLocation)\" ]"
+  check "uninstall without /ALLUSERS" "value HKCU UninstallString | grep -vq ALLUSERS"
+  run "$me/Programs/VoxDen/uninstall.exe" /S
+  check "removed" "[ ! -e \"$me/Programs/VoxDen/voxden.exe\" ] && [ -z \"\$(value HKCU InstallLocation)\" ]"
+
+  echo "== for everyone"
+  all="$c/Program Files/VoxDen"
+  run /setup/VoxDen-setup.exe /S /ALLUSERS
+  check "program in Program Files" "[ -f \"$all/voxden.exe\" ]"
+  check "key in HKLM, 64 bit" "[ \"\$(value HKLM InstallLocation)\" = \"C:\\Program Files\\VoxDen\" ]"
+  check "uninstall with /ALLUSERS" "value HKLM UninstallString | grep -q ALLUSERS"
+  check "nothing in HKCU" "[ -z \"\$(value HKCU InstallLocation)\" ]"
+  check "shortcut for everyone" "ls $c/ProgramData/Microsoft/Windows/Start\ Menu/Programs/VoxDen.lnk >/dev/null"
+  check "TeamSpeak marker" "[ -f \"$all/take-over-ts3\" ]"
+
+  echo "== update for everyone, as the client starts it"
+  run /setup/VoxDen-setup.exe /S /ALLUSERS "/D=C:\\Program Files\\VoxDen"
+  check "program still there" "[ -f \"$all/voxden.exe\" ]"
+  check "old one put aside" "[ -f \"$all/voxden.exe.old\" ]"
+  check "one key only" "[ \"\$(value HKLM InstallLocation)\" = \"C:\\Program Files\\VoxDen\" ]"
+
+  echo "== remove for everyone"
+  run "$all/uninstall.exe" /ALLUSERS /S
+  check "files gone" "[ ! -e \"$all/voxden.exe\" ] && [ ! -e \"$all/voxden.exe.old\" ] && [ ! -e \"$all/take-over-ts3\" ]"
+  check "key gone" "[ -z \"\$(value HKLM InstallLocation)\" ]"
+  check "shortcut gone" "[ ! -e $c/ProgramData/Microsoft/Windows/Start\ Menu/Programs/VoxDen.lnk ]"
+  exit $failed'

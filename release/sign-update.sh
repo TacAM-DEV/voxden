@@ -15,8 +15,11 @@ docker run --rm --network none -u "$(id -u):$(id -g)" \
 import hashlib, json, pathlib, sys
 version = sys.argv[1]
 files = {}
-for system, end in (("windows", ".exe"), ("linux", "")):
-    path = pathlib.Path(f"voxden-{version}-{system}{end}")
+# windows-setup updates a VoxDen installed for all users; clients before 0.5 ignore it.
+for system, name in (("windows", f"voxden-{version}-windows.exe"),
+                     ("linux", f"voxden-{version}-linux"),
+                     ("windows-setup", f"VoxDen-{version}-setup.exe")):
+    path = pathlib.Path(name)
     content = path.read_bytes()
     digest = hashlib.sha256(content).hexdigest()
     files[system] = {"name": path.name, "size": len(content), "sha256": digest}

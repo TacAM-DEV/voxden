@@ -31,6 +31,8 @@ const KEY: &str = match option_env!("VOXDEN_UPDATE_KEY") {
 /// A line with the signature in hexadecimal, then the signed JSON.
 const MANIFEST: &str = "update.txt";
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
+/// The setup, for a VoxDen installed for all users: it cannot replace itself there.
+const SETUP: &str = "windows-setup";
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_PROGRAM_BYTES: u64 = 200 * 1024 * 1024;
@@ -56,6 +58,8 @@ struct Manifest {
 pub struct Offer {
     pub version: String,
     file: File,
+    /// Since 0.5.0; only on Windows.
+    setup: Option<File>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -140,13 +144,32 @@ impl Updater {
         };
         *self.state.lock().unwrap() = State::Loading(0.0);
         self.work(move |show| {
-            let result = download(SOURCE, &offer.file, &program, &|part| {
-                show(State::Loading(part))
-            })
-            .and_then(|new| {
-                show(State::Starting);
-                replace(&program, &new, start, TRIAL)
-            });
+            let loading = |part| show(State::Loading(part));
+            let result = if may_write_beside(&program) {
+                download(SOURCE, &offer.file, &beside(&program, ".new"), &loading).and_then(|new| {
+                    #[cfg(unix)]
+                    fs::set_permissions(&new, fs::metadata(&program)?.permissions())?;
+                    show(State::Starting);
+                    replace(&program, &new, start, TRIAL)
+                })
+            } else {
+                match &offer.setup {
+                    Some(setup) => {
+                        let path = std::env::temp_dir().join(&setup.name);
+                        download(SOURCE, setup, &path, &loading).and_then(|setup| {
+                            show(State::Starting);
+                            let result = run_setup(&setup, &program);
+                            let _ = fs::remove_file(&setup);
+                            result?;
+                            start(&program).context("the new version does not start")?;
+                            Ok(())
+                        })
+                    }
+                    None => Err(anyhow::anyhow!(
+                        "VoxDen may not write to its folder; install the new version with its setup"
+                    )),
+                }
+            };
             match result {
                 Ok(()) => State::Done,
                 Err(e) => State::Failed(format!("Update failed, nothing has changed: {e:#}")),
@@ -217,13 +240,81 @@ fn offer(manifest: &Manifest, current: &str) -> Result<Option<Offer>> {
     let Some(file) = file.filter(|_| new > current) else {
         return Ok(None);
     };
-    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-    ensure!(file.name.chars().all(is_plain), "bad file name");
-    ensure!(file.size <= MAX_PROGRAM_BYTES, "the update is too large");
+    let setup = manifest.files.get(SETUP).filter(|_| cfg!(windows));
+    for file in [Some(file), setup].into_iter().flatten() {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+        ensure!(file.name.chars().all(is_plain), "bad file name");
+        ensure!(file.size <= MAX_PROGRAM_BYTES, "the update is too large");
+    }
     Ok(Some(Offer {
         version: manifest.version.clone(),
         file: file.clone(),
+        setup: setup.cloned(),
     }))
+}
+
+/// Whether the program can be replaced where it is: not so in "Program Files".
+fn may_write_beside(program: &Path) -> bool {
+    let probe = beside(program, ".new");
+    let created = fs::File::create(&probe).is_ok();
+    let _ = fs::remove_file(&probe);
+    created
+}
+
+/// Runs the signed setup with administrator rights, which Windows asks the user for, and
+/// waits until it has put the new version in place of `program`.
+#[cfg(windows)]
+fn run_setup(setup: &Path, program: &Path) -> Result<()> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE},
+        UI::{
+            Shell::{
+                ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+            },
+            WindowsAndMessaging::SW_SHOWNORMAL,
+        },
+    };
+    let wide = |text: &std::ffi::OsStr| -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        text.encode_wide().chain([0]).collect()
+    };
+    let folder = program.parent().context("the program has no folder")?;
+    // /D= must come last and without quotes.
+    let mut parameters = std::ffi::OsString::from("/S /ALLUSERS /D=");
+    parameters.push(folder);
+    let (verb, file, parameters) = (
+        wide("runas".as_ref()),
+        wide(setup.as_os_str()),
+        wide(&parameters),
+    );
+    // SAFETY: all fields may be zero; the strings end with zeros and outlive the call.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    info.hwnd = crate::files::main_window() as _;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    // SAFETY: as above; the process handle is closed below.
+    unsafe {
+        ensure!(
+            ShellExecuteExW(&mut info) != 0 && !info.hProcess.is_null(),
+            "the update needs administrator rights, as VoxDen is installed for all users"
+        );
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        ensure!(code == 0, "the setup ended with error {code}");
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn run_setup(_setup: &Path, _program: &Path) -> Result<()> {
+    bail!("VoxDen may not write to its folder; install the new version there yourself")
 }
 
 fn numbers(version: &str) -> Option<[u32; 3]> {
@@ -250,12 +341,12 @@ fn beside(program: &Path, suffix: &str) -> PathBuf {
     name.into()
 }
 
-/// Returns the file only if its content is the signed one.
-fn download(source: &str, file: &File, program: &Path, show: &dyn Fn(f32)) -> Result<PathBuf> {
-    let path = beside(program, ".new");
+/// Saves the file at `path` and returns it only if its content is the signed one.
+fn download(source: &str, file: &File, path: &Path, show: &dyn Fn(f32)) -> Result<PathBuf> {
+    let path = path.to_path_buf();
     let result = (|| {
-        let mut out = fs::File::create(&path)
-            .with_context(|| format!("cannot write to the folder of {}", program.display()))?;
+        let mut out =
+            fs::File::create(&path).with_context(|| format!("cannot write {}", path.display()))?;
         let mut body = get(source, &file.name)?.into_reader();
         let mut digest = digest::Context::new(&digest::SHA256);
         let mut buffer = vec![0; 64 * 1024];
@@ -273,8 +364,6 @@ fn download(source: &str, file: &File, program: &Path, show: &dyn Fn(f32)) -> Re
         }
         let is_signed = unhex(&file.sha256).is_some_and(|h| h == digest.finish().as_ref());
         ensure!(is_signed, "the download is damaged");
-        #[cfg(unix)]
-        fs::set_permissions(&path, fs::metadata(program)?.permissions())?;
         out.sync_all()?;
         Ok(())
     })();
@@ -436,6 +525,31 @@ mod tests {
     }
 
     #[test]
+    fn the_setup_is_offered_on_windows_only() {
+        let manifest = |setup: &str| {
+            let file = r#"{"name":"voxden-0.5.0","size":10,"sha256":"00"}"#;
+            let setup = format!(r#"{{"name":"{setup}","size":10,"sha256":"00"}}"#);
+            let json = format!(
+                r#"{{"product":"voxden","version":"0.5.0","files":{{"windows":{file},"linux":{file},"windows-setup":{setup}}}}}"#
+            );
+            serde_json::from_str::<Manifest>(&json).unwrap()
+        };
+        let found = offer(&manifest("VoxDen-0.5.0-setup.exe"), "0.4.1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.setup.is_some(), cfg!(windows));
+        assert_eq!(
+            offer(&manifest("../evil.exe"), "0.4.1").is_err(),
+            cfg!(windows)
+        );
+        // Manifests of 0.4 have no setup.
+        let (key, public) = key();
+        let old = signed(&key, "0.5.0", "voxden", b"program");
+        let found = offer(&check_manifest(&old, &public).unwrap(), "0.4.1").unwrap();
+        assert_eq!(found.unwrap().setup, None);
+    }
+
+    #[test]
     fn downloads_are_checked() {
         let (key, public) = key();
         let content = vec![7; 200_000];
@@ -451,7 +565,12 @@ mod tests {
         fs::write(&program, "old").unwrap();
         let load = |source: &str| {
             let found = offer(&load_manifest(source, &public)?, "0.1.0")?;
-            download(source, &found.unwrap().file, &program, &|_| {})
+            download(
+                source,
+                &found.unwrap().file,
+                &beside(&program, ".new"),
+                &|_| {},
+            )
         };
         let new = load(&files(content.clone())).unwrap();
         assert_eq!(fs::read(&new).unwrap(), content);

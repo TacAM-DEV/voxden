@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         return ts3::run();
     }
     log_panics();
+    ts3::take_over_if_asked();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

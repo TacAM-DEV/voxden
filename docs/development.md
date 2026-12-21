@@ -12,6 +12,7 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 ./build-windows.sh         # dist/windows/voxden.exe and voxden-server.exe
 ./build-linux.sh           # dist/linux/voxden and voxden-server
 ./build-installer.sh       # dist/windows/VoxDen-setup.exe (after build-windows.sh), with NSIS
+./test-installer.sh        # installs it silently in Wine (for me, for everyone, update, removal) and checks it
 ./build-streamdeck.sh      # dist/streamdeck/VoxDen.streamDeckPlugin
 ./build-release.sh         # tests, then packs all downloads into dist/release
 ```

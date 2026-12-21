@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 – 2026-12-21
+
+Protocol 8. Works with servers and clients of 0.2 to 0.9; only the client changed.
 
 - **Ctrl and Shift in the server tree on Windows**: picking more users with Ctrl or Shift
   did not work on Windows, because the keys were read from the frame instead of the click.

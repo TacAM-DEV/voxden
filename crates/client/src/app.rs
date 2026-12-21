@@ -88,12 +88,27 @@ pub fn logo() -> egui::IconData {
         .expect("the built-in logo is a valid PNG")
 }
 
+/// How long the second click of a double click may take, as the system says. egui's own 0.3 s
+/// is shorter than the 0.5 s of Windows: a calm double click on a channel then did nothing.
+fn double_click_seconds() -> f64 {
+    #[cfg(windows)]
+    {
+        // SAFETY: no arguments, it only reads a setting.
+        let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        if (100..=5000).contains(&ms) {
+            return f64::from(ms) / 1000.0;
+        }
+    }
+    0.5
+}
+
 impl App {
     pub fn new(ctx: &egui::Context) -> anyhow::Result<Self> {
         let settings = Settings::load();
         theme::install(ctx);
         theme::set_appearance(ctx, settings.appearance);
         theme::ask_desktop(ctx);
+        ctx.options_mut(|o| o.input_options.max_double_click_delay = double_click_seconds());
         let logo = logo();
         let size = [logo.width as usize, logo.height as usize];
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &logo.rgba);

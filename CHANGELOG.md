@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Double click as the system has it:** a double click may take as long as the system allows
+  (0.5 s on Windows by default) instead of 0.3 s, so switching channels with a calm double click
+  no longer does nothing.
 - **Middle click for details:** a click with the middle mouse button on a user opens their
   *Connection details*.
 - **Windows of their own:** Settings, Connection details, Groups and rights, Members and Bans

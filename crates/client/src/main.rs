@@ -21,6 +21,7 @@ mod theme;
 mod tray;
 mod ts3;
 mod update;
+mod window;
 
 use std::{io::Write, process::ExitCode};
 

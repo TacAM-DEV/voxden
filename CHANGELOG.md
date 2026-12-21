@@ -4,6 +4,9 @@
 
 - **Middle click for details:** a click with the middle mouse button on a user opens their
   *Connection details*.
+- **Windows of their own:** Settings, Connection details, Groups and rights, Members and Bans
+  open as separate windows that can be moved, also to another screen. Hiding VoxDen in the tray
+  closes them.
 
 ## 0.7.0 – 2026-12-21
 

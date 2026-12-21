@@ -308,16 +308,25 @@ impl App {
             ctx.input(|i| (i.viewport().close_requested(), i.viewport().minimized));
         if close && self.settings.close_to_tray && !self.tray.quitting() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.tray.hide_window(ctx);
+            self.hide_windows(ctx);
         }
         match minimized {
             Some(true) if self.settings.minimize_to_tray && !self.hidden_minimized => {
                 self.hidden_minimized = true;
-                self.tray.hide_window(ctx);
+                self.hide_windows(ctx);
             }
             Some(false) => self.hidden_minimized = false,
             _ => {}
         }
+    }
+
+    /// Into the tray, together with the windows of their own: a hidden main window draws no
+    /// more, and they would stop with it.
+    fn hide_windows(&mut self, ctx: &egui::Context) {
+        self.show_settings = false;
+        self.admin.close_windows();
+        self.profiles.close_details();
+        self.tray.hide_window(ctx);
     }
 
     fn poll_updates(&mut self, ctx: &egui::Context) {
@@ -1511,15 +1520,10 @@ impl eframe::App for App {
         }
         if self.show_settings {
             let mut open = true;
-            egui::Window::new("Settings")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .default_width(400.0)
-                // The top stays where it is when the content grows.
-                .pivot(Align2::CENTER_TOP)
-                .default_pos(ctx.screen_rect().center_top() + Vec2::new(0.0, 80.0))
-                .show(ctx, |ui| self.settings_panel(ui));
+            let size = Vec2::new(440.0, 640.0);
+            crate::window::show(ctx, "Settings", size, &mut open, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| self.settings_panel(ui));
+            });
             self.show_settings = open;
         }
         if online {

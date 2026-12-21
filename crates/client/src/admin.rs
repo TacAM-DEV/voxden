@@ -580,6 +580,13 @@ impl Admin {
     }
 
     /// Shows what is open. Called once per frame while connected.
+    /// Closes the views that have a window of their own.
+    pub fn close_windows(&mut self) {
+        self.bans = None;
+        self.members = None;
+        self.rights = None;
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
         let answers = std::mem::take(&mut *shared.answers.lock().unwrap());
         for answer in answers {
@@ -881,42 +888,39 @@ impl Admin {
             return;
         };
         let mut open = true;
-        egui::Window::new("Bans")
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                if bans.is_empty() {
-                    ui.label("Nobody is banned.");
-                    return;
-                }
-                let dim = palette(ui).dim;
-                egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
-                    egui::Grid::new("bans")
-                        .num_columns(6)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for title in ["Name", "Banned", "Until", "Reason", "By", ""] {
-                                ui.label(RichText::new(title).color(dim));
+        let size = Vec2::new(560.0, 420.0);
+        crate::window::show(ctx, "Bans", size, &mut open, |ui| {
+            if bans.is_empty() {
+                ui.label("Nobody is banned.");
+                return;
+            }
+            let dim = palette(ui).dim;
+            egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                egui::Grid::new("bans")
+                    .num_columns(6)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for title in ["Name", "Banned", "Until", "Reason", "By", ""] {
+                            ui.label(RichText::new(title).color(dim));
+                        }
+                        ui.end_row();
+                        for ban in bans {
+                            ui.label(&ban.nick);
+                            let short: String = ban.target.chars().take(24).collect();
+                            ui.label(short).on_hover_text(&ban.target);
+                            ui.label(until(ban.until));
+                            ui.label(&ban.reason);
+                            ui.label(&ban.by);
+                            let button = Button::new("Lift");
+                            let may = room.can("b_client_ban_delete");
+                            if ui.add_enabled(may, button).clicked() {
+                                shared.send(ClientMsg::Unban(ban.id));
                             }
                             ui.end_row();
-                            for ban in bans {
-                                ui.label(&ban.nick);
-                                let short: String = ban.target.chars().take(24).collect();
-                                ui.label(short).on_hover_text(&ban.target);
-                                ui.label(until(ban.until));
-                                ui.label(&ban.reason);
-                                ui.label(&ban.by);
-                                let button = Button::new("Lift");
-                                let may = room.can("b_client_ban_delete");
-                                if ui.add_enabled(may, button).clicked() {
-                                    shared.send(ClientMsg::Unban(ban.id));
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
+                        }
+                    });
             });
+        });
         if !open {
             self.bans = None;
         }
@@ -938,95 +942,94 @@ impl Admin {
         let server_groups: Vec<&Group> = groups(room, GroupKind::Server)
             .filter(|g| !g.default)
             .collect();
-        egui::Window::new("Members")
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(520.0)
-            .show(ctx, |ui| {
-                let dim = palette(ui).dim;
-                ui.label(
-                    "Everybody with a group or rights of their own, also while away. Lost \
+        let size = Vec2::new(600.0, 460.0);
+        crate::window::show(ctx, "Members", size, &mut open, |ui| {
+            let dim = palette(ui).dim;
+            ui.label(
+                "Everybody with a group or rights of their own, also while away. Lost \
                      their identity? Their key brings all their groups to a new one.",
-                );
-                if ui.button("Refresh").clicked() {
-                    shared.send(ClientMsg::GetMembers);
-                }
-                if members.is_empty() {
-                    ui.label("Nobody has a group yet.");
-                    return;
-                }
-                egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
-                    egui::Grid::new("members")
-                        .num_columns(6)
-                        .striped(true)
-                        .show(ui, |ui| {
-                            for title in ["Name", "Groups", "", "", "", ""] {
-                                ui.label(RichText::new(title).color(dim));
+            );
+            if ui.button("Refresh").clicked() {
+                shared.send(ClientMsg::GetMembers);
+            }
+            if members.is_empty() {
+                ui.label("Nobody has a group yet.");
+                return;
+            }
+            egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
+                egui::Grid::new("members")
+                    .num_columns(6)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for title in ["Name", "Groups", "", "", "", ""] {
+                            ui.label(RichText::new(title).color(dim));
+                        }
+                        ui.end_row();
+                        for member in members {
+                            ui.label(&member.nick);
+                            let names: Vec<&str> = member
+                                .groups
+                                .iter()
+                                .filter_map(|g| room.group(*g))
+                                .map(|g| g.name.as_str())
+                                .collect();
+                            let shown = ui
+                                .horizontal(|ui| {
+                                    ui.set_min_width(*groups_width);
+                                    ui.label(names.join(", "));
+                                })
+                                .response;
+                            *groups_width = groups_width.max(shown.rect.width());
+                            let state = if member.online {
+                                "connected"
+                            } else if member.waiting {
+                                "waits for their key"
+                            } else {
+                                ""
+                            };
+                            ui.label(RichText::new(state).color(dim));
+                            let button = Button::new("Key…");
+                            let response = ui
+                                .add_enabled(!member.online, button)
+                                .on_hover_text(
+                                    "A one-time key that gives its user everything this member has",
+                                )
+                                .on_disabled_hover_text("Connected: their identity works");
+                            if response.clicked() {
+                                shared.send(ClientMsg::CreateMemberKey(member.person));
+                            }
+                            if may_group {
+                                ui.menu_button("Groups", |ui| {
+                                    for group in &server_groups {
+                                        let mut is = member.groups.contains(&group.id);
+                                        if ui.checkbox(&mut is, &group.name).changed() {
+                                            shared.send(ClientMsg::SetMemberGroup {
+                                                person: member.person,
+                                                group: group.id,
+                                                member: is,
+                                            });
+                                        }
+                                    }
+                                });
+                            } else {
+                                ui.label("");
+                            }
+                            let button = Button::new("Ban…");
+                            let response = ui
+                                .add_enabled(may_ban && !member.waiting, button)
+                                .on_disabled_hover_text(if member.waiting {
+                                    "Has no identity yet, so there is nothing to ban"
+                                } else {
+                                    "You may not ban"
+                                });
+                            if response.clicked() {
+                                ban = Some((member.person, member.nick.clone()));
                             }
                             ui.end_row();
-                            for member in members {
-                                ui.label(&member.nick);
-                                let names: Vec<&str> = member
-                                    .groups
-                                    .iter()
-                                    .filter_map(|g| room.group(*g))
-                                    .map(|g| g.name.as_str())
-                                    .collect();
-                                let shown = ui
-                                    .horizontal(|ui| {
-                                        ui.set_min_width(*groups_width);
-                                        ui.label(names.join(", "));
-                                    })
-                                    .response;
-                                *groups_width = groups_width.max(shown.rect.width());
-                                let state = if member.online {
-                                    "connected"
-                                } else if member.waiting {
-                                    "waits for their key"
-                                } else {
-                                    ""
-                                };
-                                ui.label(RichText::new(state).color(dim));
-                                let button = Button::new("Key…");
-                                let response = ui
-                                    .add_enabled(!member.online, button)
-                                    .on_hover_text("A one-time key that gives its user everything this member has")
-                                    .on_disabled_hover_text("Connected: their identity works");
-                                if response.clicked() {
-                                    shared.send(ClientMsg::CreateMemberKey(member.person));
-                                }
-                                if may_group {
-                                    ui.menu_button("Groups", |ui| {
-                                        for group in &server_groups {
-                                            let mut is = member.groups.contains(&group.id);
-                                            if ui.checkbox(&mut is, &group.name).changed() {
-                                                shared.send(ClientMsg::SetMemberGroup {
-                                                    person: member.person,
-                                                    group: group.id,
-                                                    member: is,
-                                                });
-                                            }
-                                        }
-                                    });
-                                } else {
-                                    ui.label("");
-                                }
-                                let button = Button::new("Ban…");
-                                let response = ui
-                                    .add_enabled(may_ban && !member.waiting, button)
-                                    .on_disabled_hover_text(if member.waiting {
-                                        "Has no identity yet, so there is nothing to ban"
-                                    } else {
-                                        "You may not ban"
-                                    });
-                                if response.clicked() {
-                                    ban = Some((member.person, member.nick.clone()));
-                                }
-                                ui.end_row();
-                            }
-                        });
-                });
+                        }
+                    });
             });
+        });
         if let Some((person, nick)) = ban {
             self.dialog = Some(Dialog::Ban {
                 target: BanTarget::Member(person),
@@ -1055,65 +1058,56 @@ impl Admin {
             return;
         }
         let mut open = true;
-        let screen = ctx.screen_rect();
-        let size = (screen.size() - Vec2::new(70.0, 130.0)).min(Vec2::new(720.0, 460.0));
+        let size = Vec2::new(760.0, 500.0);
         let mut chosen = None;
         let mut new_dialog = None;
-        egui::Window::new("Groups and rights")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(screen.center())
-            .show(ctx, |ui| {
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                ui.horizontal_top(|ui| {
-                    let groups_list = egui::ScrollArea::vertical().id_salt("groups");
-                    let down = egui::Layout::top_down(egui::Align::Min);
-                    ui.allocate_ui_with_layout(Vec2::new(150.0, size.y), down, |ui| {
-                        groups_list.auto_shrink(false).show(ui, |ui| {
-                            for (kind, title, right) in [
-                                (
-                                    GroupKind::Server,
-                                    "Server groups",
-                                    "b_virtualserver_servergroup_create",
-                                ),
-                                (
-                                    GroupKind::Channel,
-                                    "Channel groups",
-                                    "b_virtualserver_channelgroup_create",
-                                ),
-                            ] {
-                                ui.label(RichText::new(title).color(palette(ui).dim));
-                                for group in groups(room, kind) {
-                                    let target = RightsOf::Group(group.id);
-                                    let is_open = window.target == target;
-                                    if ui.selectable_label(is_open, &group.name).clicked()
-                                        && !is_open
-                                    {
-                                        chosen = Some(target);
-                                    }
+        crate::window::show(ctx, "Groups and rights", size, &mut open, |ui| {
+            // As big as the user makes the window.
+            let size = ui.available_size();
+            ui.horizontal_top(|ui| {
+                let groups_list = egui::ScrollArea::vertical().id_salt("groups");
+                let down = egui::Layout::top_down(egui::Align::Min);
+                ui.allocate_ui_with_layout(Vec2::new(150.0, size.y), down, |ui| {
+                    groups_list.auto_shrink(false).show(ui, |ui| {
+                        for (kind, title, right) in [
+                            (
+                                GroupKind::Server,
+                                "Server groups",
+                                "b_virtualserver_servergroup_create",
+                            ),
+                            (
+                                GroupKind::Channel,
+                                "Channel groups",
+                                "b_virtualserver_channelgroup_create",
+                            ),
+                        ] {
+                            ui.label(RichText::new(title).color(palette(ui).dim));
+                            for group in groups(room, kind) {
+                                let target = RightsOf::Group(group.id);
+                                let is_open = window.target == target;
+                                if ui.selectable_label(is_open, &group.name).clicked() && !is_open {
+                                    chosen = Some(target);
                                 }
-                                if room.can(right) && ui.small_button("New…").clicked() {
-                                    new_dialog = Some(Dialog::NewGroup {
-                                        kind,
-                                        name: String::new(),
-                                        like: None,
-                                    });
-                                }
-                                ui.add_space(8.0);
                             }
-                        });
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        if let Some(dialog) = window.show(ui, shared, room) {
-                            new_dialog = Some(dialog);
+                            if room.can(right) && ui.small_button("New…").clicked() {
+                                new_dialog = Some(Dialog::NewGroup {
+                                    kind,
+                                    name: String::new(),
+                                    like: None,
+                                });
+                            }
+                            ui.add_space(8.0);
                         }
                     });
                 });
+                ui.separator();
+                ui.vertical(|ui| {
+                    if let Some(dialog) = window.show(ui, shared, room) {
+                        new_dialog = Some(dialog);
+                    }
+                });
             });
+        });
         if let Some(target) = chosen {
             self.open_rights(shared, target, String::new());
         }

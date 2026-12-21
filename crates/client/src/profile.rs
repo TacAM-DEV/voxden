@@ -243,6 +243,11 @@ impl Profiles {
         self.details = Some(id);
     }
 
+    /// Closes the details, which have a window of their own.
+    pub fn close_details(&mut self) {
+        self.details = None;
+    }
+
     /// A picture was dropped onto the window.
     pub fn take_file(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.open_mine();
@@ -352,69 +357,68 @@ impl Profiles {
         };
         let mut open = true;
         // The same window for everybody, so it stays where the user put it.
-        window("Connection details", ctx)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_width(340.0);
-                ui.label(RichText::new(&user.nick).strong());
-                let Some((stats, speed)) = watch(shared, user.id) else {
-                    ui.label("Waiting for the server…");
-                    return;
-                };
-                let mut rows = vec![
-                    ("Version", about(room, user.id)),
-                    ("Connected for", duration(stats.connected_seconds)),
-                    ("Idle for", duration(stats.idle_seconds)),
-                    ("Ping", format!("{} ms", stats.ping_ms)),
-                ];
-                if let Some(address) = &stats.address {
-                    rows.push(("IP address", address.clone()));
-                }
-                let dim = palette(ui).dim;
-                egui::Grid::new("details")
-                    .spacing([16.0, 6.0])
-                    .show(ui, |ui| {
-                        for (name, value) in rows {
-                            ui.label(RichText::new(name).color(dim));
-                            ui.label(value);
-                            ui.end_row();
-                        }
-                    });
-                ui.separator();
-                let ways = [stats.from_user, stats.to_user];
-                let speed = speed.map(|s| s.map(|s| format!("{}/s", bytes(s))));
-                let rows = [
-                    (
-                        "Packet loss",
-                        ways.map(|t| format!("{:.2} %", f64::from(t.loss) / 100.0)),
-                    ),
-                    ("Packets", ways.map(|t| t.packets.to_string())),
-                    ("Data", ways.map(|t| bytes(t.bytes))),
-                    ("Right now", speed.unwrap_or_default()),
-                ];
-                egui::Grid::new("traffic")
-                    .spacing([16.0, 6.0])
-                    .min_col_width(90.0)
-                    .show(ui, |ui| {
-                        ui.label("");
-                        ui.label(RichText::new("From the user").color(dim));
-                        ui.label(RichText::new("To the user").color(dim));
+        let size = Vec2::new(380.0, 470.0);
+        crate::window::show(ctx, "Connection details", size, &mut open, |ui| {
+            ui.set_width(340.0);
+            ui.label(RichText::new(&user.nick).strong());
+            let Some((stats, speed)) = watch(shared, user.id) else {
+                ui.label("Waiting for the server…");
+                return;
+            };
+            let mut rows = vec![
+                ("Version", about(room, user.id)),
+                ("Connected for", duration(stats.connected_seconds)),
+                ("Idle for", duration(stats.idle_seconds)),
+                ("Ping", format!("{} ms", stats.ping_ms)),
+            ];
+            if let Some(address) = &stats.address {
+                rows.push(("IP address", address.clone()));
+            }
+            let dim = palette(ui).dim;
+            egui::Grid::new("details")
+                .spacing([16.0, 6.0])
+                .show(ui, |ui| {
+                    for (name, value) in rows {
+                        ui.label(RichText::new(name).color(dim));
+                        ui.label(value);
                         ui.end_row();
-                        for (name, values) in rows {
-                            ui.label(RichText::new(name).color(dim));
-                            for value in values {
-                                ui.label(value);
-                            }
-                            ui.end_row();
+                    }
+                });
+            ui.separator();
+            let ways = [stats.from_user, stats.to_user];
+            let speed = speed.map(|s| s.map(|s| format!("{}/s", bytes(s))));
+            let rows = [
+                (
+                    "Packet loss",
+                    ways.map(|t| format!("{:.2} %", f64::from(t.loss) / 100.0)),
+                ),
+                ("Packets", ways.map(|t| t.packets.to_string())),
+                ("Data", ways.map(|t| bytes(t.bytes))),
+                ("Right now", speed.unwrap_or_default()),
+            ];
+            egui::Grid::new("traffic")
+                .spacing([16.0, 6.0])
+                .min_col_width(90.0)
+                .show(ui, |ui| {
+                    ui.label("");
+                    ui.label(RichText::new("From the user").color(dim));
+                    ui.label(RichText::new("To the user").color(dim));
+                    ui.end_row();
+                    for (name, values) in rows {
+                        ui.label(RichText::new(name).color(dim));
+                        for value in values {
+                            ui.label(value);
                         }
-                    });
-                ui.separator();
-                let samples = {
-                    let inbox = shared.inbox.lock().unwrap();
-                    inbox.history.get(&user.id).map(History::samples)
-                };
-                crate::graph::show(ui, &samples.unwrap_or_default());
-            });
+                        ui.end_row();
+                    }
+                });
+            ui.separator();
+            let samples = {
+                let inbox = shared.inbox.lock().unwrap();
+                inbox.history.get(&user.id).map(History::samples)
+            };
+            crate::graph::show(ui, &samples.unwrap_or_default());
+        });
         if !open {
             self.details = None;
         }

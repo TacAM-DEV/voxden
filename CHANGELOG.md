@@ -8,6 +8,8 @@
 - **Block a user for yourself:** right-click a user and *Block*. You no longer hear them or see
   their messages and pokes; nobody else notices, not even the server. *Settings > General*
   lists the blocked users to unblock them.
+- **Windows shows the right version under *Apps*** after VoxDen, installed only for you, has
+  updated itself; before, it kept the version first installed.
 
 ## 0.6.0 – 2026-12-21
 

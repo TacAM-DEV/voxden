@@ -23,6 +23,30 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   check "program in AppData" "[ -f \"$me/Programs/VoxDen/voxden.exe\" ]"
   check "key in HKCU" "[ -n \"\$(value HKCU InstallLocation)\" ]"
   check "uninstall without /ALLUSERS" "value HKCU UninstallString | grep -vq ALLUSERS"
+
+  echo "== update for me, as the client replaces itself"
+  # The client renews the version under Apps at its start; a copy elsewhere leaves it alone.
+  version=$(value HKCU DisplayVersion)
+  # The client writes remote.json just before it looks at the version: wait for it, then a
+  # little longer. One X server for all starts; the wineserver that "reg query" left running
+  # has no display, so it is ended first.
+  cfg="${me%/Local}/Roaming/VoxDen"
+  Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
+  start() {
+    rm -f "$cfg/remote.json"
+    wineserver -k || true; wineserver -w
+    DISPLAY=:7 wine "$1" >/dev/null 2>&1 &
+    for _ in $(seq 120); do [ -f "$cfg/remote.json" ] && break; sleep 1; done
+    sleep 5; wineserver -k || true; wait $! || true
+  }
+  mkdir -p "$c/Portable"
+  cp "$me/Programs/VoxDen/voxden.exe" "$c/Portable/voxden.exe"
+  wine reg add "HKCU\\$key" /v DisplayVersion /d 0.1.0 /f /reg:64 >/dev/null 2>&1
+  start "C:\\Portable\\voxden.exe"
+  check "a copy elsewhere changes nothing" "[ \"\$(value HKCU DisplayVersion)\" = 0.1.0 ]"
+  start "$me/Programs/VoxDen/voxden.exe"
+  check "version $version under Apps" "[ \"\$(value HKCU DisplayVersion)\" = \"$version\" ]"
+
   run "$me/Programs/VoxDen/uninstall.exe" /S
   check "removed" "[ ! -e \"$me/Programs/VoxDen/voxden.exe\" ] && [ -z \"\$(value HKCU InstallLocation)\" ]"
 

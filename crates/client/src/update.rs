@@ -89,7 +89,10 @@ impl Updater {
     pub fn new(ctx: egui::Context) -> Self {
         let program = std::env::current_exe().ok();
         if let Some(program) = program.clone() {
-            std::thread::spawn(move || clean_up(&program));
+            std::thread::spawn(move || {
+                clean_up(&program);
+                show_version_in_apps(&program);
+            });
         }
         Self {
             state: Arc::default(),
@@ -428,6 +431,79 @@ fn clean_up(program: &Path) {
     }
 }
 
+/// The entry of a VoxDen installed only for this user, under HKEY_CURRENT_USER. The setup
+/// writes it; one installed for everyone has its entry under HKEY_LOCAL_MACHINE, which the
+/// setup renews on every update.
+#[cfg(windows)]
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\VoxDen";
+
+/// A VoxDen installed only for this user replaces itself on an update, so Windows would
+/// still show the version the setup wrote under *Settings > Apps*: renew it there.
+#[cfg(windows)]
+fn show_version_in_apps(program: &Path) {
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+    };
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let key = wide(UNINSTALL_KEY);
+    let read = |name: &str| -> Option<String> {
+        let name = wide(name);
+        let mut buffer = [0u16; 1024];
+        let mut size = size_of_val(&buffer) as u32;
+        // SAFETY: the strings end with zeros; the buffer and its size in bytes match.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        (status == 0).then(|| {
+            let text = &buffer[..size as usize / 2];
+            String::from_utf16_lossy(text).trim_end_matches('\0').to_string()
+        })
+    };
+    let (Some(location), Some(folder)) = (read("InstallLocation"), program.parent()) else {
+        return;
+    };
+    let shown = read("DisplayVersion");
+    if !needs_version_in_apps(&location, &folder.to_string_lossy(), shown.as_deref()) {
+        return;
+    }
+    let (name, value) = (wide("DisplayVersion"), wide(VERSION));
+    // SAFETY: as above; the size is that of the value in bytes, with its zero.
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * 2) as u32,
+        )
+    };
+    if status != 0 {
+        crate::logfile::problem(&format!(
+            "Could not show version {VERSION} under Apps: error {status}"
+        ));
+    }
+}
+
+#[cfg(not(windows))]
+fn show_version_in_apps(_program: &Path) {}
+
+/// Whether the entry the setup wrote belongs to the program in `folder` and shows another
+/// version. Windows paths: case and a closing backslash do not count.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn needs_version_in_apps(location: &str, folder: &str, shown: Option<&str>) -> bool {
+    let plain = |path: &str| path.trim_end_matches(['\\', '/']).to_lowercase();
+    !location.is_empty() && plain(location) == plain(folder) && shown != Some(VERSION)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,6 +584,18 @@ mod tests {
                 .len(),
             32
         );
+    }
+
+    #[test]
+    fn the_version_under_apps_is_renewed_for_this_program_only() {
+        let folder = r"C:\Users\me\AppData\Local\VoxDen";
+        let old = Some("0.1.0");
+        assert!(needs_version_in_apps(folder, folder, old));
+        assert!(needs_version_in_apps(folder, folder, None));
+        assert!(needs_version_in_apps(r"c:\users\me\appdata\local\voxden\", folder, old));
+        assert!(!needs_version_in_apps(folder, folder, Some(VERSION)));
+        assert!(!needs_version_in_apps(r"D:\Portable\VoxDen", folder, old));
+        assert!(!needs_version_in_apps("", folder, old));
     }
 
     #[test]

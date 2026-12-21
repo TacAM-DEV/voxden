@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 6;
+pub const PROTOCOL: u8 = 7;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -280,6 +280,21 @@ pub enum ClientMsg {
     /// A one-time key that gives its user everything this member has, for somebody who lost
     /// their identity. The member's old identity no longer counts once it is used.
     CreateMemberKey(i64),
+    // Since protocol 7.
+    /// Puts a member of *Server > Members* into a server group or takes them out, also
+    /// while they are away. The server answers with the new list.
+    SetMemberGroup {
+        person: i64,
+        group: GroupId,
+        member: bool,
+    },
+    /// Bans a member by their identity, also while they are away.
+    BanMember {
+        person: i64,
+        /// 0 = for ever.
+        seconds: u32,
+        reason: String,
+    },
 }
 
 impl ClientMsg {
@@ -293,6 +308,7 @@ impl ClientMsg {
             | Self::DeleteAvatar(_)
             | Self::GetStats(_) => 4,
             Self::GetMembers | Self::CreateMemberKey(_) => 5,
+            Self::SetMemberGroup { .. } | Self::BanMember { .. } => 7,
             _ => 2,
         }
     }

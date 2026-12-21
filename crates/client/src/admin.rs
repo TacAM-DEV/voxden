@@ -28,6 +28,13 @@ const BAN_TIMES: &[(u32, &str)] = &[
     (0, "for ever"),
 ];
 
+/// Somebody connected, or a member of *Server > Members* who may be away.
+#[derive(Clone, Copy)]
+enum BanTarget {
+    User(UserId),
+    Member(i64),
+}
+
 enum Dialog {
     Poke {
         user: UserId,
@@ -47,7 +54,7 @@ enum Dialog {
         reason: String,
     },
     Ban {
-        user: UserId,
+        target: BanTarget,
         nick: String,
         seconds: u32,
         address: bool,
@@ -539,7 +546,7 @@ impl Admin {
         }
         if item(!me && room.can("b_client_ban_create"), "Ban…") {
             self.dialog = Some(Dialog::Ban {
-                user: user.id,
+                target: BanTarget::User(user.id),
                 nick: user.nick.clone(),
                 seconds: BAN_TIMES[1].0,
                 address: false,
@@ -693,7 +700,7 @@ impl Admin {
                     }
                 }
                 Dialog::Ban {
-                    user,
+                    target,
                     nick,
                     seconds,
                     address,
@@ -712,16 +719,31 @@ impl Admin {
                             ui.radio_value(seconds, *value, *text);
                         }
                     });
-                    ui.checkbox(address, "Also ban the IP address");
-                    let hint = "Anybody can make a new identity. The address stops that, but \
-                        also others in the same house, and it can change.";
+                    let hint = match target {
+                        BanTarget::User(_) => {
+                            ui.checkbox(address, "Also ban the IP address");
+                            "Anybody can make a new identity. The address stops that, but \
+                             also others in the same house, and it can change."
+                        }
+                        // The server only knows the address of those who are connected.
+                        BanTarget::Member(_) => {
+                            "Bans their identity. If they are connected, they have to leave."
+                        }
+                    };
                     ui.label(RichText::new(hint).small().color(palette(ui).dim));
                     if buttons(ui, "Ban", true) {
-                        send = Some(ClientMsg::Ban {
-                            user: *user,
-                            seconds: *seconds,
-                            address: *address,
-                            reason: reason.clone(),
+                        send = Some(match *target {
+                            BanTarget::User(user) => ClientMsg::Ban {
+                                user,
+                                seconds: *seconds,
+                                address: *address,
+                                reason: reason.clone(),
+                            },
+                            BanTarget::Member(person) => ClientMsg::BanMember {
+                                person,
+                                seconds: *seconds,
+                                reason: reason.clone(),
+                            },
                         });
                     }
                 }
@@ -902,6 +924,15 @@ impl Admin {
             return;
         };
         let mut open = true;
+        let mut ban = None;
+        // Older servers can only make keys.
+        let changes = room.has_member_changes();
+        let may_group = changes
+            && (room.can("i_group_member_add_power") || room.can("i_group_member_remove_power"));
+        let may_ban = changes && room.can("b_client_ban_create");
+        let server_groups: Vec<&Group> = groups(room, GroupKind::Server)
+            .filter(|g| !g.default)
+            .collect();
         egui::Window::new("Members")
             .open(&mut open)
             .collapsible(false)
@@ -921,10 +952,10 @@ impl Admin {
                 }
                 egui::ScrollArea::both().max_height(360.0).show(ui, |ui| {
                     egui::Grid::new("members")
-                        .num_columns(4)
+                        .num_columns(6)
                         .striped(true)
                         .show(ui, |ui| {
-                            for title in ["Name", "Groups", "", ""] {
+                            for title in ["Name", "Groups", "", "", "", ""] {
                                 ui.label(RichText::new(title).color(dim));
                             }
                             ui.end_row();
@@ -953,11 +984,47 @@ impl Admin {
                                 if response.clicked() {
                                     shared.send(ClientMsg::CreateMemberKey(member.person));
                                 }
+                                if may_group {
+                                    ui.menu_button("Groups", |ui| {
+                                        for group in &server_groups {
+                                            let mut is = member.groups.contains(&group.id);
+                                            if ui.checkbox(&mut is, &group.name).changed() {
+                                                shared.send(ClientMsg::SetMemberGroup {
+                                                    person: member.person,
+                                                    group: group.id,
+                                                    member: is,
+                                                });
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    ui.label("");
+                                }
+                                let button = Button::new("Ban…");
+                                let response = ui
+                                    .add_enabled(may_ban && !member.waiting, button)
+                                    .on_disabled_hover_text(if member.waiting {
+                                        "Has no identity yet, so there is nothing to ban"
+                                    } else {
+                                        "You may not ban"
+                                    });
+                                if response.clicked() {
+                                    ban = Some((member.person, member.nick.clone()));
+                                }
                                 ui.end_row();
                             }
                         });
                 });
             });
+        if let Some((person, nick)) = ban {
+            self.dialog = Some(Dialog::Ban {
+                target: BanTarget::Member(person),
+                nick,
+                seconds: BAN_TIMES[1].0,
+                address: false,
+                reason: String::new(),
+            });
+        }
         if !open {
             self.members = None;
         }

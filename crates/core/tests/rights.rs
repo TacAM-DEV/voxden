@@ -1119,3 +1119,135 @@ async fn a_member_key_gives_no_more_than_its_maker_could() {
     ann.send(ClientMsg::CreateMemberKey(gone));
     assert!(ann.refused().await.contains("right"));
 }
+
+#[tokio::test]
+async fn groups_and_bans_of_members_who_are_away() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let ann = server.join("Ann").await;
+    let members = admin.group("Member", GroupKind::Server);
+    let admins = admin.group("Admin", GroupKind::Server);
+    admin.send(ClientMsg::SetMember {
+        uid: ann.options.identity.uid().clone(),
+        group: members,
+        channel: 0,
+        member: true,
+    });
+    let ann_id = ann.id();
+    admin
+        .until("Ann a member", |r, _| {
+            r.users
+                .iter()
+                .any(|u| u.id == ann_id && u.groups == [members])
+        })
+        .await;
+    let identity = ann.options.identity.clone();
+    ann.session.disconnect();
+    drop(ann);
+    admin
+        .until("Ann gone", |r, _| !r.users.iter().any(|u| u.id == ann_id))
+        .await;
+    let person = members_of(&mut admin)
+        .await
+        .into_iter()
+        .find(|m| m.nick == "Ann")
+        .unwrap()
+        .person;
+    let groups_of_ann = |list: &[voxden_proto::Member]| {
+        list.iter()
+            .find(|m| m.nick == "Ann")
+            .unwrap()
+            .groups
+            .clone()
+    };
+
+    // Guests can neither change her groups nor ban her.
+    let mut bob = server.join("Bob").await;
+    bob.send(ClientMsg::SetMemberGroup {
+        person,
+        group: admins,
+        member: true,
+    });
+    bob.refused().await;
+    bob.send(ClientMsg::BanMember {
+        person,
+        seconds: 0,
+        reason: String::new(),
+    });
+    bob.refused().await;
+
+    // The admin can, and gets the new list back.
+    admin.send(ClientMsg::SetMemberGroup {
+        person,
+        group: admins,
+        member: true,
+    });
+    let changed = admin.until(
+        "the new list",
+        |_, m| matches!(m, ServerMsg::Members(list) if list.iter().any(|m| m.groups.len() == 2)),
+    );
+    let ServerMsg::Members(list) = changed.await else {
+        unreachable!()
+    };
+    assert_eq!(groups_of_ann(&list), [members, admins]);
+
+    // Admins ignore bans, so banning her now would do nothing.
+    admin.send(ClientMsg::BanMember {
+        person,
+        seconds: 0,
+        reason: String::new(),
+    });
+    assert!(admin.refused().await.contains("despite bans"));
+    admin.send(ClientMsg::SetMemberGroup {
+        person,
+        group: admins,
+        member: false,
+    });
+    let changed = admin.until("the new list", |_, m| {
+        matches!(m, ServerMsg::Members(list) if list.iter().any(|m| m.nick == "Ann" && m.groups.len() == 1))
+    });
+    let ServerMsg::Members(list) = changed.await else {
+        unreachable!()
+    };
+    assert_eq!(groups_of_ann(&list), [members]);
+
+    // Channel groups belong to a channel and are not changed here.
+    let channel_group = admin.group("Guest", GroupKind::Channel);
+    admin.send(ClientMsg::SetMemberGroup {
+        person,
+        group: channel_group,
+        member: true,
+    });
+    assert!(admin.refused().await.contains("server groups"));
+
+    admin.send(ClientMsg::BanMember {
+        person,
+        seconds: 0,
+        reason: "spam".into(),
+    });
+    let after = admin
+        .until("the answer to the ban", |_, m| {
+            matches!(m, ServerMsg::Members(_) | ServerMsg::Notice { .. })
+        })
+        .await;
+    assert!(matches!(after, ServerMsg::Members(_)), "{after:?}");
+    let again = server.try_join("Ann", "", identity).await;
+    assert!(matches!(
+        again.map(|_| ()),
+        Err(ConnectError::Rejected(RejectReason::Banned(text))) if text == ": spam"
+    ));
+
+    // Nobody bans themselves by mistake.
+    let own = members_of(&mut admin)
+        .await
+        .into_iter()
+        .find(|m| m.nick == "Admin")
+        .unwrap()
+        .person;
+    admin.send(ClientMsg::BanMember {
+        person: own,
+        seconds: 0,
+        reason: String::new(),
+    });
+    assert!(admin.refused().await.contains("you"));
+}

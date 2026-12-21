@@ -41,6 +41,11 @@ impl Room {
         self.protocol >= 5
     }
 
+    /// Groups and bans of members who are away.
+    pub fn has_member_changes(&self) -> bool {
+        self.protocol >= 7
+    }
+
     pub fn me(&self) -> Option<&User> {
         self.users.iter().find(|u| u.id == self.my_id)
     }

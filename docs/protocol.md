@@ -27,7 +27,7 @@ sequenceDiagram
     Note left of C: fingerprint known?<br/>if not, the user is asked
     C->>S: client certificate = the identity
     Note right of S: uid = SHA-256 of the public key
-    Note over C,S: ALPN picks the newest protocol<br/>both know (voxden/6 … voxden/2)
+    Note over C,S: ALPN picks the newest protocol<br/>both know (voxden/7 … voxden/2)
     C->>S: Hello: nickname, server password
     alt accepted
         S-->>C: Welcome: your id, channels, groups, users, your rights
@@ -100,7 +100,7 @@ is quiet for 15 s is gone.
 
 ## Versions
 
-Both sides offer their protocols in the TLS handshake (ALPN, `voxden/6` down to `voxden/2`), and
+Both sides offer their protocols in the TLS handshake (ALPN, `voxden/7` down to `voxden/2`), and
 the newest one both know is used. A message that a released protocol already has never
 changes, and `crates/proto/tests/old_protocols.rs` checks that. New messages are added at the
 end and raise the number. The server sends nothing to an older client that it would not

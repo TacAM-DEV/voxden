@@ -33,7 +33,13 @@ right with its number, skip, negate and grant. You only see what you may do.
 away, and makes a one-time key for one of them: for somebody who lost their identity, the key
 gives a new identity all their groups and rights. It needs the right to make keys
 (`b_virtualserver_token_add`), and a key never gives more than its maker could give by hand.
-Changing the groups of members who are away is not possible in the client yet.
+There you also change their server groups (*Groups*) and ban them (*Ban…*), also while they
+are away, with the same rights as for somebody connected. A ban there holds their identity
+only, as the server knows the address only while they are connected; members whose groups
+ignore bans cannot be banned, as the ban would do nothing. Both need a server of VoxDen 0.7 or
+newer.
+
+![Server > Members with the groups of a member who is away](images/members.png)
 
 ## Rights for single features
 

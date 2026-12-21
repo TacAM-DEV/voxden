@@ -10,6 +10,9 @@
   lists the blocked users to unblock them.
 - **Windows shows the right version under *Apps*** after VoxDen, installed only for you, has
   updated itself; before, it kept the version first installed.
+- **Change and ban members who are away:** *Server > Members* now changes the server groups
+  of every member and bans them, also while they are not connected, with the same rights as
+  for somebody connected (protocol 7; older servers only make keys there).
 - **Bookmarks:** *Connection > Bookmarks* connects to a server with one click and adds the
   current one; the connect window lists them too. Server passwords are not stored.
 - **Connection quality over time:** *Connection details…* shows small graphs of ping and packet

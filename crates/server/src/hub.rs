@@ -613,10 +613,12 @@ impl State {
     }
 
     /// Whether somebody may put `target` into this group or take them out.
+    /// `target` is `None` for a member taken over from TeamSpeak 3 who has no identity yet.
     fn may_set_member(
         &self,
         id: UserId,
-        target: &Uid,
+        target: Option<&Uid>,
+        person: Option<PersonId>,
         group: GroupId,
         channel: Option<ChannelId>,
         member: bool,
@@ -637,11 +639,11 @@ impl State {
             self.right(id, channel, power),
             rules.needed(On::Group(group), needed),
         )?;
-        if self.user(id)?.uid == *target {
+        if target == Some(&self.user(id)?.uid) {
             return Ok(());
         }
         let needed = "i_client_needed_permission_modify_power";
-        let needed = rules.of(self.store.person(target), channel, needed);
+        let needed = rules.of(person, channel, needed);
         let power = self.right(id, channel, "i_client_permission_modify_power");
         // Channel admins have no power over people, but most people ask for none.
         allow(power >= needed)
@@ -908,17 +910,46 @@ impl State {
             // Choosing one channel group ends the one before.
             let old = self.store.rules.channel_group(person, channel);
             if old != group {
-                self.may_set_member(id, &uid, old, at, false)?;
+                self.may_set_member(id, Some(&uid), person, old, at, false)?;
             }
         } else if is_default {
             return Err("everybody without another group is in this one".into());
         }
-        self.may_set_member(id, &uid, group, at, member)?;
+        self.may_set_member(id, Some(&uid), person, group, at, member)?;
         self.store.change(|tx| {
             let person = store::person_for(tx, &uid, &nick)?;
             // Being in the default channel group is the same as having none.
             store::set_member(tx, person, group, at.unwrap_or(0), member && !is_default)
         })?;
+        Ok(())
+    }
+
+    /// A server group of somebody in *Server > Members*, also while they are away.
+    fn set_member_group(
+        &mut self,
+        id: UserId,
+        person: PersonId,
+        group: GroupId,
+        member: bool,
+    ) -> Answer {
+        let found = self.group(group)?;
+        if found.kind != GroupKind::Server {
+            return Err("only server groups can be changed here".into());
+        }
+        let uid = match self.store.people.get(&person) {
+            Some(p) => p.uid.clone(),
+            None => return Err("this member is gone".into()),
+        };
+        if let Some(uid) = uid {
+            return self.set_member(id, uid, group, 0, member);
+        }
+        // Taken over from TeamSpeak 3 and not claimed yet: there is no identity to go by.
+        if found.default {
+            return Err("everybody without another group is in this one".into());
+        }
+        self.may_set_member(id, None, Some(person), group, None, member)?;
+        self.store
+            .change(|tx| store::set_member(tx, person, group, 0, member))?;
         Ok(())
     }
 
@@ -1082,17 +1113,63 @@ impl State {
             "i_client_ban_power",
             "i_client_needed_ban_power",
         )?;
+        self.may_ban_for(id, at, seconds)?;
+        let (user, ip) = {
+            let client = &self.clients[&target];
+            (client.user.clone(), client.ip)
+        };
+        let ip = address.then(|| ip.to_string());
+        self.add_ban(id, &user.uid, ip, &user.nick, reason, seconds)
+    }
+
+    /// Bans a member of *Server > Members* by their identity, also while they are away.
+    fn ban_member(&mut self, id: UserId, person: PersonId, seconds: u32, reason: String) -> Answer {
+        self.has(id, None, "b_client_ban_create")?;
+        let Some(found) = self.store.people.get(&person) else {
+            return Err("this member is gone".into());
+        };
+        let Some(uid) = found.uid.clone() else {
+            return Err("this member has no identity yet, so there is nothing to ban".into());
+        };
+        let nick = found.nick.clone();
+        if uid == self.user(id)?.uid {
+            return Err("that is you".into());
+        }
+        let needed = self
+            .store
+            .rules
+            .of(Some(person), None, "i_client_needed_ban_power");
+        beats(self.right(id, None, "i_client_ban_power"), needed)?;
+        let rules = &self.store.rules;
+        if rules.of(Some(person), None, "b_client_ignore_bans") != 0 {
+            // The ban would be stored and do nothing.
+            return Err("this member's groups let them in despite bans".into());
+        }
+        self.may_ban_for(id, None, seconds)?;
+        self.add_ban(id, &uid, None, &nick, reason, seconds)
+    }
+
+    fn may_ban_for(&self, id: UserId, at: Option<ChannelId>, seconds: u32) -> Answer {
         let longest = self.right(id, at, "i_client_ban_max_bantime");
         if longest != -1 && (seconds == 0 || i64::from(seconds) > i64::from(longest)) {
             return Err(Refusal::Text(format!(
                 "you can ban for {longest} seconds at most"
             )));
         }
+        Ok(())
+    }
+
+    /// Stores the ban and sends away everybody with that identity.
+    fn add_ban(
+        &mut self,
+        id: UserId,
+        uid: &Uid,
+        ip: Option<String>,
+        nick: &str,
+        reason: String,
+        seconds: u32,
+    ) -> Answer {
         let by = self.user(id)?.nick.clone();
-        let (user, ip) = {
-            let client = &self.clients[&target];
-            (client.user.clone(), client.ip)
-        };
         let until = match seconds {
             0 => 0,
             s => now() + u64::from(s),
@@ -1101,19 +1178,12 @@ impl State {
             tx.execute(
                 "INSERT INTO bans (uid, ip, nick, reason, by, until)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                rusqlite::params![
-                    user.uid,
-                    address.then(|| ip.to_string()),
-                    user.nick,
-                    reason,
-                    by,
-                    until as i64
-                ],
+                rusqlite::params![uid, ip, nick, reason, by, until as i64],
             )?;
             Ok(())
         })?;
         // All connections of the same person. Others at the same address may be innocent.
-        let gone = self.clients.values().filter(|c| c.user.uid == user.uid);
+        let gone = self.clients.values().filter(|c| c.user.uid == *uid);
         let gone: Vec<UserId> = gone.map(|c| c.user.id).collect();
         for target in gone {
             let (by, reason) = (by.clone(), reason.clone());
@@ -1259,6 +1329,24 @@ impl State {
             ClientMsg::CreateMemberKey(person) => {
                 self.create_member_key(id, person)?;
                 return Err(Refusal::Done);
+            }
+            ClientMsg::SetMemberGroup {
+                person,
+                group,
+                member,
+            } => {
+                self.set_member_group(id, person, group, member)?;
+                // The window shows the list, which the change does not send by itself.
+                let _ = self.send_members(id);
+            }
+            ClientMsg::BanMember {
+                person,
+                seconds,
+                reason,
+            } => {
+                let reason = clean_line(&reason, MAX_REASON_CHARS);
+                self.ban_member(id, person, seconds, reason)?;
+                let _ = self.send_members(id);
             }
             ClientMsg::KickFromChannel { user, reason } => {
                 self.beats_user(

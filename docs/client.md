@@ -93,7 +93,7 @@ place and the camera. Like in TeamSpeak 3 the picture belongs to one server, whi
 also while you are away. Everybody on the server can see it; select a user to do so.
 
 Select a user to see the version of their client and how long they have been connected.
-Right-click and *Connection details…* shows more:
+Right-click and *Connection details…*, or a click with the middle mouse button, shows more:
 
 <img src="images/details.png" alt="The details of a connection: version, time, ping, packet loss and traffic, and below small graphs of ping and of packet loss over the last minutes" width="820">
 

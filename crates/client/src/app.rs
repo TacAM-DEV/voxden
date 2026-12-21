@@ -542,6 +542,13 @@ impl App {
             let mut chats = self.shared.chats.lock().unwrap();
             chats.open_person(&user.uid, &user.nick);
         }
+        // The middle button opens the details, without the menu.
+        if response.clicked_by(egui::PointerButton::Middle) {
+            self.selection = Selection::User(user.id);
+            if profile::may_see(room, user.id) {
+                self.profiles.open_details(user.id);
+            }
+        }
         let me = user.id == room.my_id;
         response.context_menu(|ui| {
             if !me {

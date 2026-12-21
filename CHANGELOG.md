@@ -11,6 +11,8 @@ Works with servers and clients of 0.2, 0.3 and 0.4.
 - Forged connection attempts no longer take the places of real ones, and one address can only
   have 4 connections at a time that have not logged in yet.
 - The Stream Deck plugin's token is compared in constant time.
+- A server can be reached by the name of a website that runs elsewhere: the client looks for
+  an SRV record `_voxden._udp.NAME` when the address has no port ([how](docs/server.md#a-name-for-your-server)).
 
 ## 0.4.0 – 2026-12-20
 

@@ -5,6 +5,7 @@
 - [Download or Docker](#download-or-docker)
 - [The first admin](#the-first-admin)
 - [Configuration](#configuration)
+- [A name for your server](#a-name-for-your-server)
 - [Before you open the port](#before-you-open-the-port)
 - [Updates](#updates)
 
@@ -60,6 +61,21 @@ docker compose cp voxden:/data/voxden-server.toml .
 # edit it, then
 docker compose cp voxden-server.toml voxden:/data/ && docker compose restart
 ```
+
+## A name for your server
+
+Users can connect with a name instead of the IP address. If the name of your website is taken
+by another server, an SRV record lets users type it anyway, as `_ts3._udp` does for TeamSpeak:
+
+| Type | Name | Value |
+| --- | --- | --- |
+| A | `voice.example.org` | the IPv4 address of the VoxDen server |
+| AAAA | `voice.example.org` | its IPv6 address, if it has one |
+| SRV | `_voxden._udp.example.org` | priority `0`, weight `5`, port `9990`, target `voice.example.org` |
+
+Then `example.org` connects to `voice.example.org:9990`, and `voice.example.org` works as well.
+The client only looks for the SRV record when the address has no port. In Cloudflare, set the
+A and AAAA records to *DNS only*: its proxy does not forward UDP.
 
 ## Before you open the port
 

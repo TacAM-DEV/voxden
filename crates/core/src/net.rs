@@ -156,7 +156,11 @@ async fn connect_inner(
     options: &ConnectOptions,
     newest: u8,
 ) -> Result<(Session, Room, mpsc::Receiver<Event>), ConnectError> {
-    let address = with_default_port(&options.address);
+    let address = match srv_name(&options.address) {
+        Some(name) => look_up_srv(&name).await,
+        None => None,
+    }
+    .unwrap_or_else(|| with_default_port(&options.address));
     let addr = resolve(&address).await?;
 
     let pin = Arc::new(PinVerifier {
@@ -279,6 +283,57 @@ async fn connect_inner(
     Ok((session, room, receiver))
 }
 
+/// How long the client waits for an SRV record before it tries the name itself.
+const SRV_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// For a name without a port, the SRV record that can point to the real server, as
+/// `_ts3._udp` does for TeamSpeak: `example.org` → `_voxden._udp.example.org`.
+fn srv_name(address: &str) -> Option<String> {
+    let a = address.trim().trim_end_matches('.');
+    let is_name = !a.is_empty()
+        && !a.contains(':')
+        && !a.contains('[')
+        && a.parse::<std::net::IpAddr>().is_err()
+        && a.contains('.');
+    is_name.then(|| format!("_voxden._udp.{a}."))
+}
+
+/// The record to use: the lowest priority, of those the highest weight.
+fn best_srv(records: impl IntoIterator<Item = (u16, u16, u16, String)>) -> Option<String> {
+    let (_, _, port, target) = records
+        .into_iter()
+        .filter(|(_, _, port, target)| *port != 0 && !target.is_empty() && target != ".")
+        .min_by_key(|(priority, weight, _, _)| (*priority, std::cmp::Reverse(*weight)))?;
+    let target = target.trim_end_matches('.');
+    Some(if target.contains(':') {
+        format!("[{target}]:{port}")
+    } else {
+        format!("{target}:{port}")
+    })
+}
+
+/// `None` if there is no record or the lookup fails: then the name itself is tried.
+async fn look_up_srv(name: &str) -> Option<String> {
+    use hickory_resolver::proto::rr::RData;
+    let resolver = hickory_resolver::TokioResolver::builder_tokio()
+        .ok()?
+        .build()
+        .ok()?;
+    let lookup = tokio::time::timeout(SRV_TIMEOUT, resolver.srv_lookup(name))
+        .await
+        .ok()?
+        .ok()?;
+    best_srv(
+        lookup
+            .answers()
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::SRV(srv) => Some((srv.priority, srv.weight, srv.port, srv.target.to_utf8())),
+                _ => None,
+            }),
+    )
+}
+
 async fn resolve(address: &str) -> Result<SocketAddr, ConnectError> {
     let found: Vec<_> = tokio::net::lookup_host(address)
         .await
@@ -396,7 +451,41 @@ impl ServerCertVerifier for PinVerifier {
 
 #[cfg(test)]
 mod tests {
-    use super::with_default_port;
+    use super::{best_srv, srv_name, with_default_port};
+
+    #[test]
+    fn srv_only_for_names_without_port() {
+        assert_eq!(srv_name("tac.am").as_deref(), Some("_voxden._udp.tac.am."));
+        assert_eq!(
+            srv_name(" voice.tac.am. ").as_deref(),
+            Some("_voxden._udp.voice.tac.am.")
+        );
+        for no in [
+            "tac.am:9990",
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "[::1]:7",
+            "localhost",
+            "",
+        ] {
+            assert_eq!(srv_name(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn best_srv_record() {
+        let record = |p, w, port, t: &str| (p, w, port, t.to_string());
+        let found = best_srv([
+            record(10, 50, 9990, "backup.example.org."),
+            record(1, 5, 9991, "light.example.org."),
+            record(1, 20, 9992, "voice.example.org."),
+        ]);
+        assert_eq!(found.as_deref(), Some("voice.example.org:9992"));
+        // "." means: no such service here.
+        assert_eq!(best_srv([record(0, 0, 9990, ".")]), None);
+        assert_eq!(best_srv([]), None);
+    }
 
     #[test]
     fn default_port() {

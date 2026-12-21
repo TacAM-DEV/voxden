@@ -19,7 +19,10 @@ use voxden_core::{
     room::Room,
 };
 use voxden_proto::{ClientMsg, RejectReason, ServerMsg, FRAME, OLDEST_PROTOCOL, PROTOCOL};
-use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
+use voxden_server::{
+    store::{self, Store},
+    ChannelConfig, Config, Identity, Server,
+};
 
 struct TestServer {
     address: String,
@@ -41,10 +44,13 @@ fn start_speaking(password: &str, max_users: usize, newest: u8) -> TestServer {
 }
 
 fn start_with(config: Config, newest: u8) -> TestServer {
+    let store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
+    start_with_store(config, store, newest)
+}
+
+fn start_with_store(config: Config, store: Store, newest: u8) -> TestServer {
     let identity = Identity::generate().unwrap();
     let fingerprint = identity.fingerprint();
-    let store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
-
     let server = Server::bind_speaking(&config, identity, store, newest).unwrap();
     let address = server.local_addr().unwrap().to_string();
     tokio::spawn(server.run());
@@ -124,6 +130,41 @@ fn loud_seconds(pcm: &[f32]) -> f32 {
         .filter(|f| f.iter().any(|s| s.abs() > 0.2))
         .count();
     loud as f32 * 0.02
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_teamspeak_3_password_opens_its_channel() {
+    // What the import takes over from TeamSpeak 3 for "secret": its hash and the salt.
+    let hex = "cff5663ce50baee80b32723033c7e6609bf20b52";
+    let hash: [u8; 20] =
+        std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap());
+    let mut store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
+    let locked = store.channels.iter().find(|c| !c.default).unwrap().id;
+    store
+        .change(|tx| store::set_ts3_password(tx, locked, &hash, b"test key pair"))
+        .unwrap();
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        ..Config::default()
+    };
+    let server = start_with_store(config, store, PROTOCOL);
+    let (me, _, mut events) = server.join("Me").await;
+
+    me.join(locked, Some("wrong".into()));
+    loop {
+        match control(&mut events).await {
+            ServerMsg::NeedPassword { channel, wrong } if channel == locked => {
+                assert!(wrong);
+                break;
+            }
+            ServerMsg::UserMoved { channel, .. } if channel == locked => panic!("let in"),
+            _ => {}
+        }
+    }
+    me.join(locked, Some("secret".into()));
+    while !matches!(control(&mut events).await, ServerMsg::UserMoved { channel, .. } if channel == locked)
+    {
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

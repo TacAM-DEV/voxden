@@ -4355,6 +4355,7 @@ version = "0.6.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
+ "base64 0.22.1",
  "bytes",
  "quinn",
  "rcgen",

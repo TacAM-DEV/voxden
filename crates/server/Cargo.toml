@@ -17,6 +17,7 @@ rustls.workspace = true
 aws-lc-rs.workspace = true
 rcgen.workspace = true
 toml = "0.8"
+base64 = "0.22"
 rusqlite = { version = "0.37", features = ["bundled"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

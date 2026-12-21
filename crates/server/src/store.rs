@@ -667,6 +667,33 @@ pub fn set_password(tx: &Transaction, channel: ChannelId, password: &str) -> Res
     Ok(())
 }
 
+/// Marks a password taken over from TeamSpeak 3: then the 20 bytes of its hash and the salt.
+/// The prefix keeps it apart from a hash of our own, which is random bytes.
+const TS3_PASSWORD: &[u8] = b"ts3-sha1:";
+
+/// Takes over the password of a TeamSpeak 3 channel, so that the old password opens it until
+/// an admin sets a new one. TeamSpeak 3 keeps `SHA1(base64(SHA1(password)) + salt)`, the salt
+/// being the key pair of its virtual server.
+pub fn set_ts3_password(
+    tx: &Transaction,
+    channel: ChannelId,
+    hash: &[u8; 20],
+    salt: &[u8],
+) -> Result<()> {
+    let stored = [TS3_PASSWORD, hash, salt].concat();
+    let sql = "UPDATE channels SET password = ?2 WHERE id = ?1";
+    tx.execute(sql, params![channel, stored])?;
+    Ok(())
+}
+
+/// `SHA1(base64(SHA1(password)) + salt)`, as TeamSpeak 3 checks a channel password.
+fn ts3_hash(password: &str, salt: &[u8]) -> digest::Digest {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let sha1 = &digest::SHA1_FOR_LEGACY_USE_ONLY;
+    let inner = STANDARD.encode(digest::digest(sha1, password.as_bytes()));
+    digest::digest(sha1, &[inner.as_bytes(), salt].concat())
+}
+
 /// Closes it with a password nobody knows, until an admin sets another one.
 pub fn lock_channel(tx: &Transaction, channel: ChannelId) -> Result<()> {
     let mut random = vec![0u8; SALT + 32];
@@ -754,6 +781,13 @@ fn hash_password(password: &str) -> Result<Vec<u8>> {
 
 /// Slow on purpose: do not call it while others wait.
 pub fn is_password(stored: &[u8], password: &str) -> bool {
+    if let Some(ts3) = stored.strip_prefix(TS3_PASSWORD) {
+        return ts3.len() >= 20 && {
+            let (hash, salt) = ts3.split_at(20);
+            let given = ts3_hash(password, salt);
+            aws_lc_rs::constant_time::verify_slices_are_equal(hash, given.as_ref()).is_ok()
+        };
+    }
     stored.len() > SALT && {
         let (salt, hash) = stored.split_at(SALT);
         let algorithm = pbkdf2::PBKDF2_HMAC_SHA256;
@@ -995,6 +1029,28 @@ mod tests {
 
     fn channels() -> Vec<ChannelConfig> {
         ChannelConfig::defaults()
+    }
+
+    #[test]
+    fn passwords_from_teamspeak_3_open_the_channel() {
+        // Worked out apart from this code: SHA1(base64(SHA1("secret")) + salt). The formula
+        // was checked against a real TeamSpeak 3 server 3.13.9.
+        let salt = b"test key pair";
+        let hex = "cff5663ce50baee80b32723033c7e6609bf20b52";
+        let hash: [u8; 20] =
+            std::array::from_fn(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap());
+        let stored = [TS3_PASSWORD, &hash, salt].concat();
+        assert!(is_password(&stored, "secret"));
+        assert!(!is_password(&stored, "Secret"));
+        assert!(!is_password(&stored, ""));
+        // Another salt is another server.
+        assert!(!is_password(
+            &[TS3_PASSWORD, &hash, b"other"].concat(),
+            "secret"
+        ));
+        // A broken one opens nothing, and never counts as a hash of our own.
+        assert!(!is_password(&stored[..20], "secret"));
+        assert!(!is_password(TS3_PASSWORD, ""));
     }
 
     #[test]

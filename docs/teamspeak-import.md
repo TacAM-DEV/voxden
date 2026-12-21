@@ -22,7 +22,7 @@ changes that file, needs no admin login and no connection to the old server.
    It lists what is taken over, what is not, and which rights do nothing in VoxDen yet. If
    the file holds several servers, it lists them: choose one with `--server ID`.
 
-   <img src="images/import-report.png" alt="The beginning of the report for a server with four channels, five server groups and five channel groups, with notes on a channel password, the query admin and a ban" width="600">
+   <img src="images/import-report.png" alt="The beginning of the report for a server with four channels, three server groups and four channel groups, with notes on a channel that keeps its password and on the query admin" width="600">
 
 3. **Take it over.** Stop the VoxDen server, then:
 
@@ -80,7 +80,7 @@ old one has not been used.
 | Rights of groups, channels, users and users in a channel, with skip, negate and grant | Same |
 | Default groups and the first channel | Same |
 | Bans by IP address | Same |
-| Channel passwords | The channel stays closed until an admin sets a new password: the file only holds a hash |
+| Channel passwords | The old password still opens the channel, until an admin sets a new one. If the file holds no readable password, the channel stays closed until then |
 | Server password | Set it in `voxden-server.toml` |
 | Bans by identity | Cannot be checked in VoxDen. These people get no key |
 | Bans by name or address pattern | No |
@@ -104,6 +104,11 @@ Servers that use MariaDB instead of the file cannot be imported.
 
 The database holds IP addresses and password hashes of everybody who was ever on the
 server. Do not share the copy, and delete it after the import.
+
+To check the old channel passwords, `voxden.db` keeps what TeamSpeak 3 kept of them: a hash
+that is much quicker to guess than VoxDen's own, and the key pair of the old virtual server,
+which TeamSpeak 3 uses to salt it. Set new channel passwords when you can, and keep
+`voxden.db` as private as the TeamSpeak 3 database.
 
 ---
 

@@ -36,6 +36,8 @@ struct Ts3Channel {
     topic: String,
     description: String,
     has_password: bool,
+    /// The hash of its password: TeamSpeak 3 keeps it in base64, see `store::set_ts3_password`.
+    password_hash: Option<[u8; 20]>,
     max_users: u32,
     has_family_limit: bool,
     default: bool,
@@ -102,6 +104,8 @@ pub struct Ts3 {
     port: Id,
     max_users: Id,
     has_password: bool,
+    /// The salt of its channel passwords: the key pair of the virtual server.
+    password_salt: String,
     /// Parents before their children, in the right order.
     channels: Vec<Ts3Channel>,
     groups: Vec<Ts3Group>,
@@ -249,6 +253,7 @@ pub fn read(file: &Path, server: Option<i64>) -> Result<Ts3> {
     };
     ts3.max_users = property("maxclients");
     ts3.has_password = property("flag_password") != 0;
+    ts3.password_salt = (properties.get("virtualserver_keypair").cloned()).unwrap_or_default();
     ts3.default_server_group = property("default_server_group");
     ts3.default_channel_group = property("default_channel_group");
     ts3.channel_admin_group = property("default_channel_admin_group");
@@ -314,6 +319,7 @@ impl Ts3 {
                 }
                 "channel_order" => c.after = number,
                 "channel_flag_password" => c.has_password = number != 0,
+                "channel_password" => c.password_hash = ts3_password(&value),
                 "channel_flag_default" => c.default = number != 0,
                 "channel_maxclients" => c.max_users = number.try_into().unwrap_or(0),
                 "channel_flag_maxclients_unlimited" if number == 0 => {
@@ -572,12 +578,15 @@ impl Ts3 {
         let mut out = String::new();
         let mut line = |text: String| writeln!(out, "{text}").expect("writing to a string");
         let count = |kind| self.groups.iter().filter(|g| g.kind == kind).count();
-        let locked: Vec<&str> = self
-            .channels
-            .iter()
-            .filter(|c| c.has_password)
-            .map(|c| c.name.as_str())
-            .collect();
+        let with_password = |known: bool| -> Vec<&str> {
+            self.channels
+                .iter()
+                .filter(|c| c.has_password && !c.default)
+                .filter(|c| c.password_hash.is_some() == known)
+                .map(|c| c.name.as_str())
+                .collect()
+        };
+        let (kept, locked) = (with_password(true), with_password(false));
         let bans = self.bans.iter().filter(|b| plain_ip(&b.ip).is_some());
         let bans = bans.count();
 
@@ -601,9 +610,16 @@ impl Ts3 {
         line(format!("  {bans:>6}  {noun} by IP address"));
 
         let mut notes: Vec<String> = Vec::new();
+        if !kept.is_empty() {
+            notes.push(format!(
+                "These channels keep their password from TeamSpeak 3 until an admin sets a new \
+                 one: {}",
+                kept.join(", ")
+            ));
+        }
         if !locked.is_empty() {
             notes.push(format!(
-                "The file does not tell channel passwords. These channels stay closed until \
+                "The file does not tell the password of these channels. They stay closed until \
                  an admin sets a new one: {}",
                 locked.join(", ")
             ));
@@ -729,8 +745,14 @@ impl Ts3 {
                 )?;
                 channels.insert(c.id, id);
                 if c.has_password && !c.default {
-                    // Nobody knows this one, so the channel is closed, not open.
-                    store::lock_channel(tx, id)?;
+                    match &c.password_hash {
+                        Some(hash) => {
+                            let salt = self.password_salt.as_bytes();
+                            store::set_ts3_password(tx, id, hash, salt)?
+                        }
+                        // Nobody knows this one, so the channel is closed, not open.
+                        None => store::lock_channel(tx, id)?,
+                    }
                 }
                 if c.needed_talk_power != 0 {
                     let value = Value {
@@ -880,6 +902,13 @@ pub fn write_keys(dir: &Path, text: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// The hash TeamSpeak 3 keeps of a channel password, in base64. Anything else is not taken
+/// for a password.
+fn ts3_password(value: &str) -> Option<[u8; 20]> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.decode(value.trim()).ok()?.try_into().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,6 +926,7 @@ mod tests {
              INSERT INTO server_properties VALUES
                 (1, 'virtualserver_name', 'Clan'), (2, 'virtualserver_name', 'Other'),
                 (1, 'virtualserver_flag_password', '1'),
+                (1, 'virtualserver_keypair', 'test key pair'),
                 (1, 'virtualserver_default_server_group', '8'),
                 (1, 'virtualserver_default_channel_group', '8'),
                 (1, 'virtualserver_default_channel_admin_group', '5');
@@ -908,12 +938,14 @@ mod tests {
                 value TEXT);
              INSERT INTO channel_properties VALUES
                 (1, 1, 'channel_name', 'Last'), (1, 1, 'channel_order', '3'),
+                (1, 1, 'channel_flag_password', '1'), (1, 1, 'channel_password', 'not a hash'),
                 (1, 2, 'channel_name', 'Lobby'), (1, 2, 'channel_order', '0'),
                 (1, 2, 'channel_flag_default', '1'),
                 (1, 3, 'channel_name', 'War'), (1, 3, 'channel_order', '2'),
                 (1, 3, 'channel_topic', 'Squads'),
                 (1, 4, 'channel_name', 'B'), (1, 4, 'channel_order', '5'),
-                (1, 4, 'channel_flag_password', '1'), (1, 4, 'channel_password', 'hash'),
+                (1, 4, 'channel_flag_password', '1'),
+                (1, 4, 'channel_password', 'z/VmPOULrugLMnIwM8fmYJvyC1I='),
                 (1, 4, 'channel_maxclients', '5'),
                 (1, 4, 'channel_flag_maxclients_unlimited', '0'),
                 (1, 5, 'channel_name', 'A'), (1, 5, 'channel_order', '0'),
@@ -1007,7 +1039,8 @@ mod tests {
             "3 server groups",
             "3 people",
             "1 ban by IP",
-            "until an admin sets a new one: B",
+            "keep their password from TeamSpeak 3 until an admin sets a new one: B",
+            "They stay closed until an admin sets a new one: Last",
             "2 bans by name",
             "\"Server Admin\" takes that place",
             "voxden-server.toml",
@@ -1050,6 +1083,12 @@ mod tests {
         assert_eq!(war.topic, "Squads");
         assert_eq!((a.max_users, a.has_password), (0, false));
         assert_eq!((b.max_users, b.has_password), (5, true));
+        // B keeps its password from TeamSpeak 3; Last had one nobody can read.
+        assert!(store::is_password(&store.passwords[&b.id], "secret"));
+        assert!(!store::is_password(&store.passwords[&b.id], "wrong"));
+        let last = channel("Last").id;
+        assert!(!store::is_password(&store.passwords[&last], "not a hash"));
+        assert!(!store::is_password(&store.passwords[&last], ""));
         assert_eq!(channel("Last").needed_talk_power, 10);
         assert_eq!(store.bans.len(), 1);
         assert_eq!(store.bans[0].ip.as_deref(), Some("192.0.2.7"));

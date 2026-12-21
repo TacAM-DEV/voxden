@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **TeamSpeak 3 channel passwords are taken over:** after the import the old password still
+  opens its channel, until an admin sets a new one. Before, these channels stayed closed.
 - **Back to the last channel:** a new hotkey and Stream Deck key take you back to the channel
   you were in before, for example after somebody moved you. Pressed again, it goes back once
   more. A reconnect does not count as a channel change.

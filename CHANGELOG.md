@@ -10,6 +10,8 @@
   lists the blocked users to unblock them.
 - **Windows shows the right version under *Apps*** after VoxDen, installed only for you, has
   updated itself; before, it kept the version first installed.
+- **Connection quality over time:** *Connection details…* shows small graphs of ping and packet
+  loss over the last 5 minutes, collected while you look at the user.
 
 ## 0.6.0 – 2026-12-21
 

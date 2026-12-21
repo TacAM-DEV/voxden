@@ -17,7 +17,7 @@ use image::{
 use voxden_core::room::Room;
 use voxden_proto::{ClientMsg, ServerMsg, Stats, UserId, MAX_AVATAR_BYTES};
 
-use crate::{chat::TOO_OLD, controller::Shared, theme::palette};
+use crate::{chat::TOO_OLD, controller::Shared, graph::History, theme::palette};
 
 /// Width and height of the pictures this client sends.
 const SIDE: u32 = 256;
@@ -127,6 +127,8 @@ pub struct Inbox {
     /// Hash and file.
     pictures: Vec<(String, Vec<u8>)>,
     stats: HashMap<UserId, Watched>,
+    /// Kept also while nobody looks, until the connection ends.
+    history: HashMap<UserId, History>,
 }
 
 impl Inbox {
@@ -135,8 +137,10 @@ impl Inbox {
             ServerMsg::Avatar { hash, data } => self.pictures.push((hash, data)),
             ServerMsg::Stats(id, stats) => {
                 if let Some(watched) = self.stats.get_mut(&id) {
+                    let now = Instant::now();
+                    self.history.entry(id).or_default().add(now, &stats);
                     watched.before = watched.latest.take();
-                    watched.latest = Some((Instant::now(), stats));
+                    watched.latest = Some((now, stats));
                 }
             }
             _ => {}
@@ -146,6 +150,7 @@ impl Inbox {
     /// The numbers belong to one connection.
     pub fn clear(&mut self) {
         self.stats.clear();
+        self.history.clear();
     }
 }
 
@@ -403,6 +408,12 @@ impl Profiles {
                             ui.end_row();
                         }
                     });
+                ui.separator();
+                let samples = {
+                    let inbox = shared.inbox.lock().unwrap();
+                    inbox.history.get(&user.id).map(History::samples)
+                };
+                crate::graph::show(ui, &samples.unwrap_or_default());
             });
         if !open {
             self.details = None;

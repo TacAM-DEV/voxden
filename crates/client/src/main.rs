@@ -7,6 +7,7 @@ mod audio;
 mod chat;
 mod controller;
 mod files;
+mod graph;
 mod hotkey;
 mod icons;
 mod identity;

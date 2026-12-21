@@ -81,7 +81,12 @@ also while you are away. Everybody on the server can see it; select a user to do
 Select a user to see the version of their client and how long they have been connected.
 Right-click and *Connection details…* shows more:
 
-<img src="images/details.png" alt="The details of a connection: version, time, ping, IP address, packet loss and traffic" width="820">
+<img src="images/details.png" alt="The details of a connection: version, time, ping, packet loss and traffic, and below small graphs of ping and of packet loss over the last minutes" width="820">
+
+Below them, two small graphs show ping and packet loss over the last 5 minutes, so you can
+tell a short problem from a lasting one. The client collects the numbers only while you look
+at the user (selected or in this window), only in memory. Packet loss is counted since the
+connection began: where its line rises, packets are being lost at that moment.
 
 The IP address is only shown to those who have the right to see it, and your own to you. The
 version is what the other client says about itself.

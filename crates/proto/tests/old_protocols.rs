@@ -1,5 +1,5 @@
-//! Programs that speak protocol 2 (VoxDen 0.2) and 3 (0.3) are still out there. These are
-//! the messages as 0.2.1 and 0.3.0 wrote them; if one of them changes, old and new versions
+//! Programs that speak protocol 2 (VoxDen 0.2), 3 (0.3) and 4 (0.4) are still out there. These
+//! are the messages as 0.2.1, 0.3.0 and 0.4.0 wrote them; if one of them changes, old and new versions
 //! misunderstand each other. Add new things as new messages at the end of the enums instead.
 
 use serde::{de::DeserializeOwned, Serialize};
@@ -234,6 +234,58 @@ fn server_3() -> Vec<ServerMsg> {
     ]
 }
 
+/// Only what protocol 4 added.
+fn client_4() -> Vec<ClientMsg> {
+    let text = String::from;
+    vec![
+        ClientMsg::About {
+            version: text("0.4.0"),
+            system: text("Windows"),
+        },
+        ClientMsg::SetAvatar(Some(vec![1, 2, 3])),
+        ClientMsg::SetAvatar(None),
+        ClientMsg::GetAvatar(5),
+        ClientMsg::DeleteAvatar(5),
+        ClientMsg::GetStats(5),
+    ]
+}
+
+fn server_4() -> Vec<ServerMsg> {
+    let text = String::from;
+    let traffic = Traffic {
+        packets: 1000,
+        bytes: 70000,
+        loss: 125,
+    };
+    vec![
+        ServerMsg::About {
+            id: 5,
+            version: text("0.4.0"),
+            system: text("Linux"),
+        },
+        ServerMsg::HasAvatar {
+            id: 5,
+            hash: Some(text("h")),
+        },
+        ServerMsg::HasAvatar { id: 5, hash: None },
+        ServerMsg::Avatar {
+            hash: text("h"),
+            data: vec![1, 2, 3],
+        },
+        ServerMsg::Stats(
+            5,
+            Stats {
+                connected_seconds: 3600,
+                idle_seconds: 7,
+                ping_ms: 25,
+                from_user: traffic,
+                to_user: Traffic::default(),
+                address: Some(text("192.0.2.1")),
+            },
+        ),
+    ]
+}
+
 fn hex(msg: &impl Serialize) -> String {
     let bytes = postcard::to_stdvec(msg).unwrap();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -265,3 +317,12 @@ fn messages_of_protocol_3_never_change() {
     assert!(client_3().iter().all(|m| m.since() == 3));
     assert!(server_3().iter().all(|m| m.since() == 3));
 }
+
+#[test]
+fn messages_of_protocol_4_never_change() {
+    same(&client_4(), include_str!("protocol_4_client.txt"));
+    same(&server_4(), include_str!("protocol_4_server.txt"));
+    assert!(client_4().iter().all(|m| m.since() == 4));
+    assert!(server_4().iter().all(|m| m.since() == 4));
+}
+

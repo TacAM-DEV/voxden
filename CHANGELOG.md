@@ -5,6 +5,9 @@
 - **Back to the last channel:** a new hotkey and Stream Deck key take you back to the channel
   you were in before, for example after somebody moved you. Pressed again, it goes back once
   more. A reconnect does not count as a channel change.
+- **Block a user for yourself:** right-click a user and *Block*. You no longer hear them or see
+  their messages and pokes; nobody else notices, not even the server. *Settings > General*
+  lists the blocked users to unblock them.
 
 ## 0.6.0 – 2026-12-21
 

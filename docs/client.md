@@ -63,6 +63,14 @@ tool bar, or with a reason *Self > Away*. It does not mute you.
 
 <img src="images/messages.png" alt="A poke from Alice in a small window, her away reason next to her name, and the tab with her messages; the channel tab is orange as it has something new" width="820">
 
+Right-click a user and **Block** them if you do not want to hear or read them any more: their
+voice, messages and pokes no longer reach you, and the list shows *blocked* next to their
+name. It is only for you – nobody is told, not even the server. The block belongs to their
+identity, so it stays when they change their name, and it applies on every server.
+*Settings > General* lists everybody you blocked, to unblock them again.
+
+<img src="images/block.png" alt="Bob marked as blocked in the list, his menu with Unblock, and only the message of Alice in the channel" width="820">
+
 ## Profile pictures and connection details
 
 *Self > Profile picture…* or a picture file dropped onto the window. The client cuts out the

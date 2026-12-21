@@ -51,6 +51,8 @@ pub struct Settings {
     /// The same by nickname, from 0.1.0. Used until the volume of that user is changed.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub user_volumes: BTreeMap<String, f32>,
+    /// Users blocked only for us, by identity, with the nickname they had for the list.
+    pub blocked: BTreeMap<Uid, String>,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
     /// The user backed up the identity at least once; until then VoxDen reminds of it.
@@ -83,6 +85,7 @@ impl Default for Settings {
             talk_clicks: false,
             volumes: BTreeMap::new(),
             user_volumes: BTreeMap::new(),
+            blocked: BTreeMap::new(),
             known_servers: BTreeMap::new(),
             identity_backed_up: false,
             close_to_tray: false,
@@ -140,6 +143,18 @@ impl Settings {
         }
     }
 
+    pub fn is_blocked(&self, uid: &str) -> bool {
+        self.blocked.contains_key(uid)
+    }
+
+    pub fn set_blocked(&mut self, user: &User, blocked: bool) {
+        if blocked {
+            self.blocked.insert(user.uid.clone(), user.nick.clone());
+        } else {
+            self.blocked.remove(&user.uid);
+        }
+    }
+
     pub fn trusted(&self, address: &str) -> Option<String> {
         self.known_servers.get(&server_key(address)).cloned()
     }
@@ -175,5 +190,26 @@ mod tests {
         assert_eq!(settings.user_volume(&user("c", "Ben")), 1.5);
         settings.set_user_volume(&user("c", "Ben"), 1.0);
         assert_eq!(settings.user_volume(&user("c", "Ben")), 1.0);
+    }
+
+    #[test]
+    fn blocks_follow_the_identity() {
+        let user = |uid: &str, nick: &str| User {
+            uid: uid.into(),
+            nick: nick.into(),
+            ..User::default()
+        };
+        let mut settings = Settings::default();
+        settings.set_blocked(&user("a", "Ann"), true);
+        assert!(settings.is_blocked("a"));
+        assert!(!settings.is_blocked("b"), "another one with the same name");
+        // Kept and read back, also by a settings file without the field.
+        let text = serde_json::to_string(&settings).unwrap();
+        let read: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.blocked.get("a").map(String::as_str), Some("Ann"));
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.blocked.is_empty());
+        settings.set_blocked(&user("a", "Renamed"), false);
+        assert!(!settings.is_blocked("a"));
     }
 }

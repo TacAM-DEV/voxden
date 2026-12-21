@@ -24,6 +24,7 @@
 - Channels, push to talk or voice activation, an echo channel to hear yourself
 - Opus voice, always encrypted on the way (QUIC, TLS 1.3); not end to end
 - Mute, deafen, noise suppression, volume for each user
+- Block a user just for yourself: no voice, messages or pokes from them
 - Reconnects by itself and returns to the same channel
 
 **Play**

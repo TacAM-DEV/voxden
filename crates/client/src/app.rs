@@ -506,13 +506,18 @@ impl App {
         if away.is_some() {
             marks.push(Icon::Away);
         }
+        let blocked = self.settings.is_blocked(&user.uid);
         let row = Row {
             indent,
             text: &user.nick,
             bold: user.id == room.my_id,
             selected: self.selection == Selection::User(user.id),
             marks: &marks,
-            note: away.map_or("", String::as_str),
+            note: if blocked {
+                "blocked"
+            } else {
+                away.map_or("", String::as_str)
+            },
         };
         let response = tree_row(ui, row, |p, rect| {
             let r = rect.width() / 2.0;
@@ -547,6 +552,10 @@ impl App {
                 ui.separator();
                 ui.label("Volume");
                 self.user_volume(ui, user);
+                ui.separator();
+                if self.block_button(ui, user) {
+                    ui.close_menu();
+                }
             }
             self.admin.user_menu(ui, &self.shared, room, user);
         });
@@ -571,6 +580,21 @@ impl App {
                 self.settings.set_user_volume(user, volume);
             }
         });
+    }
+
+    /// Blocks or unblocks `user` only for us. Returns whether it was clicked.
+    fn block_button(&mut self, ui: &mut egui::Ui, user: &User) -> bool {
+        let blocked = self.settings.is_blocked(&user.uid);
+        let text = if blocked { "Unblock" } else { "Block" };
+        let hint = "Only for you: you no longer hear them or see their messages and pokes. \
+            Nobody is told, not even the server.";
+        let clicked = ui.button(text).on_hover_text(hint).clicked();
+        if clicked {
+            self.settings.set_blocked(user, !blocked);
+            // Stop what is already playing, not only what comes next.
+            self.shared.mixer.lock().unwrap().remove(user.id);
+        }
+        clicked
     }
 
     fn info(&mut self, ui: &mut egui::Ui, room: &Room) {
@@ -676,6 +700,8 @@ impl App {
                     ui.add_space(4.0);
                     ui.label(RichText::new("Volume, only for you").color(palette(ui).dim));
                     self.user_volume(ui, user);
+                    ui.add_space(4.0);
+                    self.block_button(ui, user);
                 }
             }
             Selection::Server => {
@@ -1012,6 +1038,8 @@ impl App {
                         self.updater.check(false);
                     }
                 });
+                ui.separator();
+                self.blocked_list(ui);
                 // Let the user hear the choice.
                 if response.inner.drag_stopped() || response.inner.lost_focus() {
                     let settings = self.settings.clone();
@@ -1022,6 +1050,34 @@ impl App {
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),
             SettingsTab::Identity => self.identity_settings(ui),
+        }
+    }
+
+    fn blocked_list(&mut self, ui: &mut egui::Ui) {
+        ui.label("Blocked users, only for you");
+        if self.settings.blocked.is_empty() {
+            let text = "Nobody. Block somebody with a right click on their name.";
+            ui.label(RichText::new(text).color(palette(ui).dim));
+            return;
+        }
+        let mut unblock = None;
+        // A long list must not push the window off the screen.
+        egui::ScrollArea::vertical()
+            .max_height(90.0)
+            .show(ui, |ui| {
+                egui::Grid::new("blocked").num_columns(3).show(ui, |ui| {
+                    for (uid, nick) in &self.settings.blocked {
+                        ui.label(nick);
+                        ui.label(RichText::new(short_uid(uid)).color(palette(ui).dim));
+                        if ui.button("Unblock").clicked() {
+                            unblock = Some(uid.clone());
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+        if let Some(uid) = unblock {
+            self.settings.blocked.remove(&uid);
         }
     }
 

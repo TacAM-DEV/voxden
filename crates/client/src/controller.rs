@@ -192,6 +192,9 @@ impl Shared {
             ServerMsg::Said { .. } | ServerMsg::NotSaid { .. } | ServerMsg::Poked { .. } => {
                 let is_poke = matches!(msg, ServerMsg::Poked { .. });
                 let room = self.room.lock().unwrap();
+                if is_from_blocked(&self.settings.lock().unwrap(), &room, &msg) {
+                    return;
+                }
                 if self.chats.lock().unwrap().receive(&room, msg) {
                     self.attention.fetch_or(is_poke, Relaxed);
                     self.play(if is_poke {
@@ -294,8 +297,12 @@ impl Shared {
         else {
             return;
         };
-        if me.channel == sender.channel {
-            let volume = self.settings.lock().unwrap().user_volume(sender);
+        let volume = {
+            let settings = self.settings.lock().unwrap();
+            // Blocked: not played, so not shown as talking either.
+            (!settings.is_blocked(&sender.uid)).then(|| settings.user_volume(sender))
+        };
+        if let Some(volume) = volume.filter(|_| me.channel == sender.channel) {
             let change = self.mixer.lock().unwrap().push(packet, volume);
             // Not for the echo of our own voice.
             match change.filter(|_| sender.id != me.id) {
@@ -305,6 +312,16 @@ impl Shared {
             }
         }
     }
+}
+
+/// A message or poke of somebody the user blocked: nobody else notices that it is dropped.
+fn is_from_blocked(settings: &Settings, room: &Room, msg: &ServerMsg) -> bool {
+    let from = match msg {
+        ServerMsg::Said { from, .. } | ServerMsg::Poked { from, .. } => *from,
+        _ => return false,
+    };
+    let sender = room.user(from);
+    sender.is_some_and(|u| u.id != room.my_id && settings.is_blocked(&u.uid))
 }
 
 pub struct Controller {
@@ -589,6 +606,39 @@ mod tests {
     use super::*;
     use voxden_core::identity::ClientIdentity;
     use voxden_proto::{Channel, User};
+
+    #[test]
+    fn drops_what_blocked_users_send() {
+        let user = |id, uid: &str| User {
+            id,
+            uid: uid.into(),
+            nick: uid.into(),
+            ..User::default()
+        };
+        let room = Room {
+            my_id: 1,
+            users: vec![user(1, "me"), user(2, "ann"), user(3, "ben")],
+            ..Room::default()
+        };
+        let mut settings = Settings::default();
+        settings.set_blocked(&room.users[1], true);
+        let said = |from| ServerMsg::Said {
+            from,
+            to: voxden_proto::ChatTo::Channel,
+            text: "hi".into(),
+        };
+        let poked = |from| ServerMsg::Poked {
+            from,
+            text: String::new(),
+        };
+        assert!(is_from_blocked(&settings, &room, &said(2)));
+        assert!(is_from_blocked(&settings, &room, &poked(2)));
+        assert!(!is_from_blocked(&settings, &room, &said(3)));
+        assert!(!is_from_blocked(&settings, &room, &poked(3)));
+        // Our own messages always come through, even if we once blocked our identity.
+        settings.set_blocked(&room.users[0], true);
+        assert!(!is_from_blocked(&settings, &room, &said(1)));
+    }
 
     #[test]
     fn log_lines() {

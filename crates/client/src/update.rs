@@ -449,9 +449,12 @@ fn start(program: &Path) -> std::io::Result<Child> {
 /// Deletes the version before this one as soon as it has ended.
 fn clean_up(program: &Path) {
     let old = beside(program, ".old");
-    if old.exists() {
-        // Just updated: the new version may bring a new icon.
+    // Just updated: the new version may bring a new icon. Once per version, as an update for
+    // everyone leaves the old program until the next setup.
+    let marker = voxden_remote::config_dir().join("icons-renewed.txt");
+    if old.exists() && needs_icon_refresh(fs::read_to_string(&marker).ok().as_deref()) {
         refresh_icons();
+        let _ = fs::write(&marker, VERSION);
     }
     for _ in 0..20 {
         if !old.exists() || fs::remove_file(&old).is_ok() {
@@ -459,6 +462,11 @@ fn clean_up(program: &Path) {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// `renewed`: the version the icons were renewed for last, if any.
+fn needs_icon_refresh(renewed: Option<&str>) -> bool {
+    renewed.map(str::trim) != Some(VERSION)
 }
 
 /// Windows keeps the icons of shortcuts in a cache: without this, the desktop and the start
@@ -694,6 +702,14 @@ mod tests {
         let old = signed(&key, "0.5.0", "voxden", b"program");
         let found = offer(&check_manifest(&old, &public).unwrap(), "0.4.1", PLATFORM).unwrap();
         assert_eq!(found.unwrap().setup, None);
+    }
+
+    #[test]
+    fn the_icons_are_renewed_once_per_version() {
+        assert!(needs_icon_refresh(None));
+        assert!(needs_icon_refresh(Some("0.8.1")));
+        assert!(!needs_icon_refresh(Some(VERSION)));
+        assert!(!needs_icon_refresh(Some(&format!("{VERSION}\n"))));
     }
 
     #[test]

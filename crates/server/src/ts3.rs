@@ -13,7 +13,7 @@ use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, types::ValueRef, Connection, Row};
 use voxden_proto::{
     clean_line, is_icon, rights, GroupKind, Value, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS,
-    MAX_NICK_CHARS, MAX_TOPIC_CHARS,
+    MAX_ICON_BYTES, MAX_NICK_CHARS, MAX_TOPIC_CHARS,
 };
 
 use crate::{
@@ -895,6 +895,12 @@ pub fn read_icons(dir: &Path) -> Result<(Vec<Vec<u8>>, usize)> {
     names.sort();
     let (mut taken, mut skipped) = (Vec::new(), 0);
     for path in names {
+        // Not read at all if it cannot be an icon.
+        let size = fs::metadata(&path).map_or(u64::MAX, |m| m.len());
+        if size > MAX_ICON_BYTES as u64 {
+            skipped += 1;
+            continue;
+        }
         let data = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
         if is_icon(&data) && taken.len() < store::MAX_ICONS {
             taken.push(data);
@@ -1040,6 +1046,25 @@ mod tests {
                 (1, 3, 4, 'i_client_move_power', 20, 0, 0);"
         );
         db.execute_batch(&sql).unwrap();
+    }
+
+    #[test]
+    fn icons_are_read_from_their_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x10\0\0\0\x10".to_vec();
+        let mut large = png.clone();
+        large.resize(MAX_ICON_BYTES + 1, 0);
+        for (name, data) in [
+            ("icon_1", png.clone()),
+            ("icon_2", b"GIF89a".to_vec()),
+            ("icon_3", large),
+            ("other", png.clone()),
+        ] {
+            fs::write(dir.path().join(name), data).unwrap();
+        }
+        let (taken, skipped) = read_icons(dir.path()).unwrap();
+        assert_eq!((taken, skipped), (vec![png], 2));
+        assert!(read_icons(&dir.path().join("missing")).is_err());
     }
 
     #[test]

@@ -20,6 +20,10 @@ password = ""
 
 max_users = 64
 
+# Users connected at the same time from one address (IPv6: from one /64 network), for
+# example several people behind one router. Admins do not count. 0 = no limit.
+max_users_per_address = 8
+
 # Channels, groups and rights are changed in the client and stored in voxden.db.
 "#;
 
@@ -31,9 +35,16 @@ pub struct Config {
     #[serde(default)]
     pub password: String,
     pub max_users: usize,
+    /// Missing in configurations from before 0.6.
+    #[serde(default = "default_max_users_per_address")]
+    pub max_users_per_address: usize,
     /// From 0.1.0: only used to fill a new database.
     #[serde(default)]
     pub channels: Vec<ChannelConfig>,
+}
+
+fn default_max_users_per_address() -> usize {
+    8
 }
 
 #[derive(Debug, Clone, Deserialize)]

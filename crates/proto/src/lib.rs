@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 5;
+pub const PROTOCOL: u8 = 6;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -430,6 +430,25 @@ pub enum RejectReason {
     BadNickname,
     #[error("you are banned from this server{0}")]
     Banned(String),
+    // Since protocol 6.
+    #[error("too many users from your address are connected already")]
+    TooManyFromAddress,
+    /// Minutes left.
+    #[error("too many wrong passwords from your address: try again in {0} min")]
+    LockedOut(u32),
+}
+
+impl RejectReason {
+    /// What a client of an older protocol understands instead.
+    pub fn for_protocol(self, protocol: u8) -> Self {
+        match self {
+            Self::TooManyFromAddress if protocol < 6 => Self::ServerFull,
+            Self::LockedOut(minutes) if protocol < 6 => Self::Banned(format!(
+                " for {minutes} min: too many wrong passwords from your address"
+            )),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -601,6 +620,20 @@ mod tests {
             1024
         );
         assert_eq!(clean_chat(" \n ", 99), "");
+    }
+
+    #[test]
+    fn older_clients_get_reasons_they_know() {
+        let locked = RejectReason::LockedOut(7);
+        assert_eq!(locked.clone().for_protocol(6), locked);
+        assert_eq!(
+            locked.for_protocol(5).to_string(),
+            "you are banned from this server for 7 min: too many wrong passwords from your address"
+        );
+        let many = RejectReason::TooManyFromAddress;
+        assert_eq!(many.for_protocol(5), RejectReason::ServerFull);
+        let full = RejectReason::ServerFull;
+        assert_eq!(full.clone().for_protocol(2), full);
     }
 
     #[test]

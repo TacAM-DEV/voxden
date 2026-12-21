@@ -58,7 +58,13 @@ impl ConnectError {
     /// Whether the same attempt can work later, without the user changing anything.
     pub fn is_temporary(&self) -> bool {
         match self {
-            Self::Timeout | Self::Failed(_) | Self::Rejected(RejectReason::ServerFull) => true,
+            Self::Timeout
+            | Self::Failed(_)
+            | Self::Rejected(
+                RejectReason::ServerFull
+                | RejectReason::TooManyFromAddress
+                | RejectReason::LockedOut(_),
+            ) => true,
             Self::Untrusted { .. } | Self::OtherVersion | Self::Rejected(_) => false,
         }
     }

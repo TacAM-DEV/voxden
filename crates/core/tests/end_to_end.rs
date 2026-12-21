@@ -29,6 +29,10 @@ fn start_speaking(password: &str, max_users: usize, newest: u8) -> TestServer {
         max_users,
         ..Config::default()
     };
+    start_with(config, newest)
+}
+
+fn start_with(config: Config, newest: u8) -> TestServer {
     let identity = Identity::generate().unwrap();
     let fingerprint = identity.fingerprint();
     let store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
@@ -201,6 +205,88 @@ async fn login_rules() {
         "{full:?}"
     );
     drop(first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn users_per_address_are_limited() {
+    let config = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        max_users_per_address: 2,
+        ..Config::default()
+    };
+    let server = start_with(config, PROTOCOL);
+    let a = server.join("A").await;
+    let b = server.join("B").await;
+    let third = connect(&server.options("C", ""))
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        matches!(
+            third,
+            ConnectError::Rejected(RejectReason::TooManyFromAddress)
+        ),
+        "{third:?}"
+    );
+    assert!(third.is_temporary());
+    drop(a);
+    // The server notices the closed connection.
+    let mut joined = None;
+    for _ in 0..50 {
+        if let Ok(c) = connect(&server.options("C", "")).await {
+            joined = Some(c);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(joined.is_some(), "a place became free");
+    drop(b);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_wrong_passwords_lock_the_address() {
+    let server = start("secret", 10);
+    let attempt = |nick: &str, password: &str, newest: u8| {
+        let options = server.options(nick, password);
+        async move {
+            connect_speaking(&options, newest)
+                .await
+                .map(|_| ())
+                .unwrap_err()
+        }
+    };
+    // Four at a time: the server keeps a wrong guess waiting for a second.
+    for _ in 0..3 {
+        let guesses = tokio::join!(
+            attempt("X", "nope", PROTOCOL),
+            attempt("X", "nope", PROTOCOL),
+            attempt("X", "nope", PROTOCOL),
+            attempt("X", "nope", PROTOCOL)
+        );
+        for e in [guesses.0, guesses.1, guesses.2, guesses.3] {
+            assert!(
+                matches!(
+                    e,
+                    ConnectError::Rejected(
+                        RejectReason::WrongPassword | RejectReason::LockedOut(_)
+                    )
+                ),
+                "{e:?}"
+            );
+        }
+    }
+    // Now even the right password waits.
+    let locked = attempt("X", "secret", PROTOCOL).await;
+    assert!(
+        matches!(locked, ConnectError::Rejected(RejectReason::LockedOut(10))),
+        "{locked:?}"
+    );
+    // A client of 0.5 hears it as a ban for a while.
+    let old = attempt("X", "secret", 5).await;
+    assert!(
+        matches!(&old, ConnectError::Rejected(RejectReason::Banned(t)) if t.contains("10 min")),
+        "{old:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -147,12 +147,7 @@ impl Server {
             .with_context(|| format!("cannot listen on {}", config.bind))?;
         Ok(Self {
             endpoint,
-            hub: Arc::new(Hub::new(
-                config.name.clone(),
-                config.password.clone(),
-                config.max_users,
-                store,
-            )),
+            hub: Arc::new(Hub::new(config, store)),
         })
     }
 
@@ -220,10 +215,14 @@ async fn serve(hub: Arc<Hub>, incoming: Incoming, pending: PendingSlot) -> Resul
         Ok(joined) => joined,
         Err(reason) => {
             warn!(%peer, "rejected: {reason}");
-            if reason == RejectReason::WrongPassword {
+            if matches!(
+                reason,
+                RejectReason::WrongPassword | RejectReason::LockedOut(_)
+            ) {
                 // Holding the pending slot slows down password guessing.
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
+            let reason = reason.for_protocol(protocol);
             write_msg(&mut send, &ServerMsg::Rejected(reason)).await?;
             send.finish()?;
             // Give the client time to read the reason before the connection goes away.

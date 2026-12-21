@@ -48,7 +48,7 @@ The server keeps everything in its data folder:
 
 | File | Holds |
 | --- | --- |
-| `voxden-server.toml` | name, address, password and user limit; restart the server after a change |
+| `voxden-server.toml` | name, address, password and user limits; restart the server after a change |
 | `voxden.db` | channels, groups, rights, bans and profile pictures; changed in the client |
 | `cert.der`, `key.der` | the server's identity; `key.der` is secret |
 
@@ -84,6 +84,11 @@ A and AAAA records to *DNS only*: its proxy does not forward UDP.
 - The server answers a connection attempt with a forged sender with one small packet only, so it
   cannot be used to flood others (a problem TeamSpeak 3 servers have). One address can have 4
   connections at a time that have not logged in yet, all together 64.
+- After **10 wrong passwords in 10 minutes** an address has to wait 10 minutes, even with the
+  right password. At most **8 users** from one address can be connected at a time
+  (`max_users_per_address`, 0 = no limit), for example several people behind one router. With
+  IPv6 a whole /64 network counts as one address. Admins are not held by either.
+- More on this: [Protection against misuse](protocol.md#protection-against-misuse).
 - Give your users the address, the password and the fingerprint the server prints at the start.
   The client shows the fingerprint on the first connection, so they can check it.
 

@@ -822,6 +822,29 @@ async fn admins_do_not_need_the_server_password() {
         r.me().unwrap().groups == [members]
     })
     .await;
+
+    // Strangers at the same address guess until it is locked; known people still get in.
+    let guess = || server.try_join("X", "nope", ClientIdentity::generate().unwrap());
+    for _ in 0..3 {
+        let (a, b, c, d) = tokio::join!(guess(), guess(), guess(), guess());
+        assert!([a, b, c, d].iter().all(Result::is_err));
+    }
+    let stranger = ClientIdentity::generate().unwrap();
+    let locked = server.try_join("Y", "secret", stranger).await;
+    assert!(
+        matches!(
+            locked,
+            Err(ConnectError::Rejected(RejectReason::LockedOut(_)))
+        ),
+        "{:?}",
+        locked.map(|_| ())
+    );
+    let ann_identity = ann.options.identity.clone();
+    drop(ann);
+    server
+        .try_join("Ann", "secret", ann_identity)
+        .await
+        .unwrap();
 }
 
 fn picture(fill: u8) -> Vec<u8> {

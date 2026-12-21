@@ -41,7 +41,8 @@ Voice is Opus over QUIC. The connection to the server is always encrypted (TLS 1
 server itself can read voice and messages, so this is not end-to-end encryption.
 
 A new message goes to the end of its enum in `crates/proto` and raises `PROTOCOL`; released
-messages never change, or older versions could not connect any more.
+messages never change, or older versions could not connect any more. How it all works, with
+diagrams: [How the protocol works](protocol.md).
 
 ## Releases and the update key
 

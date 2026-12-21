@@ -5,13 +5,13 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{Mutex, MutexGuard},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
 use quinn::{Connection, VarInt};
 use tokio::sync::mpsc;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use voxden_proto::{
     clean_chat, clean_line, clean_nick, is_avatar, rights, Ban, Channel, ChannelId, ChannelSpec,
     ChatTo, ClientMsg, Group, GroupId, GroupKind, LeftWhy, Member, RejectReason, RightsOf,
@@ -22,7 +22,7 @@ use voxden_proto::{
 use crate::{
     rights::{On, PersonId},
     store::{self, is_password, now, KeyFor, NewChannel, Store},
-    RateLimit,
+    Config, RateLimit,
 };
 
 /// A client that is this many control messages behind is dropped.
@@ -31,6 +31,75 @@ const MAX_CHANNELS: usize = 1000;
 const MAX_GROUPS: usize = 200;
 const MAX_REASON_CHARS: usize = 200;
 const MAX_ABOUT_CHARS: usize = 32;
+
+/// Wrong server passwords from one address before it has to wait.
+const WRONG_PASSWORDS: u32 = 10;
+/// The time in which they count, and then the wait.
+const LOCKOUT: Duration = Duration::from_secs(10 * 60);
+/// Addresses with wrong passwords that are remembered at most; the oldest go first.
+const MAX_REMEMBERED: usize = 4096;
+
+/// Where a connection comes from, for the limits per address. An IPv6 user usually has a
+/// whole /64 network and can change the address inside it at will.
+fn network_of(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            IpAddr::V6(bits.into())
+        }
+        v4 => v4,
+    }
+}
+
+/// Wrong server passwords from one address.
+struct Failures {
+    count: u32,
+    first: Instant,
+    locked_until: Option<Instant>,
+}
+
+impl Failures {
+    fn forgotten_at(&self) -> Instant {
+        self.locked_until.unwrap_or(self.first + LOCKOUT)
+    }
+}
+
+/// Addresses that sent wrong server passwords, by `network_of`.
+#[derive(Default)]
+struct Lockout(HashMap<IpAddr, Failures>);
+
+impl Lockout {
+    /// Minutes until `network` may try a password again, if it has to wait.
+    fn locked(&self, network: IpAddr, now: Instant) -> Option<u32> {
+        let until = self.0.get(&network)?.locked_until?;
+        let left = until.checked_duration_since(now).filter(|d| !d.is_zero())?;
+        Some(left.as_secs().div_ceil(60).max(1) as u32)
+    }
+
+    fn wrong_password(&mut self, network: IpAddr, now: Instant) {
+        self.0.retain(|_, f| f.forgotten_at() > now);
+        if self.0.len() >= MAX_REMEMBERED && !self.0.contains_key(&network) {
+            let oldest = self.0.iter().min_by_key(|(_, f)| f.first);
+            if let Some(oldest) = oldest.map(|(ip, _)| *ip) {
+                self.0.remove(&oldest);
+            }
+        }
+        let fresh = || Failures {
+            count: 0,
+            first: now,
+            locked_until: None,
+        };
+        let failures = self.0.entry(network).or_insert_with(fresh);
+        if failures.forgotten_at() <= now {
+            *failures = fresh();
+        }
+        failures.count += 1;
+        if failures.count >= WRONG_PASSWORDS && failures.locked_until.is_none() {
+            failures.locked_until = Some(now + LOCKOUT);
+            warn!(%network, "{WRONG_PASSWORDS} wrong passwords: no logins from there for 10 min");
+        }
+    }
+}
 
 /// Counts the gaps between the numbers of voice packets.
 #[derive(Default)]
@@ -116,12 +185,14 @@ pub struct Hub {
     pub name: String,
     pub password: String,
     pub max_users: usize,
+    pub max_users_per_address: usize,
     state: Mutex<State>,
 }
 
 struct State {
     next_id: UserId,
     clients: HashMap<UserId, Client>,
+    lockout: Lockout,
     store: Store,
     /// What the clients were told last.
     channels: Vec<Channel>,
@@ -1421,14 +1492,16 @@ fn because(reason: &str) -> String {
 }
 
 impl Hub {
-    pub fn new(name: String, password: String, max_users: usize, store: Store) -> Self {
+    pub fn new(config: &Config, store: Store) -> Self {
         Self {
-            name,
-            password,
-            max_users,
+            name: config.name.clone(),
+            password: config.password.clone(),
+            max_users: config.max_users,
+            max_users_per_address: config.max_users_per_address,
             state: Mutex::new(State {
                 next_id: 0,
                 clients: HashMap::new(),
+                lockout: Lockout::default(),
                 channels: store.channels.clone(),
                 groups: store.groups.clone(),
                 store,
@@ -1449,12 +1522,24 @@ impl Hub {
         protocol: u8,
     ) -> Result<(UserId, mpsc::Receiver<ServerMsg>), RejectReason> {
         let ip = conn.remote_address().ip().to_canonical();
+        let network = network_of(ip);
         let mut state = self.state();
         let state = &mut *state;
         let person = state.store.person(uid);
         let can = |name| state.store.rules.of(person, None, name) != 0;
-        if !same_password(password, &self.password) && !can("b_virtualserver_join_ignore_password")
-        {
+        let admin = can("b_client_ignore_bans");
+        // Members are known by their key, which nobody else at the same address can use, so
+        // the limits per address only hold strangers.
+        let stranger = person.is_none();
+        let needs_password = !can("b_virtualserver_join_ignore_password");
+        let now = Instant::now();
+        if stranger {
+            if let Some(minutes) = state.lockout.locked(network, now) {
+                return Err(RejectReason::LockedOut(minutes));
+            }
+        }
+        if needs_password && !same_password(password, &self.password) {
+            state.lockout.wrong_password(network, now);
             return Err(RejectReason::WrongPassword);
         }
         let address = ip.to_string();
@@ -1462,12 +1547,19 @@ impl Hub {
             let hit = b.uid.as_ref() == Some(uid) || b.ip.as_ref() == Some(&address);
             hit && !b.is_over()
         });
-        if let Some(ban) = ban.filter(|_| !can("b_client_ignore_bans")) {
+        if let Some(ban) = ban.filter(|_| !admin) {
             return Err(RejectReason::Banned(because(&ban.reason)));
         }
         let nick = clean_nick(nick).ok_or(RejectReason::BadNickname)?;
         if state.clients.len() >= self.max_users {
             return Err(RejectReason::ServerFull);
+        }
+        let limit = self.max_users_per_address;
+        if limit != 0 && stranger {
+            let here = state.clients.values();
+            if here.filter(|c| network_of(c.ip) == network).count() >= limit {
+                return Err(RejectReason::TooManyFromAddress);
+            }
         }
         let taken = |n: &str| state.clients.values().any(|c| c.user.nick == n);
         let nick = if taken(&nick) {
@@ -1647,6 +1739,38 @@ fn same_password(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_ipv6_network_counts_as_one_address() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let a = network_of(ip("2a0f:6284:4300:101::11a8"));
+        assert_eq!(a, network_of(ip("2a0f:6284:4300:101:dead:beef:1:2")));
+        assert_ne!(a, network_of(ip("2a0f:6284:4300:102::11a8")));
+        assert_eq!(network_of(ip("::ffff:5.231.58.41")), ip("5.231.58.41"));
+        assert_ne!(network_of(ip("5.231.58.41")), network_of(ip("5.231.58.42")));
+    }
+
+    #[test]
+    fn wrong_passwords_lock_for_a_while() {
+        let mut lockout = Lockout::default();
+        let network = network_of("10.0.0.1".parse().unwrap());
+        let start = Instant::now();
+        let mut state = |at: Duration, wrong: bool| {
+            let now = start + at;
+            if wrong {
+                lockout.wrong_password(network, now);
+            }
+            lockout.locked(network, now)
+        };
+        for _ in 1..WRONG_PASSWORDS {
+            assert_eq!(state(Duration::ZERO, true), None);
+        }
+        assert_eq!(state(Duration::from_secs(1), true), Some(10));
+        assert_eq!(state(Duration::from_secs(9 * 60 + 1), false), Some(1));
+        assert_eq!(state(LOCKOUT + Duration::from_secs(1), false), None);
+        // Old guesses no longer count.
+        assert_eq!(state(LOCKOUT * 3, true), None);
+    }
 
     #[test]
     fn passwords() {

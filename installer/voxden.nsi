@@ -223,6 +223,17 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+; Windows keeps the icons of shortcuts in a cache, so a new icon only showed after a restart.
+; ie4uinit renews it (SHChangeNotify did not, checked in Windows Sandbox). This installer is
+; 32-bit: Sysnative is the real System32.
+Function .onInstSuccess
+  ${If} ${FileExists} "$WINDIR\Sysnative\ie4uinit.exe"
+    nsExec::Exec '"$WINDIR\Sysnative\ie4uinit.exe" -show'
+  ${Else}
+    nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'
+  ${EndIf}
+FunctionEnd
+
 Function SkipForEveryone
   ${If} $AllUsers == 1
     Abort

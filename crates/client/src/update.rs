@@ -449,6 +449,10 @@ fn start(program: &Path) -> std::io::Result<Child> {
 /// Deletes the version before this one as soon as it has ended.
 fn clean_up(program: &Path) {
     let old = beside(program, ".old");
+    if old.exists() {
+        // Just updated: the new version may bring a new icon.
+        refresh_icons();
+    }
     for _ in 0..20 {
         if !old.exists() || fs::remove_file(&old).is_ok() {
             return;
@@ -456,6 +460,29 @@ fn clean_up(program: &Path) {
         std::thread::sleep(Duration::from_secs(1));
     }
 }
+
+/// Windows keeps the icons of shortcuts in a cache: without this, the desktop and the start
+/// menu showed the icon of the version before until a restart. Windows' own `ie4uinit -show`
+/// renews it; `SHChangeNotify` did not (checked in Windows Sandbox).
+#[cfg(windows)]
+fn refresh_icons() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some(windows) = std::env::var_os("SystemRoot") else {
+        return;
+    };
+    let program = PathBuf::from(windows).join(r"System32\ie4uinit.exe");
+    if let Err(e) = Command::new(program)
+        .arg("-show")
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        crate::logfile::problem(&format!("Could not renew the icons: {e}"));
+    }
+}
+
+#[cfg(not(windows))]
+fn refresh_icons() {}
 
 /// The entry of a VoxDen installed only for this user, under HKEY_CURRENT_USER. The setup
 /// writes it; one installed for everyone has its entry under HKEY_LOCAL_MACHINE, which the

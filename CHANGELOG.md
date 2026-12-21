@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The new icon shows at once on Windows:** after an update by the setup or by VoxDen itself,
+  Windows renews its icon cache, so the desktop and the start menu no longer show the old logo
+  until a restart.
+
 ## 0.8.1 – 2026-12-21
 
 Protocol 7. Works with servers and clients of 0.2 to 0.8; only the client changed.

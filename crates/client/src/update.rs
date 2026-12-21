@@ -33,6 +33,9 @@ const MANIFEST: &str = "update.txt";
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 /// The setup, for a VoxDen installed for all users: it cannot replace itself there.
 const SETUP: &str = "windows-setup";
+/// The whole AppImage, for a VoxDen started from one: its program inside cannot be replaced.
+/// Since 0.8.0.
+const APPIMAGE: &str = "linux-appimage";
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_PROGRAM_BYTES: u64 = 200 * 1024 * 1024;
@@ -87,7 +90,7 @@ pub struct Updater {
 
 impl Updater {
     pub fn new(ctx: egui::Context) -> Self {
-        let program = std::env::current_exe().ok();
+        let program = appimage().or_else(|| std::env::current_exe().ok());
         if let Some(program) = program.clone() {
             std::thread::spawn(move || {
                 clean_up(&program);
@@ -130,7 +133,12 @@ impl Updater {
             *state = State::Checking;
         }
         self.work(move |_| {
-            let found = load_manifest(SOURCE, KEY).and_then(|m| offer(&m, VERSION));
+            let platform = if appimage().is_some() {
+                APPIMAGE
+            } else {
+                PLATFORM
+            };
+            let found = load_manifest(SOURCE, KEY).and_then(|m| offer(&m, VERSION, platform));
             match found {
                 Ok(Some(offer)) => State::Available(offer),
                 _ if quiet => State::Idle,
@@ -236,10 +244,11 @@ fn check_manifest(text: &str, key: &str) -> Result<Manifest> {
 }
 
 /// `None` if there is nothing newer for this system.
-fn offer(manifest: &Manifest, current: &str) -> Result<Option<Offer>> {
+/// `platform` names the file to take: [`PLATFORM`] or [`APPIMAGE`].
+fn offer(manifest: &Manifest, current: &str, platform: &str) -> Result<Option<Offer>> {
     let new = numbers(&manifest.version).context("the update has no valid version")?;
     let current = numbers(current).context("this program has no valid version")?;
-    let file = manifest.files.get(PLATFORM);
+    let file = manifest.files.get(platform);
     let Some(file) = file.filter(|_| new > current) else {
         return Ok(None);
     };
@@ -254,6 +263,16 @@ fn offer(manifest: &Manifest, current: &str) -> Result<Option<Offer>> {
         file: file.clone(),
         setup: setup.cloned(),
     }))
+}
+
+/// The AppImage file this VoxDen runs from, if it was started from one. Its runtime says so in
+/// `APPIMAGE`.
+fn appimage() -> Option<PathBuf> {
+    if cfg!(windows) {
+        return None;
+    }
+    let path = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    (path.is_absolute() && path.is_file()).then_some(path)
 }
 
 /// Whether the program can be replaced where it is: not so in "Program Files".
@@ -609,7 +628,7 @@ mod tests {
         let (key, public) = key();
         let offered = |version: &str, current: &str| {
             let text = signed(&key, version, "voxden", b"program");
-            offer(&check_manifest(&text, &public).unwrap(), current)
+            offer(&check_manifest(&text, &public).unwrap(), current, PLATFORM)
         };
         assert!(offered("0.2.0", "0.1.9").unwrap().is_some());
         assert!(offered("0.10.0", "0.9.0").unwrap().is_some());
@@ -628,19 +647,38 @@ mod tests {
             );
             serde_json::from_str::<Manifest>(&json).unwrap()
         };
-        let found = offer(&manifest("VoxDen-0.5.0-setup.exe"), "0.4.1")
+        let found = offer(&manifest("VoxDen-0.5.0-setup.exe"), "0.4.1", PLATFORM)
             .unwrap()
             .unwrap();
         assert_eq!(found.setup.is_some(), cfg!(windows));
         assert_eq!(
-            offer(&manifest("../evil.exe"), "0.4.1").is_err(),
+            offer(&manifest("../evil.exe"), "0.4.1", PLATFORM).is_err(),
             cfg!(windows)
         );
         // Manifests of 0.4 have no setup.
         let (key, public) = key();
         let old = signed(&key, "0.5.0", "voxden", b"program");
-        let found = offer(&check_manifest(&old, &public).unwrap(), "0.4.1").unwrap();
+        let found = offer(&check_manifest(&old, &public).unwrap(), "0.4.1", PLATFORM).unwrap();
         assert_eq!(found.unwrap().setup, None);
+    }
+
+    #[test]
+    fn an_appimage_takes_only_an_appimage() {
+        let manifest = |appimage: bool| {
+            let file = r#"{"name":"voxden-0.8.0-linux","size":10,"sha256":"00"}"#;
+            let image = r#","linux-appimage":{"name":"VoxDen-0.8.0-x86_64.AppImage","size":10,"sha256":"00"}"#;
+            let image = if appimage { image } else { "" };
+            let json = format!(
+                r#"{{"product":"voxden","version":"0.8.0","files":{{"linux":{file}{image}}}}}"#
+            );
+            serde_json::from_str::<Manifest>(&json).unwrap()
+        };
+        let found = offer(&manifest(true), "0.7.0", APPIMAGE).unwrap().unwrap();
+        assert_eq!(found.file.name, "VoxDen-0.8.0-x86_64.AppImage");
+        let found = offer(&manifest(true), "0.7.0", PLATFORM).unwrap().unwrap();
+        assert_eq!(found.file.name, "voxden-0.8.0-linux");
+        // Never the bare program into an AppImage.
+        assert_eq!(offer(&manifest(false), "0.7.0", APPIMAGE).unwrap(), None);
     }
 
     #[test]
@@ -658,7 +696,7 @@ mod tests {
         let program = dir.path().join("voxden");
         fs::write(&program, "old").unwrap();
         let load = |source: &str| {
-            let found = offer(&load_manifest(source, &public)?, "0.1.0")?;
+            let found = offer(&load_manifest(source, &public)?, "0.1.0", PLATFORM)?;
             download(
                 source,
                 &found.unwrap().file,

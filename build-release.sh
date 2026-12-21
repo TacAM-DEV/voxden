@@ -13,6 +13,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 ./build-windows.sh
 ./build-installer.sh
 ./build-linux.sh
+./build-appimage.sh
 ./build-streamdeck.sh
 
 ./dev.sh sh -euc '
@@ -43,6 +44,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
   cp ../../windows/VoxDen-setup.exe "../VoxDen-$version-setup.exe"
   cp ../../windows/voxden.exe "../voxden-$version-windows.exe"
   cp ../../linux/voxden "../voxden-$version-linux"
+  cp ../../linux/VoxDen-x86_64.AppImage "../VoxDen-$version-x86_64.AppImage"
   cp ../../streamdeck/VoxDen.streamDeckPlugin "../VoxDen-$version.streamDeckPlugin"
   cd .. && rm -r tmp' sh "$version"
 release/sign-update.sh "$version" dist/release

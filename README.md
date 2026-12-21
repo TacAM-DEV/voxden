@@ -48,7 +48,7 @@
 
 1. **Download** from the [latest release](https://github.com/TacAM-DEV/voxden/releases/latest):
    on Windows `VoxDen-…-setup.exe`, which can also take over your TeamSpeak 3 settings, and the
-   server; on Linux the `.tar.gz` files.
+   server; on Linux `VoxDen-…-x86_64.AppImage` for the client and the server's `.tar.gz`.
 2. **Start `voxden-server`.** It creates its configuration in the folder it is started from
    and prints its fingerprint and a one-time key for the first admin.
 3. **Start `voxden`**, connect to `127.0.0.1`, compare the fingerprint and trust it.

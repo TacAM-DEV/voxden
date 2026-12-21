@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **AppImage for Linux:** `VoxDen-…-x86_64.AppImage` runs on most Linux desktops as one file
+  and updates itself as a whole; the `.tar.gz` stays.
 - **TacAM colors:** the dark look takes the grays, blue, red, amber and green of TacAM, as in
   its HUD; the light look the same hues, darker.
 - **Double click as the system has it:** a double click may take as long as the system allows

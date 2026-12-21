@@ -48,7 +48,11 @@ everyone, VoxDen takes over the settings of each user at their own first start. 
 identities and the level of the voice activation are not taken over. What it took is in
 `%APPDATA%\VoxDen\ts3-settings.txt`; `voxden --take-over-ts3` does the same by hand.
 
-**Linux:** unpack `VoxDen-…-linux.tar.gz` and start `./voxden`.
+**Linux:** `VoxDen-…-x86_64.AppImage` is one file that runs on most desktops (glibc 2.35 or
+newer: Ubuntu 22.04, Debian 12, Fedora, Arch and newer): make it executable (`chmod +x`, or
+*Properties > Permissions* in the file manager) and start it. It updates itself as a whole.
+Where the system has no FUSE (some containers and minimal systems), unpack
+`VoxDen-…-linux.tar.gz` instead and start `./voxden`.
 
 ## Bookmarks
 

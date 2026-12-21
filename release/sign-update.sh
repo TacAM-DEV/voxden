@@ -18,7 +18,9 @@ files = {}
 # windows-setup updates a VoxDen installed for all users; clients before 0.5 ignore it.
 for system, name in (("windows", f"voxden-{version}-windows.exe"),
                      ("linux", f"voxden-{version}-linux"),
-                     ("windows-setup", f"VoxDen-{version}-setup.exe")):
+                     ("windows-setup", f"VoxDen-{version}-setup.exe"),
+                     # Clients before 0.8 ignore it.
+                     ("linux-appimage", f"VoxDen-{version}-x86_64.AppImage")):
     path = pathlib.Path(name)
     content = path.read_bytes()
     digest = hashlib.sha256(content).hexdigest()

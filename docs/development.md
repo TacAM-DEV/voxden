@@ -13,6 +13,7 @@ Only Docker is needed; `dev.sh` runs a command in the toolchain container.
 ./dev.sh cargo clippy --workspace --all-targets -- -D warnings
 ./build-windows.sh         # dist/windows/voxden.exe and voxden-server.exe
 ./build-linux.sh           # dist/linux/voxden and voxden-server
+./build-appimage.sh        # dist/linux/VoxDen-x86_64.AppImage (after build-linux.sh)
 ./build-installer.sh       # dist/windows/VoxDen-setup.exe (after build-windows.sh), with NSIS
 ./test-installer.sh        # installs it silently in Wine (for me, for everyone, update, self-update, removal) and checks it
 ./build-streamdeck.sh      # dist/streamdeck/VoxDen.streamDeckPlugin

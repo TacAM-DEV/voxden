@@ -23,6 +23,7 @@ use crate::{
     actions,
     admin::Admin,
     audio::{self, Direction},
+    badges::Badges,
     chat::{LogKind, OLD_CLIENT, TOO_OLD},
     controller::{Controller, Phase, Shared},
     drag::{self, Dragged, Drop, Place},
@@ -89,6 +90,7 @@ pub struct App {
     hidden_minimized: bool,
     admin: Admin,
     profiles: Profiles,
+    badges: Badges,
     updater: Updater,
     logo: TextureHandle,
     selection: Selection,
@@ -176,6 +178,7 @@ impl App {
             hidden_minimized: false,
             admin: Admin::default(),
             profiles: Profiles::default(),
+            badges: Badges::default(),
             updater,
             logo: ctx.load_texture("logo", image, options),
             selection: Selection::Server,
@@ -713,9 +716,10 @@ impl App {
             marks.push(Icon::Away);
         }
         let blocked = self.settings.is_blocked(&user.uid);
+        let nick = room.shown_nick(user);
         let row = Row {
             indent,
-            text: &user.nick,
+            text: &nick,
             bold: user.id == room.my_id,
             selected: self.selection == Selection::User(user.id) || self.picked.contains(&user.id),
             marks: &marks,
@@ -735,6 +739,21 @@ impl App {
                 p.circle_filled(rect.center(), r * 0.72, colors.idle);
             }
         });
+        // As in TeamSpeak 3: the icons of the groups at the right end of the row.
+        let painter = ui.painter_at(response.rect);
+        let mut right = response.rect.right() - 6.0;
+        for (_, look) in room.shown_groups(user).iter().rev() {
+            let square = Rect::from_min_size(
+                egui::pos2(right - 16.0, response.rect.center().y - 8.0),
+                Vec2::splat(16.0),
+            );
+            if self
+                .badges
+                .paint(ui.ctx(), &painter, &self.shared, square, look.icon)
+            {
+                right -= 20.0;
+            }
+        }
         if response.clicked() {
             self.pick(ui, user.id);
         }
@@ -893,7 +912,8 @@ impl App {
                 let me = id == room.my_id;
                 let kind = if me { "You" } else { "User" };
                 let picture = self.profiles.picture(ui.ctx(), &self.shared, room, id);
-                title(ui, &user.nick, kind);
+                title(ui, &room.shown_nick(user), kind);
+                self.group_badges(ui, room, user);
                 let on_off = |muted| if muted { "muted" } else { "on" }.to_string();
                 let names = |kind, ids: &[_]| {
                     let all = room.groups.iter().filter(|g| g.kind == kind);
@@ -961,6 +981,24 @@ impl App {
                 ui.label(RichText::new(hint).color(palette(ui).dim));
             }
         }
+    }
+
+    /// The groups of a user that have an icon, each with its name.
+    fn group_badges(&mut self, ui: &mut egui::Ui, room: &Room, user: &User) {
+        let shown = room.shown_groups(user);
+        let with_icon: Vec<_> = shown.iter().filter(|(_, l)| l.icon != 0).collect();
+        if with_icon.is_empty() {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (group, look) in with_icon {
+                self.badges.show(ui, &self.shared, look.icon, 16.0);
+                ui.label(RichText::new(&group.name).color(palette(ui).dim));
+                ui.add_space(8.0);
+            }
+        });
+        ui.add_space(4.0);
     }
 
     fn welcome(&mut self, ui: &mut egui::Ui, phase: &Phase) {
@@ -1642,6 +1680,7 @@ impl eframe::App for App {
             self.selection = Selection::Server;
             self.admin.close();
             self.profiles.close();
+            self.badges.close();
             self.shared.talk_button.store(false, Relaxed);
         }
         if let Some(mode) = self.shared.new_talk_mode.lock().unwrap().take() {

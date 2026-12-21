@@ -83,7 +83,9 @@ async fn control(events: &mut Receiver<Event>) -> ServerMsg {
             .expect("no event")
         {
             // Comes with everybody and says nothing about who is where.
-            Some(Event::Control(ServerMsg::About { .. })) => {}
+            Some(Event::Control(
+                ServerMsg::About { .. } | ServerMsg::GroupLooks(_) | ServerMsg::Icons(_),
+            )) => {}
             Some(Event::Control(msg)) => return msg,
             Some(Event::Voice(_)) => {}
             other => panic!("unexpected {other:?}"),

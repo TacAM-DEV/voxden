@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Icons of groups, as in TeamSpeak 3** (#13, protocol 8, needs the new server): a group can
+  have an icon, shown at the right end of its members' rows and below a selected user's name,
+  and can show its name before or after the nickname. Five icons are built into the client
+  (new servers show a red shield by *Admin*); admins add their own PNG files of up to 8 KB.
+  The TeamSpeak 3 import takes the icons over with `--icons`.
+- **Loss from a silent user shows –** instead of 0 % (servers of 0.9 and newer).
 - **Drag and drop in the server tree:** drag users onto a channel to move them, and channels
   inside, above or below other channels. Ctrl-click and Shift-click pick several users to move
   them at once. A green or red mark shows where it lands and whether that is allowed; Escape

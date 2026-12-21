@@ -15,7 +15,7 @@ use image::{
     ImageReader, Limits, Rgba, RgbaImage,
 };
 use voxden_core::room::Room;
-use voxden_proto::{ClientMsg, ServerMsg, Stats, UserId, MAX_AVATAR_BYTES};
+use voxden_proto::{ClientMsg, ServerMsg, Stats, UserId, MAX_AVATAR_BYTES, NOT_MEASURED};
 
 use crate::{chat::TOO_OLD, controller::Shared, graph::History, theme::palette};
 
@@ -88,7 +88,7 @@ fn decode(data: &[u8]) -> Result<ColorImage> {
     Ok(ColorImage::from_rgba_unmultiplied(size, &image))
 }
 
-fn load(ctx: &egui::Context, name: &str, data: &[u8]) -> Result<TextureHandle> {
+pub fn load(ctx: &egui::Context, name: &str, data: &[u8]) -> Result<TextureHandle> {
     let options = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
     Ok(ctx.load_texture(name, decode(data)?, options))
 }
@@ -126,6 +126,8 @@ struct Watched {
 pub struct Inbox {
     /// Hash and file.
     pictures: Vec<(String, Vec<u8>)>,
+    /// Icons of groups: number and file.
+    pub icons: Vec<(u32, Vec<u8>)>,
     stats: HashMap<UserId, Watched>,
     /// Kept also while nobody looks, until the connection ends.
     history: HashMap<UserId, History>,
@@ -135,6 +137,7 @@ impl Inbox {
     pub fn receive(&mut self, msg: ServerMsg) {
         match msg {
             ServerMsg::Avatar { hash, data } => self.pictures.push((hash, data)),
+            ServerMsg::Icon { id, data } => self.icons.push((id, data)),
             ServerMsg::Stats(id, stats) => {
                 if let Some(watched) = self.stats.get_mut(&id) {
                     let now = Instant::now();
@@ -391,7 +394,10 @@ impl Profiles {
             let rows = [
                 (
                     "Packet loss",
-                    ways.map(|t| format!("{:.2} %", f64::from(t.loss) / 100.0)),
+                    ways.map(|t| match t.loss {
+                        NOT_MEASURED => "–".into(),
+                        loss => format!("{:.2} %", f64::from(loss) / 100.0),
+                    }),
                 ),
                 ("Packets", ways.map(|t| t.packets.to_string())),
                 ("Data", ways.map(|t| bytes(t.bytes))),

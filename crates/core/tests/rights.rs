@@ -9,8 +9,8 @@ use voxden_core::{
     room::Room,
 };
 use voxden_proto::{
-    ChannelSpec, ChatTo, ClientMsg, GroupId, GroupKind, RejectReason, RightsOf, ServerMsg, UserId,
-    Value, MAX_AVATAR_BYTES,
+    icon_id, ChannelSpec, ChatTo, ClientMsg, GroupId, GroupKind, RejectReason, RightsOf, ServerMsg,
+    UserId, Value, MAX_AVATAR_BYTES,
 };
 use voxden_server::{store::Store, ChannelConfig, Config, Identity, Server};
 
@@ -214,6 +214,8 @@ async fn guests_can_do_nothing_to_others() {
         ClientMsg::UseKey("AAAAA-AAAAA-AAAAA-AAAAA".into()),
         ClientMsg::CreateKey(admins),
         ClientMsg::DeleteAvatar(target),
+        ClientMsg::AddIcon(vec![0; 16]),
+        ClientMsg::DeleteIcon(100),
     ] {
         let shown = format!("{msg:?}");
         guest.send(msg);
@@ -222,8 +224,14 @@ async fn guests_can_do_nothing_to_others() {
         assert!(!text.contains("see its log"), "{shown}");
     }
     while let Ok(event) = other.events.try_recv() {
-        // Both told their programs when they came; nobody else noticed anything.
-        let is_about = matches!(event, Event::Control(ServerMsg::About { .. }));
+        // Both told their programs when they came, and got the looks of the groups; nobody
+        // else noticed anything.
+        let is_about = matches!(
+            event,
+            Event::Control(
+                ServerMsg::About { .. } | ServerMsg::GroupLooks(_) | ServerMsg::Icons(_)
+            )
+        );
         assert!(is_about, "{event:?}");
     }
     other.session.join(2, None);
@@ -967,6 +975,7 @@ async fn versions_before_profiles() {
         // It is not told about pictures and programs, and cannot break the connection.
         session.send(ClientMsg::GetStats(id));
         session.send(ClientMsg::GetAvatar(ann.id()));
+        session.send(ClientMsg::GetIcon(100));
         tokio::time::sleep(Duration::from_millis(200)).await;
         while let Ok(event) = events.try_recv() {
             match event {
@@ -976,6 +985,53 @@ async fn versions_before_profiles() {
         }
         session.disconnect();
     }
+}
+
+/// A PNG header of 16×16 pixels; the server reads no further.
+fn icon(fill: u8) -> Vec<u8> {
+    let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x10\0\0\0\x10".to_vec();
+    data.extend([fill; 40]);
+    data
+}
+
+#[tokio::test]
+async fn icons_and_looks_of_groups() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    let admins = admin.group("Admin", GroupKind::Server);
+    // New servers show the shield of the client by the admins.
+    let shield = |r: &Room| r.looks.get(&admins).map(|l| l.icon);
+    ann.until("the looks", |r, _| shield(r) == Some(100)).await;
+    let other = admin.id();
+    let is_admin =
+        move |r: &Room, _: &ServerMsg| r.user(other).is_some_and(|u| u.groups == [admins]);
+    ann.until("the admin", is_admin).await;
+    let me = ann.room.user(other).unwrap().clone();
+    assert_eq!(ann.room.shown_groups(&me)[0].1.icon, 100);
+
+    ann.send(ClientMsg::AddIcon(icon(1)));
+    assert!(ann.refused().await.contains("right"));
+    admin.send(ClientMsg::AddIcon(b"<svg>".to_vec()));
+    assert!(admin.refused().await.contains("PNG"));
+    admin.send(ClientMsg::AddIcon(icon(1)));
+    let id = icon_id(&icon(1));
+    ann.until("the new icon", |r, _| r.icons == [id]).await;
+    ann.send(ClientMsg::GetIcon(id));
+    let file = ann.until("the file", |_, m| matches!(m, ServerMsg::Icon { .. }));
+    assert_eq!(file.await, ServerMsg::Icon { id, data: icon(1) });
+
+    // The look of a group is a right of it, as in TeamSpeak 3.
+    let group = RightsOf::Group(admins);
+    admin.send(right(group.clone(), "i_icon_id", id as i32));
+    admin.send(right(group, "i_group_show_name_in_tree", 1));
+    let looks = |r: &Room| r.looks.get(&admins).map(|l| (l.icon, l.show_name));
+    ann.until("the new look", |r, _| looks(r) == Some((id, 1)))
+        .await;
+    assert_eq!(ann.room.shown_nick(&me), "[Admin] Admin");
+
+    admin.send(ClientMsg::DeleteIcon(id));
+    ann.until("the icon gone", |r, _| r.icons.is_empty()).await;
 }
 
 async fn members_of(admin: &mut Person) -> Vec<voxden_proto::Member> {

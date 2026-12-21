@@ -45,6 +45,13 @@ newer.
 
 - **Profile pictures and connection details:** everybody may have a picture and see the
   details; admins also remove pictures of others and see IP addresses.
+- **Icons and names of groups:** as in TeamSpeak 3 these are rights of the group:
+  `i_icon_id` (the icon next to the names of its members), `i_group_sort_id` (lower comes
+  first) and `i_group_show_name_in_tree` (1: the group name before the nickname, 2: after it).
+  The icons 100, 200, 300, 500 and 600 are pictures of the client; others are PNG files of up to
+  64 × 64 pixels and 8 KB that the server keeps, at most 100. Adding and removing them needs
+  `b_icon_manage`. New servers show a red shield by *Admin*. Needs a server of VoxDen 0.9 or
+  newer.
 - **Messages and pokes:** switches for writing to the channel (everybody) and to the whole
   server (*Admin*), and a power for writing to single users and for poking them. Equal power
   is enough there, so without any numbers everybody reaches everybody; -1 takes it away.

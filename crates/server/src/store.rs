@@ -3,7 +3,7 @@
 //! it is read again after every change, so the two cannot drift apart.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs::File,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -13,7 +13,10 @@ use anyhow::{bail, ensure, Context, Result};
 use aws_lc_rs::{digest, pbkdf2, rand};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use tracing::info;
-use voxden_proto::{rights, Channel, ChannelId, Group, GroupId, GroupKind, Uid, Value};
+use voxden_proto::{
+    icon_id, rights, Channel, ChannelId, Group, GroupId, GroupKind, GroupLook, Uid, Value,
+    MAX_ICON_BYTES,
+};
 
 use crate::{
     config::ChannelConfig,
@@ -23,7 +26,8 @@ use crate::{
 pub const DB_FILE: &str = "voxden.db";
 const LOCK_FILE: &str = "voxden.lock";
 /// 2: the same tables, but with rights for messages and pokes. 3: profile pictures.
-const SCHEMA_VERSION: i64 = 3;
+/// 4: icons for groups.
+const SCHEMA_VERSION: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
 CREATE TABLE channels (
@@ -64,6 +68,12 @@ CREATE TABLE avatars (
 /// Pictures of at most 48 KB each, so this is below 50 MB.
 const MAX_AVATARS: usize = 1000;
 
+const ICONS: &str = "
+-- id: the CRC32 of the file, as TeamSpeak 3 names its icons.
+CREATE TABLE icons (id INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT;
+";
+pub const MAX_ICONS: usize = 100;
+
 #[derive(Debug, Clone)]
 pub struct Person {
     pub uid: Option<Uid>,
@@ -102,6 +112,30 @@ pub struct Data {
     pub channel_admin_group: GroupId,
     /// The hash of each profile picture; the pictures themselves stay in the file.
     pub avatars: HashMap<Uid, String>,
+    /// The icons for groups; the files stay in the file.
+    pub icons: BTreeSet<u32>,
+}
+
+impl Data {
+    /// How the members of each group are shown, from the rights of the group.
+    pub fn looks(&self) -> Vec<GroupLook> {
+        let value = |id, name| self.rules.needed(On::Group(id), name);
+        let looks = self.groups.iter().map(|g| GroupLook {
+            id: g.id,
+            sort: value(g.id, "i_group_sort_id"),
+            // TeamSpeak 3 stores the CRC32 as a number above i32, it arrives wrapped.
+            icon: value(g.id, "i_icon_id") as u32,
+            show_name: value(g.id, "i_group_show_name_in_tree").clamp(0, 2) as u8,
+        });
+        looks
+            .filter(|l| {
+                *l != GroupLook {
+                    id: l.id,
+                    ..GroupLook::default()
+                }
+            })
+            .collect()
+    }
 }
 
 pub struct Store {
@@ -159,6 +193,7 @@ impl Store {
             let tx = db.transaction()?;
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(AVATARS)?;
+            tx.execute_batch(ICONS)?;
             let admins = fill(&tx, channels)?;
             first_key = Some(new_key(&tx, KeyFor::Group(admins))?);
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -177,8 +212,12 @@ impl Store {
             if version == 1 {
                 add_rights(&tx, CHAT, chat_rights)?;
             }
-            add_rights(&tx, PROFILE, profile_rights)?;
-            tx.execute_batch(AVATARS)?;
+            if version <= 2 {
+                add_rights(&tx, PROFILE, profile_rights)?;
+                tx.execute_batch(AVATARS)?;
+            }
+            add_rights(&tx, ICON_RIGHTS, icon_rights)?;
+            tx.execute_batch(ICONS)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -252,6 +291,32 @@ impl Store {
             )?;
             Ok(true)
         })
+    }
+
+    /// Keeps an icon file. Returns its number, `None` if there is no room for it.
+    pub fn add_icon(&mut self, data: &[u8]) -> Result<Option<u32>> {
+        let id = icon_id(data);
+        if self.icons.len() >= MAX_ICONS && !self.icons.contains(&id) {
+            return Ok(None);
+        }
+        self.change(|tx| {
+            let sql = "INSERT OR REPLACE INTO icons (id, data) VALUES (?1, ?2)";
+            tx.execute(sql, params![id, data])?;
+            Ok(Some(id))
+        })
+    }
+
+    /// Groups that show it keep its number, as in TeamSpeak 3, and show nothing.
+    pub fn delete_icon(&mut self, id: u32) -> Result<()> {
+        self.change(|tx| {
+            tx.execute("DELETE FROM icons WHERE id = ?1", [id])?;
+            Ok(())
+        })
+    }
+
+    pub fn icon(&self, id: u32) -> Result<Option<Vec<u8>>> {
+        let sql = "SELECT data FROM icons WHERE id = ?1";
+        Ok(self.db.query_row(sql, [id], |r| r.get(0)).optional()?)
     }
 
     pub fn avatar(&self, uid: &str) -> Result<Option<(String, Vec<u8>)>> {
@@ -436,6 +501,11 @@ fn load(db: &Connection) -> Result<Data> {
                 default: defaults.contains(&id),
             })
         })?
+        .collect::<Result<_, _>>()?;
+
+    data.icons = db
+        .prepare("SELECT id FROM icons")?
+        .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
 
     data.avatars = db
@@ -842,6 +912,27 @@ fn profile_rights(power: i32) -> Vec<(&'static str, i32)> {
     rights
 }
 
+const ICON_RIGHTS: &[&str] = &[
+    "b_icon_manage",
+    "i_max_icon_filesize",
+    "i_icon_id",
+    "i_group_sort_id",
+    "i_group_show_name_in_tree",
+];
+
+/// The admins add icons and show the shield every client has; the looks of groups are given
+/// by the rights to change rights.
+fn icon_rights(power: i32) -> Vec<(&'static str, i32)> {
+    match power > 0 {
+        true => vec![
+            ("b_icon_manage", 1),
+            ("i_max_icon_filesize", MAX_ICON_BYTES as i32),
+            ("i_icon_id", 100),
+        ],
+        false => vec![],
+    }
+}
+
 /// For servers from before VoxDen had these rights. `defaults` says what a group gets that
 /// has this much power over groups.
 fn add_rights(
@@ -961,11 +1052,13 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
             // Everybody may talk to the admins.
             || *name == "i_client_needed_private_textmessage_power"
             || *name == "i_client_needed_poke_power"
-            || *name == "b_channel_group_inheritance_end";
+            || *name == "b_channel_group_inheritance_end"
+            || rights::LOOKS.contains(name);
         if !not_for_a_group {
             let value = match *name {
                 "i_client_ban_max_bantime" => -1,
                 "i_client_max_avatar_filesize" => AVATAR_BYTES,
+                "i_max_icon_filesize" => MAX_ICON_BYTES as i32,
                 _ if rights::is_switch(name) => 1,
                 _ => 75,
             };
@@ -973,6 +1066,8 @@ fn fill(tx: &Transaction, channels: &[ChannelConfig]) -> Result<GroupId> {
         }
         set(admins, &[(&rights::grant_of(name), 75)])?;
     }
+    // The shield every client has, like the admins of a new TeamSpeak 3 server.
+    set(admins, &[("i_icon_id", 100)])?;
 
     let visitors = new_group(tx, GroupKind::Channel, "Guest")?;
     set(visitors, &closed(50))?;
@@ -1103,8 +1198,11 @@ mod tests {
         assert!(store.use_key(&key, "ben", "Ben").unwrap().is_some());
     }
 
-    const NO_PROFILES: &str = "DROP TABLE avatars; DELETE FROM rights
-        WHERE name LIKE '%avatar%' OR name LIKE '%info_view' OR name LIKE '%address_view';";
+    const NO_ICONS: &str = "DROP TABLE icons; DELETE FROM rights
+        WHERE name LIKE '%icon%' OR name LIKE '%group_sort_id' OR name LIKE '%show_name_in_tree';";
+    const NO_PROFILES: &str = "DROP TABLE avatars; DROP TABLE icons; DELETE FROM rights
+        WHERE name LIKE '%avatar%' OR name LIKE '%info_view' OR name LIKE '%address_view'
+        OR name LIKE '%icon%' OR name LIKE '%group_sort_id' OR name LIKE '%show_name_in_tree';";
 
     /// Takes the new rights out again, as in a file from 0.2.
     fn as_in_0_2(dir: &Path, extra: &str) {
@@ -1190,6 +1288,72 @@ mod tests {
         assert_eq!(store.rules.needed(admins, "i_client_poke_power"), 0);
         let grant = rights::grant_of("i_client_poke_power");
         assert_eq!(store.rules.needed(admins, &grant), 75);
+    }
+
+    #[test]
+    fn a_file_from_0_8_gets_icons() {
+        let new = Store::in_memory(&channels()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path(), &channels()).unwrap());
+        let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        db.execute_batch(&format!("{NO_ICONS} PRAGMA user_version = 3;"))
+            .unwrap();
+        drop(db);
+        let store = Store::open(dir.path(), &channels()).unwrap();
+        assert_eq!(store.rules.values, new.rules.values, "like a new server");
+        let admins = store.looks();
+        assert_eq!(admins.len(), 1);
+        assert_eq!((admins[0].id, admins[0].icon), (3, 100), "the shield");
+    }
+
+    #[test]
+    fn icons_are_kept_by_their_crc() {
+        let mut store = Store::in_memory(&channels()).unwrap();
+        let mut icon = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x10\0\0\0\x10".to_vec();
+        let id = store.add_icon(&icon).unwrap().unwrap();
+        assert_eq!(id, icon_id(&icon));
+        assert_eq!(store.icon(id).unwrap(), Some(icon.clone()));
+        for i in 1..MAX_ICONS {
+            icon.push(i as u8);
+            assert!(store.add_icon(&icon).unwrap().is_some());
+        }
+        icon.push(0);
+        assert_eq!(store.add_icon(&icon).unwrap(), None, "full");
+        assert_eq!(
+            store.add_icon(&icon[..24]).unwrap(),
+            Some(id),
+            "already there"
+        );
+        store.delete_icon(id).unwrap();
+        assert!(!store.icons.contains(&id));
+        assert_eq!(store.icon(id).unwrap(), None);
+    }
+
+    #[test]
+    fn the_looks_of_groups_come_from_their_rights() {
+        let mut store = Store::in_memory(&channels()).unwrap();
+        for (name, value) in [
+            ("i_group_sort_id", 7),
+            // As TeamSpeak 3 stores a CRC32 above i32.
+            ("i_icon_id", 4_000_000_000u32 as i32),
+            ("i_group_show_name_in_tree", 9),
+        ] {
+            let value = Some(Value {
+                value,
+                ..Value::default()
+            });
+            store
+                .change(|tx| set_right(tx, On::Group(2), name, value))
+                .unwrap();
+        }
+        let member = store.looks().into_iter().find(|l| l.id == 2).unwrap();
+        let want = GroupLook {
+            id: 2,
+            sort: 7,
+            icon: 4_000_000_000,
+            show_name: 2,
+        };
+        assert_eq!(member, want);
     }
 
     #[test]

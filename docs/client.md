@@ -5,6 +5,7 @@
 - [Install](#install)
 - [Bookmarks](#bookmarks)
 - [Messages, pokes and away](#messages-pokes-and-away)
+- [Icons of groups](#icons-of-groups)
 - [Profile pictures and connection details](#profile-pictures-and-connection-details)
 - [Hotkeys](#hotkeys)
 - [Stream Deck](#stream-deck)
@@ -102,6 +103,15 @@ identity, so it stays when they change their name, and it applies on every serve
 
 <img src="images/block.png" alt="Bob marked as blocked in the list, his menu with Unblock, and in the channel only the messages of the others" width="820">
 
+## Icons of groups
+
+As in TeamSpeak 3, groups can have an icon: it shows at the right end of the row of each of
+their members, and with the group name below the name of a selected user. Groups can also
+put their name before or after the nickname, such as *[Admin] Alex*. Admins set both on the
+group, see [rights](rights.md).
+
+<img src="images/group-icons.png" alt="Alex in the list with the red shield of the group Admin at the end of his row, and the shield with the group name below his name on the right" width="820">
+
 ## Profile pictures and connection details
 
 *Self > Profile picture…* or a picture file dropped onto the window. The client cuts out the
@@ -119,7 +129,7 @@ Below them, two small graphs show ping and packet loss over the last 5 minutes, 
 tell a short problem from a lasting one. The client collects the numbers only while you look
 at the user (selected or in this window), only in memory. Packet loss is counted since the
 connection began: where its line rises, packets are being lost at that moment. Loss from the
-user is counted from their voice: it stays at 0 % until they talk.
+user is counted from their voice: it shows – until they talk (0 % on servers before 0.9).
 
 The IP address is only shown to those who have the right to see it, and your own to you. The
 version is what the other client says about itself.

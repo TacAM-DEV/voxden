@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 7;
+pub const PROTOCOL: u8 = 8;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -163,8 +163,25 @@ pub enum ChatTo {
 pub struct Traffic {
     pub packets: u64,
     pub bytes: u64,
-    /// Packets that were lost, in hundredths of a percent.
+    /// Packets that were lost, in hundredths of a percent. [`NOT_MEASURED`] since protocol 8.
     pub loss: u32,
+}
+
+/// A loss that cannot be known yet, such as from a user who has not talked.
+pub const NOT_MEASURED: u32 = u32::MAX;
+
+/// How the members of a group are shown. The values are rights of the group, as in
+/// TeamSpeak 3: `i_group_sort_id`, `i_icon_id` and `i_group_show_name_in_tree`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupLook {
+    pub id: GroupId,
+    /// Lower comes first.
+    pub sort: i32,
+    /// 0 = none. Up to 999 a picture of the client, otherwise the CRC32 of a file the server
+    /// keeps (see [`icon_id`]).
+    pub icon: u32,
+    /// 0 = not shown, 1 = before the nickname, 2 = after it.
+    pub show_name: u8,
 }
 
 /// What the server knows about the connection of a user.
@@ -295,6 +312,11 @@ pub enum ClientMsg {
         seconds: u32,
         reason: String,
     },
+    // Since protocol 8.
+    GetIcon(u32),
+    /// A PNG file for groups, see [`is_icon`]. The server answers with the new list.
+    AddIcon(Vec<u8>),
+    DeleteIcon(u32),
 }
 
 impl ClientMsg {
@@ -309,6 +331,7 @@ impl ClientMsg {
             | Self::GetStats(_) => 4,
             Self::GetMembers | Self::CreateMemberKey(_) => 5,
             Self::SetMemberGroup { .. } | Self::BanMember { .. } => 7,
+            Self::GetIcon(_) | Self::AddIcon(_) | Self::DeleteIcon(_) => 8,
             _ => 2,
         }
     }
@@ -416,6 +439,15 @@ pub enum ServerMsg {
         nick: String,
         key: String,
     },
+    // Since protocol 8.
+    /// Of all groups, again after every change.
+    GroupLooks(Vec<GroupLook>),
+    /// The files the server keeps for groups, again after every change.
+    Icons(Vec<u32>),
+    Icon {
+        id: u32,
+        data: Vec<u8>,
+    },
 }
 
 impl ServerMsg {
@@ -431,6 +463,7 @@ impl ServerMsg {
                 4
             }
             Self::Members(_) | Self::MemberKey { .. } => 5,
+            Self::GroupLooks(_) | Self::Icons(_) | Self::Icon { .. } => 8,
             _ => 2,
         }
     }
@@ -599,9 +632,73 @@ pub fn is_avatar(data: &[u8]) -> bool {
     is_picture && data.len() <= MAX_AVATAR_BYTES
 }
 
+/// Icons for groups: small PNG files, as in TeamSpeak 3 normally 16×16 pixels.
+pub const MAX_ICON_BYTES: usize = 8 * 1024;
+pub const MAX_ICON_SIDE: u32 = 64;
+/// Icon numbers below this are pictures every client has.
+pub const OWN_ICONS: u32 = 1000;
+
+/// Whether the file is a PNG small enough for an icon. Only its header is read.
+pub fn is_icon(data: &[u8]) -> bool {
+    let side = |at: usize| {
+        data.get(at..at + 4)
+            .map(|b| u32::from_be_bytes(b.try_into().unwrap()))
+    };
+    let is_png = data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(12..16) == Some(b"IHDR");
+    let fits = |side: Option<u32>| side.is_some_and(|s| (1..=MAX_ICON_SIDE).contains(&s));
+    is_png && data.len() <= MAX_ICON_BYTES && fits(side(16)) && fits(side(20))
+}
+
+/// The number of an icon file: its CRC32, as TeamSpeak 3 names its icons. Files that would get
+/// the number of a client picture get another one.
+pub fn icon_id(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    match !crc {
+        id if id < OWN_ICONS => id + OWN_ICONS,
+        id => id,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The header of a PNG file of this size, without the picture.
+    pub fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        data.extend(width.to_be_bytes());
+        data.extend(height.to_be_bytes());
+        data
+    }
+
+    #[test]
+    fn icons_are_small_png_files() {
+        assert!(is_icon(&png_header(16, 16)));
+        assert!(is_icon(&png_header(64, 32)));
+        assert!(!is_icon(&png_header(65, 16)), "too wide");
+        assert!(!is_icon(&png_header(16, 0)));
+        assert!(!is_icon(b"\xff\xd8\xff\xe0"), "a JPEG");
+        let mut large = png_header(16, 16);
+        large.resize(MAX_ICON_BYTES + 1, 0);
+        assert!(!is_icon(&large));
+    }
+
+    #[test]
+    fn icons_are_numbered_like_in_teamspeak() {
+        // The CRC32 of "123456789".
+        assert_eq!(icon_id(b"123456789"), 0xCBF4_3926);
+        assert!(icon_id(b"") >= OWN_ICONS);
+    }
 
     #[test]
     fn the_largest_picture_fits_into_a_message() {

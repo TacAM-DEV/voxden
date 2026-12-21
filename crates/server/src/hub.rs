@@ -13,10 +13,11 @@ use quinn::{Connection, VarInt};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use voxden_proto::{
-    clean_chat, clean_line, clean_nick, is_avatar, rights, Ban, Channel, ChannelId, ChannelSpec,
-    ChatTo, ClientMsg, Group, GroupId, GroupKind, LeftWhy, Member, RejectReason, RightsOf,
-    ServerMsg, Stats, Traffic, Uid, User, UserId, Value, VoicePacket, CLOSE_REMOVED,
-    MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+    clean_chat, clean_line, clean_nick, is_avatar, is_icon, rights, Ban, Channel, ChannelId,
+    ChannelSpec, ChatTo, ClientMsg, Group, GroupId, GroupKind, GroupLook, LeftWhy, Member,
+    RejectReason, RightsOf, ServerMsg, Stats, Traffic, Uid, User, UserId, Value, VoicePacket,
+    CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS,
+    MAX_TOPIC_CHARS, NOT_MEASURED,
 };
 
 use crate::{
@@ -197,6 +198,8 @@ struct State {
     /// What the clients were told last.
     channels: Vec<Channel>,
     groups: Vec<Group>,
+    looks: Vec<GroupLook>,
+    icons: Vec<u32>,
 }
 
 /// Why a request was refused, for the user. `Done` = the answer was sent already.
@@ -350,7 +353,11 @@ impl State {
             from_user: Traffic {
                 packets: conn.udp_rx.datagrams,
                 bytes: conn.udp_rx.bytes,
-                loss: loss(voice.lost, voice.received + voice.lost),
+                loss: match voice.received + voice.lost {
+                    // Old clients would show the number.
+                    0 if self.clients[&id].protocol >= 8 => NOT_MEASURED,
+                    all => loss(voice.lost, all),
+                },
             },
             to_user: Traffic {
                 packets: conn.udp_tx.datagrams,
@@ -398,6 +405,16 @@ impl State {
         if self.groups != self.store.groups {
             self.groups = self.store.groups.clone();
             self.broadcast(ServerMsg::Groups(self.groups.clone()));
+        }
+        let looks = self.store.looks();
+        if self.looks != looks {
+            self.looks = looks;
+            self.broadcast(ServerMsg::GroupLooks(self.looks.clone()));
+        }
+        let icons: Vec<u32> = self.store.icons.iter().copied().collect();
+        if self.icons != icons {
+            self.icons = icons;
+            self.broadcast(ServerMsg::Icons(self.icons.clone()));
         }
         let ids: Vec<UserId> = self.clients.keys().copied().collect();
         for id in ids {
@@ -1321,6 +1338,35 @@ impl State {
                 }
                 return Err(Refusal::Done);
             }
+            ClientMsg::GetIcon(icon) => {
+                if let Some(data) = self.store.icon(icon)? {
+                    self.clients[&id].send(ServerMsg::Icon { id: icon, data });
+                }
+                return Err(Refusal::Done);
+            }
+            ClientMsg::AddIcon(data) => {
+                self.has(id, None, "b_icon_manage")?;
+                let largest = self.right(id, None, "i_max_icon_filesize");
+                if largest >= 0 && data.len() > largest as usize {
+                    return Err(Refusal::Text(format!(
+                        "icons can have {largest} bytes at most"
+                    )));
+                }
+                if !is_icon(&data) {
+                    return Err("icons are PNG files of 64×64 pixels or less".into());
+                }
+                let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+                if !client.avatar_limit.allow() {
+                    return Err(TOO_FAST.into());
+                }
+                if self.store.add_icon(&data)?.is_none() {
+                    return Err("the server has no room for more icons".into());
+                }
+            }
+            ClientMsg::DeleteIcon(icon) => {
+                self.has(id, None, "b_icon_manage")?;
+                self.store.delete_icon(icon)?;
+            }
             ClientMsg::GetStats(user) => self.stats(id, user)?,
             ClientMsg::GetMembers => {
                 self.send_members(id)?;
@@ -1592,6 +1638,8 @@ impl Hub {
                 lockout: Lockout::default(),
                 channels: store.channels.clone(),
                 groups: store.groups.clone(),
+                looks: store.looks(),
+                icons: store.icons.iter().copied().collect(),
                 store,
             }),
         }
@@ -1722,6 +1770,8 @@ impl Hub {
         client.send(welcome);
         // `Welcome` itself cannot say it, as old clients get the same one.
         let client = &state.clients[&id];
+        client.send(ServerMsg::GroupLooks(state.looks.clone()));
+        client.send(ServerMsg::Icons(state.icons.clone()));
         for (other, c) in &state.clients {
             if let Some(text) = &c.away {
                 let (id, text) = (*other, Some(text.clone()));
@@ -1772,7 +1822,10 @@ impl Hub {
         // What a client asks by itself says nothing about its user.
         let by_itself = matches!(
             msg,
-            ClientMsg::About { .. } | ClientMsg::GetAvatar(_) | ClientMsg::GetStats(_)
+            ClientMsg::About { .. }
+                | ClientMsg::GetAvatar(_)
+                | ClientMsg::GetStats(_)
+                | ClientMsg::GetIcon(_)
         );
         if let Some(client) = state.clients.get_mut(&id).filter(|_| !by_itself) {
             client.active = Instant::now();

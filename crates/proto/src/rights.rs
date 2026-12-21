@@ -195,6 +195,17 @@ pub const KNOWN: &[(&str, &str)] = &[
         "Power needed to change this group",
     ),
     (
+        "i_group_sort_id",
+        "Order of the group among others, lower comes first",
+    ),
+    ("i_icon_id", "Icon of the group"),
+    (
+        "i_group_show_name_in_tree",
+        "Name of the group by the nickname (0: no, 1: before, 2: after)",
+    ),
+    ("b_icon_manage", "Add and remove icons for groups"),
+    ("i_max_icon_filesize", "Largest icon in bytes"),
+    (
         "b_virtualserver_servergroup_permission_list",
         "See the rights of server groups",
     ),
@@ -238,6 +249,9 @@ pub const KNOWN: &[(&str, &str)] = &[
 ];
 
 const GRANT: &str = "i_needed_modify_power_";
+
+/// What a group looks like, not what its members may do.
+pub const LOOKS: [&str; 3] = ["i_group_sort_id", "i_icon_id", "i_group_show_name_in_tree"];
 
 pub fn is_switch(name: &str) -> bool {
     name.starts_with("b_")

@@ -41,6 +41,10 @@ changes that file, needs no admin login and no connection to the old server.
 
    <img src="images/usekey.png" alt="The window Use a key with a key entered" width="820">
 
+**Icons of groups** come along with `--icons FOLDER`, where FOLDER is the icon folder of the
+TeamSpeak server: `files/virtualserver_1/internal/icons` in its folder (`1` is the server
+ID). Copy it along with the database.
+
 If the server does not use the current folder for its data, name it first:
 `voxden-server DATA_DIR import-ts3 ...`
 
@@ -88,7 +92,8 @@ old one has not been used.
 | Hiding who is in a channel (subscribe power) | No, everybody sees it |
 | Rights for text messages and pokes | Same, they work at once |
 | Rights for profile pictures, connection details and IP addresses | Same, they work at once |
-| Files, icons, offline messages, complaints | No |
+| Icons of groups | Same, with `--icons` (see below); the icons TeamSpeak has built in show pictures of VoxDen |
+| Files, offline messages, complaints | No |
 | Profile pictures (avatars) | No, everybody sets theirs again |
 
 Rights for things that VoxDen does not have are stored all the same. They start to work

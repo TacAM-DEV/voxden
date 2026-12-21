@@ -12,7 +12,7 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, types::ValueRef, Connection, Row};
 use voxden_proto::{
-    clean_line, rights, GroupKind, Value, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS,
+    clean_line, is_icon, rights, GroupKind, Value, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS,
     MAX_NICK_CHARS, MAX_TOPIC_CHARS,
 };
 
@@ -878,6 +878,31 @@ fn wrapped(text: &str, indent: usize) -> String {
         width += length;
     }
     out
+}
+
+/// The icon files of a TeamSpeak 3 server, named `icon_` and their CRC32, as VoxDen numbers
+/// them too. Returns those it takes and how many others there are.
+pub fn read_icons(dir: &Path) -> Result<(Vec<Vec<u8>>, usize)> {
+    let entries = fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?;
+    let mut names: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("icon_"))
+        })
+        .collect();
+    names.sort();
+    let (mut taken, mut skipped) = (Vec::new(), 0);
+    for path in names {
+        let data = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        if is_icon(&data) && taken.len() < store::MAX_ICONS {
+            taken.push(data);
+        } else {
+            skipped += 1;
+        }
+    }
+    Ok((taken, skipped))
 }
 
 /// Only the user may read the keys.

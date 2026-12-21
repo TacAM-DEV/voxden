@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
-use voxden_proto::{Channel, ChannelId, Group, GroupId, ServerMsg, User, UserId};
+use voxden_proto::{
+    Channel, ChannelId, Group, GroupId, GroupKind, GroupLook, ServerMsg, User, UserId,
+};
 
 /// The client's copy of who is where on the server.
 #[derive(Debug, Clone, Default)]
@@ -23,6 +25,10 @@ pub struct Room {
     pub about: HashMap<UserId, (String, String)>,
     /// The hash of the profile picture of those who have one.
     pub avatars: HashMap<UserId, String>,
+    /// How the members of a group are shown, for those groups where it is set.
+    pub looks: HashMap<GroupId, GroupLook>,
+    /// The icon files the server keeps.
+    pub icons: Vec<u32>,
 }
 
 impl Room {
@@ -81,6 +87,59 @@ impl Room {
 
     pub fn can(&self, name: &str) -> bool {
         self.right(name) > 0 || (name.starts_with("b_") && self.right(name) != 0)
+    }
+
+    /// The groups of a user that are shown by their name, in their order: server groups,
+    /// then the channel group, each by `i_group_sort_id`.
+    pub fn shown_groups(&self, user: &User) -> Vec<(&Group, GroupLook)> {
+        let default_channel_group = self
+            .groups
+            .iter()
+            .find(|g| g.kind == GroupKind::Channel && g.default)
+            .map(|g| g.id);
+        let default_server_group = self
+            .groups
+            .iter()
+            .find(|g| g.kind == GroupKind::Server && g.default)
+            .map(|g| g.id);
+        // Like TeamSpeak 3: those without another server group show the default one.
+        let server = match user.groups.is_empty() {
+            true => default_server_group.into_iter().collect(),
+            false => user.groups.clone(),
+        };
+        let channel = user.channel_group.or(default_channel_group);
+        let mut shown: Vec<(&Group, GroupLook)> = server
+            .iter()
+            .chain(channel.iter())
+            .filter_map(|id| self.group(*id))
+            .map(|g| {
+                let look = self.looks.get(&g.id).copied();
+                (
+                    g,
+                    look.unwrap_or(GroupLook {
+                        id: g.id,
+                        ..GroupLook::default()
+                    }),
+                )
+            })
+            .collect();
+        shown.sort_by_key(|(g, look)| (g.kind == GroupKind::Channel, look.sort, g.id));
+        shown
+    }
+
+    /// The nickname with the names of groups that ask for it, as in TeamSpeak 3.
+    pub fn shown_nick(&self, user: &User) -> String {
+        let groups = self.shown_groups(user);
+        let names = |mode| {
+            let names = groups.iter().filter(|(_, l)| l.show_name == mode);
+            names
+                .map(|(g, _)| format!("[{}]", g.name))
+                .collect::<Vec<_>>()
+        };
+        let mut parts = names(1);
+        parts.push(user.nick.clone());
+        parts.extend(names(2));
+        parts.join(" ")
     }
 
     pub fn users_in(&self, channel: ChannelId) -> impl Iterator<Item = &User> {
@@ -160,6 +219,10 @@ impl Room {
             }
             ServerMsg::Channels(channels) => self.channels = channels,
             ServerMsg::Groups(groups) => self.groups = groups,
+            ServerMsg::GroupLooks(looks) => {
+                self.looks = looks.into_iter().map(|l| (l.id, l)).collect();
+            }
+            ServerMsg::Icons(icons) => self.icons = icons,
             ServerMsg::MyRights(rights) => self.my_rights = rights,
             // Answers for the window, not part of the room.
             ServerMsg::Rejected(_)
@@ -174,7 +237,8 @@ impl Room {
             | ServerMsg::Avatar { .. }
             | ServerMsg::Stats(..)
             | ServerMsg::Members(_)
-            | ServerMsg::MemberKey { .. } => {}
+            | ServerMsg::MemberKey { .. }
+            | ServerMsg::Icon { .. } => {}
         }
         self.users.sort_by_key(|u| u.nick.to_lowercase());
     }
@@ -214,6 +278,59 @@ pub fn spacer(channel: &Channel) -> Option<Spacer<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_are_shown_in_their_order() {
+        let group = |id, kind, name: &str, default| Group {
+            id,
+            kind,
+            name: name.into(),
+            default,
+        };
+        let look = |id, sort, icon, show_name| GroupLook {
+            id,
+            sort,
+            icon,
+            show_name,
+        };
+        let mut room = Room {
+            groups: vec![
+                group(1, GroupKind::Server, "Guest", true),
+                group(2, GroupKind::Server, "Admin", false),
+                group(3, GroupKind::Server, "Clan", false),
+                group(4, GroupKind::Channel, "Visitor", true),
+                group(5, GroupKind::Channel, "Op", false),
+            ],
+            looks: [look(2, 10, 100, 1), look(3, 5, 0, 2), look(5, 0, 300, 0)]
+                .into_iter()
+                .map(|l| (l.id, l))
+                .collect(),
+            ..Room::default()
+        };
+        let mut ann = User {
+            nick: "Ann".into(),
+            groups: vec![2, 3],
+            channel_group: Some(5),
+            ..User::default()
+        };
+        let ids = |room: &Room, user: &User| {
+            let shown = room.shown_groups(user);
+            shown.iter().map(|(g, _)| g.id).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&room, &ann),
+            [3, 2, 5],
+            "by sort, the channel group last"
+        );
+        assert_eq!(room.shown_nick(&ann), "[Admin] Ann [Clan]");
+        ann.groups.clear();
+        ann.channel_group = None;
+        assert_eq!(ids(&room, &ann), [1, 4], "the default groups");
+        assert_eq!(room.shown_nick(&ann), "Ann");
+        room.looks.clear();
+        ann.groups = vec![2];
+        assert_eq!(room.shown_nick(&ann), "Ann");
+    }
 
     #[test]
     fn spacers() {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Shape, Stroke, Ui, Vec2};
-use voxden_proto::Stats;
+use voxden_proto::{Stats, NOT_MEASURED};
 
 use crate::theme::palette;
 
@@ -36,7 +36,11 @@ impl History {
         self.0.push_back(Sample {
             at,
             ping_ms: stats.ping_ms,
-            loss: [stats.from_user.loss, stats.to_user.loss],
+            // Not measured yet: nothing was lost either.
+            loss: [stats.from_user.loss, stats.to_user.loss].map(|l| match l {
+                NOT_MEASURED => 0,
+                l => l,
+            }),
         });
         while self
             .0
@@ -126,7 +130,7 @@ pub fn show(ui: &mut Ui, samples: &[Sample]) {
         ui.label(small("to the user", colors.warning));
         ui.label(small(
             ": a rising line means packets are being lost now. Loss from the user is counted \
-             from their voice, so it stays at 0 % until they talk.",
+             from their voice, so it shows – (older servers: 0 %) until they talk.",
             colors.dim,
         ));
     });

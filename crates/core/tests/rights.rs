@@ -872,6 +872,8 @@ async fn profile_pictures() {
     };
     ben.until("no picture", gone).await;
     ann.until("no picture of mine", gone).await;
+    let told = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Notice { text, .. } if text.ends_with("removed your profile picture"));
+    ann.until("being told", told).await;
     let guests = RightsOf::Group(admin.group("Guest", GroupKind::Server));
     for (largest, why) in [(1000, "1000 bytes"), (0, "right")] {
         admin.send(right(

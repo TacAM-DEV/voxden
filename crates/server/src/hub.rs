@@ -1165,8 +1165,12 @@ impl State {
                 self.has(id, at, "b_client_avatar_delete_other")?;
                 let user = self.user(user)?.clone();
                 self.set_avatar(&user.uid, None)?;
-                let by = &self.user(id)?.nick;
+                let by = self.user(id)?.nick.clone();
                 info!(%by, nick = %user.nick, "picture removed");
+                if user.id != id {
+                    let text = format!("{by} removed your profile picture");
+                    self.notice(user.id, false, text);
+                }
                 return Err(Refusal::Done);
             }
             ClientMsg::GetAvatar(user) => {

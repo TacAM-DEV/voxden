@@ -14,6 +14,9 @@ Works with servers and clients of 0.2, 0.3 and 0.4.
   and its menu mutes, turns the sound off, sets you away and quits. Closing or minimizing the
   window can hide it there (*Settings > General*).
 - Dialogs for files open in front of the VoxDen window, no longer behind it.
+- Whoever loses their profile picture to an admin is told so.
+- *Reset* next to the volume of a user fits into the smallest window.
+- The report of the TeamSpeak import says "1 ban", not "1 bans".
 
 ## 0.4.1 – 2026-12-21
 

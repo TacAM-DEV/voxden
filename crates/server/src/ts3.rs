@@ -597,7 +597,8 @@ impl Ts3 {
             self.people.len()
         ));
         line(format!("  {:>6}  rights", self.right_count));
-        line(format!("  {bans:>6}  bans by IP address"));
+        let noun = if bans == 1 { "ban" } else { "bans" };
+        line(format!("  {bans:>6}  {noun} by IP address"));
 
         let mut notes: Vec<String> = Vec::new();
         if !locked.is_empty() {
@@ -1005,7 +1006,7 @@ mod tests {
             "5 channels",
             "3 server groups",
             "3 people",
-            "1 bans by IP",
+            "1 ban by IP",
             "until an admin sets a new one: B",
             "2 bans by name",
             "\"Server Admin\" takes that place",

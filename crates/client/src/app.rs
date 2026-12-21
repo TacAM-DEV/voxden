@@ -556,6 +556,9 @@ impl App {
     fn user_volume(&mut self, ui: &mut egui::Ui, user: &User) {
         let mut volume = self.settings.user_volume(user);
         ui.horizontal(|ui| {
+            // Narrow, so that Reset still fits into the smallest window.
+            let width = ui.available_width() - 120.0;
+            ui.spacing_mut().slider_width = width.clamp(60.0, 100.0);
             let mut changed = volume_slider(ui, &mut volume).changed();
             if ui
                 .add_enabled(volume != 1.0, egui::Button::new("Reset"))

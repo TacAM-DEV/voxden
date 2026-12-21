@@ -464,7 +464,9 @@ fn show_version_in_apps(program: &Path) {
         };
         (status == 0).then(|| {
             let text = &buffer[..size as usize / 2];
-            String::from_utf16_lossy(text).trim_end_matches('\0').to_string()
+            String::from_utf16_lossy(text)
+                .trim_end_matches('\0')
+                .to_string()
         })
     };
     let (Some(location), Some(folder)) = (read("InstallLocation"), program.parent()) else {
@@ -592,7 +594,11 @@ mod tests {
         let old = Some("0.1.0");
         assert!(needs_version_in_apps(folder, folder, old));
         assert!(needs_version_in_apps(folder, folder, None));
-        assert!(needs_version_in_apps(r"c:\users\me\appdata\local\voxden\", folder, old));
+        assert!(needs_version_in_apps(
+            r"c:\users\me\appdata\local\voxden\",
+            folder,
+            old
+        ));
         assert!(!needs_version_in_apps(folder, folder, Some(VERSION)));
         assert!(!needs_version_in_apps(r"D:\Portable\VoxDen", folder, old));
         assert!(!needs_version_in_apps("", folder, old));

@@ -24,27 +24,45 @@ pub struct Palette {
 pub fn palette(ui: &egui::Ui) -> Palette {
     if ui.visuals().dark_mode {
         Palette {
-            dim: Color32::from_gray(150),
-            icon: Color32::from_rgb(160, 185, 225),
-            channel: Color32::from_rgb(242, 183, 5),
-            idle: Color32::from_rgb(105, 130, 185),
-            talking: Color32::from_rgb(90, 200, 255),
-            error: Color32::from_rgb(240, 110, 110),
-            warning: Color32::from_rgb(235, 190, 80),
-            good: Color32::from_rgb(90, 205, 130),
+            dim: tacam::MUTED,
+            icon: Color32::from_rgb(140, 175, 215),
+            channel: tacam::AMBER,
+            idle: tacam::BLUE,
+            talking: Color32::from_rgb(110, 200, 255),
+            error: tacam::RED_LIGHT,
+            warning: tacam::AMBER,
+            good: tacam::GREEN,
         }
     } else {
         Palette {
-            dim: Color32::from_gray(105),
-            icon: Color32::from_rgb(53, 84, 154),
-            channel: Color32::from_rgb(230, 165, 0),
-            idle: Color32::from_rgb(95, 120, 170),
-            talking: Color32::from_rgb(30, 170, 250),
-            error: Color32::from_rgb(190, 35, 35),
+            dim: Color32::from_gray(100),
+            icon: tacam::NAVY,
+            channel: Color32::from_rgb(200, 140, 10),
+            idle: tacam::BLUE,
+            talking: Color32::from_rgb(25, 150, 235),
+            error: tacam::RED,
             warning: Color32::from_rgb(150, 95, 0),
-            good: Color32::from_rgb(20, 125, 60),
+            good: Color32::from_rgb(30, 130, 65),
         }
     }
+}
+
+/// The colors of TacAM, as in its HUD and control panel.
+mod tacam {
+    use eframe::egui::Color32;
+
+    pub const RED: Color32 = Color32::from_rgb(0xc1, 0x3a, 0x3a);
+    pub const RED_LIGHT: Color32 = Color32::from_rgb(0xd9, 0x54, 0x54);
+    pub const BLUE: Color32 = Color32::from_rgb(0x3f, 0x7f, 0xbf);
+    pub const NAVY: Color32 = Color32::from_rgb(0x1a, 0x3a, 0x5c);
+    pub const GREEN: Color32 = Color32::from_rgb(0x4c, 0xbf, 0x6a);
+    pub const AMBER: Color32 = Color32::from_rgb(0xe0, 0xa5, 0x26);
+    pub const BACKGROUND: Color32 = Color32::from_rgb(0x16, 0x18, 0x1c);
+    pub const RAISED: Color32 = Color32::from_rgb(0x1f, 0x22, 0x27);
+    pub const PANEL: Color32 = Color32::from_rgb(0x26, 0x2a, 0x30);
+    pub const PANEL_HOVER: Color32 = Color32::from_rgb(0x2e, 0x33, 0x3a);
+    pub const TEXT: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf0);
+    pub const MUTED: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xa8);
 }
 
 pub fn set_appearance(ctx: &egui::Context, appearance: Appearance) {
@@ -96,16 +114,34 @@ pub fn install(ctx: &egui::Context) {
     light.panel_fill = Color32::from_rgb(240, 241, 244);
     light.window_fill = Color32::from_rgb(246, 247, 249);
     light.extreme_bg_color = Color32::WHITE;
-    light.selection.bg_fill = Color32::from_rgb(200, 224, 250);
-    light.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(40, 90, 170));
+    light.selection.bg_fill = Color32::from_rgb(205, 222, 240);
+    light.selection.stroke = Stroke::new(1.0_f32, tacam::NAVY);
+    light.hyperlink_color = tacam::NAVY;
+    light.text_cursor.stroke.color = tacam::RED;
     let mut dark = Visuals::dark();
-    dark.panel_fill = Color32::from_rgb(38, 41, 48);
-    dark.window_fill = Color32::from_rgb(44, 47, 55);
-    dark.extreme_bg_color = Color32::from_rgb(27, 29, 34);
-    dark.selection.bg_fill = Color32::from_rgb(50, 80, 125);
-    for (theme, mut visuals, text, border) in
-        [(Theme::Light, light, 25, 190), (Theme::Dark, dark, 225, 75)]
-    {
+    dark.panel_fill = tacam::RAISED;
+    dark.window_fill = tacam::PANEL;
+    dark.extreme_bg_color = tacam::BACKGROUND;
+    dark.faint_bg_color = Color32::from_rgb(0x23, 0x26, 0x2c);
+    dark.selection.bg_fill = tacam::NAVY;
+    dark.selection.stroke = Stroke::new(1.0_f32, tacam::TEXT);
+    dark.hyperlink_color = Color32::from_rgb(110, 165, 220);
+    dark.text_cursor.stroke.color = tacam::RED_LIGHT;
+    dark.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x34, 0x39, 0x40));
+    let w = &mut dark.widgets;
+    w.noninteractive.bg_fill = tacam::RAISED;
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x34, 0x39, 0x40));
+    (w.inactive.bg_fill, w.inactive.weak_bg_fill) = (tacam::PANEL, tacam::PANEL);
+    (w.hovered.bg_fill, w.hovered.weak_bg_fill) = (tacam::PANEL_HOVER, tacam::PANEL_HOVER);
+    // Pressed and open buttons in TacAM red.
+    for state in [&mut w.active, &mut w.open] {
+        (state.bg_fill, state.weak_bg_fill) = (tacam::RED, tacam::RED);
+    }
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, tacam::BLUE);
+    for (theme, mut visuals, text, border) in [
+        (Theme::Light, light, 25, 190),
+        (Theme::Dark, dark, 0xf0, 0x40),
+    ] {
         let w = &mut visuals.widgets;
         for state in [
             &mut w.noninteractive,
@@ -116,6 +152,9 @@ pub fn install(ctx: &egui::Context) {
         ] {
             state.corner_radius = CornerRadius::same(3);
             state.fg_stroke.color = Color32::from_gray(text);
+        }
+        if theme == Theme::Dark {
+            w.noninteractive.fg_stroke.color = Color32::from_gray(0xd8);
         }
         w.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_gray(border));
         visuals.window_corner_radius = CornerRadius::same(5);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **TacAM colors:** the dark look takes the grays, blue, red, amber and green of TacAM, as in
+  its HUD; the light look the same hues, darker.
 - **Double click as the system has it:** a double click may take as long as the system allows
   (0.5 s on Windows by default) instead of 0.3 s, so switching channels with a calm double click
   no longer does nothing.

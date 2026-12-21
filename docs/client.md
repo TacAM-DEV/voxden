@@ -110,7 +110,8 @@ Right-click and *Connection details…*, or a click with the middle mouse button
 Below them, two small graphs show ping and packet loss over the last 5 minutes, so you can
 tell a short problem from a lasting one. The client collects the numbers only while you look
 at the user (selected or in this window), only in memory. Packet loss is counted since the
-connection began: where its line rises, packets are being lost at that moment.
+connection began: where its line rises, packets are being lost at that moment. Loss from the
+user is counted from their voice: it stays at 0 % until they talk.
 
 The IP address is only shown to those who have the right to see it, and your own to you. The
 version is what the other client says about itself.
@@ -155,7 +156,7 @@ Next to the clock VoxDen shows how things stand, like TeamSpeak does: <img src="
 connected, talking, microphone muted, sound off, away, not connected. A click shows the window;
 a right-click opens a menu with the same switches.
 
-<img src="images/tray.png" alt="The tray menu: Show VoxDen, Mute microphone, Turn the sound off, Away, Quit" width="260">
+<img src="images/tray.png" alt="The tray menu: Show VoxDen, Mute microphone, Turn the sound off, Away, Quit" width="254">
 
 Under *Settings > General* closing or minimizing the window can hide it in the tray, so VoxDen
 stays connected without a window in the taskbar; the other VoxDen windows close then. *Quit* in

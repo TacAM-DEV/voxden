@@ -125,7 +125,8 @@ pub fn show(ui: &mut Ui, samples: &[Sample]) {
         ui.label(small(" and ", colors.dim));
         ui.label(small("to the user", colors.warning));
         ui.label(small(
-            ": a rising line means packets are being lost now.",
+            ": a rising line means packets are being lost now. Loss from the user is counted \
+             from their voice, so it stays at 0 % until they talk.",
             colors.dim,
         ));
     });

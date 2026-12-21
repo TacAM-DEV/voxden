@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Connection details say what 0 % loss from a user can mean:** that loss is counted from
+  their voice, so it stays at 0 % until they talk.
 - **A tighter look at users, like in TeamSpeak 3:** the lines about a user sit closer together
   (also for channels, the server and the connection details), and the profile picture shows
   large below them instead of small beside the name.

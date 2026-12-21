@@ -18,6 +18,11 @@ volume. Mute, deafen, noise suppression and the choice of microphone and speaker
 tool bar and in *Settings*. Sounds tell you about connecting, disconnecting, channel changes,
 messages and muting, and warn you when you talk while muted.
 
+*Settings*, *Connection details* and, for admins, *Groups and rights*, *Members* and *Bans* open
+as windows of their own: move them next to the main window or onto another screen, and they stay
+open while you use it. Short questions, like a password or "Really delete?", stay inside the main
+window.
+
 <img src="images/client.png" alt="The VoxDen client on a server taken over from TeamSpeak 3: channels and users on the left, a user with a profile picture on the right, the messages in the channel below" width="820">
 
 ## Install
@@ -148,7 +153,8 @@ a right-click opens a menu with the same switches.
 <img src="images/tray.png" alt="The tray menu: Show VoxDen, Mute microphone, Turn the sound off, Away, Quit" width="260">
 
 Under *Settings > General* closing or minimizing the window can hide it in the tray, so VoxDen
-stays connected without a window in the taskbar. *Quit* in the menu ends it. On Linux the desktop
+stays connected without a window in the taskbar; the other VoxDen windows close then. *Quit* in
+the menu ends it. On Linux the desktop
 needs StatusNotifierItem icons (KDE, Xfce, GNOME with the AppIndicator extension); without them
 the window stays as it is.
 

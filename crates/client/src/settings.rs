@@ -24,6 +24,14 @@ pub enum Appearance {
     Dark,
 }
 
+/// A server to connect to with one click. Without the server password: that is never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bookmark {
+    pub name: String,
+    pub address: String,
+    pub nick: String,
+}
+
 /// Saved as JSON. The server password is never stored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,6 +61,7 @@ pub struct Settings {
     pub user_volumes: BTreeMap<String, f32>,
     /// Users blocked only for us, by identity, with the nickname they had for the list.
     pub blocked: BTreeMap<Uid, String>,
+    pub bookmarks: Vec<Bookmark>,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
     /// The user backed up the identity at least once; until then VoxDen reminds of it.
@@ -86,6 +95,7 @@ impl Default for Settings {
             volumes: BTreeMap::new(),
             user_volumes: BTreeMap::new(),
             blocked: BTreeMap::new(),
+            bookmarks: Vec::new(),
             known_servers: BTreeMap::new(),
             identity_backed_up: false,
             close_to_tray: false,
@@ -155,6 +165,23 @@ impl Settings {
         }
     }
 
+    /// Whether there is a bookmark for this address and nickname.
+    pub fn has_bookmark(&self, address: &str, nick: &str) -> bool {
+        let key = server_key(address.trim());
+        let same = |b: &&Bookmark| server_key(b.address.trim()) == key && b.nick == nick;
+        self.bookmarks.iter().any(|b| same(&b))
+    }
+
+    /// Adds it, or renames the one for the same address and nickname.
+    pub fn add_bookmark(&mut self, bookmark: Bookmark) {
+        let key = server_key(bookmark.address.trim());
+        let same = |b: &Bookmark| server_key(b.address.trim()) == key && b.nick == bookmark.nick;
+        match self.bookmarks.iter_mut().find(|b| same(b)) {
+            Some(old) => *old = bookmark,
+            None => self.bookmarks.push(bookmark),
+        }
+    }
+
     pub fn trusted(&self, address: &str) -> Option<String> {
         self.known_servers.get(&server_key(address)).cloned()
     }
@@ -190,6 +217,27 @@ mod tests {
         assert_eq!(settings.user_volume(&user("c", "Ben")), 1.5);
         settings.set_user_volume(&user("c", "Ben"), 1.0);
         assert_eq!(settings.user_volume(&user("c", "Ben")), 1.0);
+    }
+
+    #[test]
+    fn bookmarks() {
+        let bookmark = |name: &str, address: &str, nick: &str| Bookmark {
+            name: name.into(),
+            address: address.into(),
+            nick: nick.into(),
+        };
+        let mut settings = Settings::default();
+        settings.add_bookmark(bookmark("Night Owls", "tac.am", "Ann"));
+        settings.add_bookmark(bookmark("Owls as Ben", "tac.am", "Ben"));
+        // The same server written with the default port and other letters: renamed.
+        settings.add_bookmark(bookmark("Owls", "TAC.am:9990", "Ann"));
+        assert_eq!(settings.bookmarks.len(), 2);
+        assert_eq!(settings.bookmarks[0].name, "Owls");
+        assert!(settings.has_bookmark(" tac.am ", "Ben"));
+        assert!(!settings.has_bookmark("tac.am", "Cid"));
+        // Settings from before have none.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.bookmarks.is_empty());
     }
 
     #[test]

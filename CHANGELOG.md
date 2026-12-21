@@ -10,6 +10,8 @@
   lists the blocked users to unblock them.
 - **Windows shows the right version under *Apps*** after VoxDen, installed only for you, has
   updated itself; before, it kept the version first installed.
+- **Bookmarks:** *Connection > Bookmarks* connects to a server with one click and adds the
+  current one; the connect window lists them too. Server passwords are not stored.
 - **Connection quality over time:** *Connection details…* shows small graphs of ping and packet
   loss over the last 5 minutes, collected while you look at the user.
 

@@ -26,6 +26,7 @@
 - Mute, deafen, noise suppression, volume for each user
 - Block a user just for yourself: no voice, messages or pokes from them
 - Reconnects by itself and returns to the same channel
+- Bookmarks to connect with one click
 
 **Play**
 - Hotkeys that work while a game has the focus

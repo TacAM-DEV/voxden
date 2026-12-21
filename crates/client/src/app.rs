@@ -29,7 +29,7 @@ use crate::{
     keys::Keyboard,
     profile::{self, Profiles},
     remote,
-    settings::{Appearance, Settings, TalkMode},
+    settings::{Appearance, Bookmark, Settings, TalkMode},
     sounds::Sound,
     theme::{self, bold, palette},
     tray::Tray,
@@ -203,6 +203,12 @@ impl App {
                     self.show_connect = true;
                     ui.close_menu();
                 }
+                ui.menu_button("Bookmarks", |ui| {
+                    if let Some(bookmark) = self.bookmark_menu(ui, idle, online, room) {
+                        self.connect_to(&bookmark);
+                        ui.close_menu();
+                    }
+                });
                 let button = egui::Button::new("Disconnect");
                 if ui.add_enabled(!idle, button).clicked() {
                     self.controller.disconnect();
@@ -855,6 +861,18 @@ impl App {
                 ui.label(RichText::new("Connect to a server").font(bold(18.0)));
             });
             ui.add_space(4.0);
+            if !self.settings.bookmarks.is_empty() {
+                ui.add_enabled_ui(!busy, |ui| {
+                    let (fill, go) = self.bookmark_list(ui);
+                    if let Some(bookmark) = fill.or(go.clone()) {
+                        self.settings.address = bookmark.address;
+                        self.settings.nick = bookmark.nick;
+                        self.password.clear();
+                    }
+                    submit |= go.is_some();
+                });
+                ui.separator();
+            }
             ui.add_enabled_ui(!busy, |ui| {
                 let mut field = |label: &str, hint: &str, value: &mut String, secret: bool| {
                     ui.label(label);
@@ -896,6 +914,27 @@ impl App {
                 submit |= ui.add_enabled(ready, button).clicked();
                 let button = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
                 cancel = ui.add(button).clicked();
+                let (address, nick) = (self.settings.address.trim(), self.settings.nick.trim());
+                let can_save = !busy
+                    && !address.is_empty()
+                    && !nick.is_empty()
+                    && !self.settings.has_bookmark(address, nick);
+                let button = egui::Button::new("Bookmark").min_size(Vec2::new(80.0, 28.0));
+                let hint = "Keeps server and nickname here and under Connection > Bookmarks. \
+                    Never the password.";
+                if ui
+                    .add_enabled(can_save, button)
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    let bookmark = Bookmark {
+                        name: address.to_string(),
+                        address: address.to_string(),
+                        nick: nick.to_string(),
+                    };
+                    self.settings.add_bookmark(bookmark);
+                    self.save();
+                }
             });
             submit &= ready;
         });
@@ -924,6 +963,108 @@ impl App {
             }
             self.close_connect();
         }
+    }
+
+    /// The bookmarks in the connect dialog. Returns the one clicked once (to fill the fields)
+    /// and the one clicked twice (to connect).
+    fn bookmark_list(&mut self, ui: &mut egui::Ui) -> (Option<Bookmark>, Option<Bookmark>) {
+        let (mut fill, mut go, mut remove) = (None, None, None);
+        ui.label("Bookmarks");
+        egui::ScrollArea::vertical()
+            .max_height(120.0)
+            .show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                for (i, bookmark) in self.settings.bookmarks.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let chosen = self.settings.address.trim() == bookmark.address
+                            && self.settings.nick == bookmark.nick;
+                        let text = format!("{}  –  {}", bookmark.name, bookmark.nick);
+                        let response = ui.selectable_label(chosen, text);
+                        let response = response.on_hover_text(&bookmark.address);
+                        if response.double_clicked() {
+                            go = Some(bookmark.clone());
+                        } else if response.clicked() {
+                            fill = Some(bookmark.clone());
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("✖").on_hover_text("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                        });
+                    });
+                }
+            });
+        if let Some(i) = remove {
+            self.settings.bookmarks.remove(i);
+            self.save();
+        }
+        (fill, go)
+    }
+
+    /// *Connection > Bookmarks*. Returns the one to connect to.
+    fn bookmark_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        idle: bool,
+        online: bool,
+        room: &Room,
+    ) -> Option<Bookmark> {
+        let mut chosen = None;
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        for bookmark in &self.settings.bookmarks {
+            let text = format!("{}  –  {}", bookmark.name, bookmark.nick);
+            let button = ui.add_enabled(idle, egui::Button::new(text));
+            let button = button.on_disabled_hover_text("Disconnect first");
+            if button.on_hover_text(&bookmark.address).clicked() {
+                chosen = Some(bookmark.clone());
+            }
+        }
+        if self.settings.bookmarks.is_empty() {
+            ui.label(RichText::new("No bookmarks yet").color(palette(ui).dim));
+        }
+        ui.separator();
+        let (address, nick) = (self.settings.address.trim(), self.settings.nick.as_str());
+        let new = online && !self.settings.has_bookmark(address, nick);
+        if ui
+            .add_enabled(new, egui::Button::new("Add this server"))
+            .clicked()
+        {
+            let name = room.server_name.trim();
+            let bookmark = Bookmark {
+                name: if name.is_empty() { address } else { name }.to_string(),
+                address: address.to_string(),
+                nick: nick.to_string(),
+            };
+            self.settings.add_bookmark(bookmark);
+            self.save();
+            ui.close_menu();
+        }
+        chosen
+    }
+
+    /// Connects with the address and nickname of `bookmark`, showing the connect dialog,
+    /// which asks for a password if the server needs one.
+    fn connect_to(&mut self, bookmark: &Bookmark) {
+        self.settings.address = bookmark.address.clone();
+        self.settings.nick = bookmark.nick.clone();
+        self.password.clear();
+        self.show_connect = true;
+        let identity = match &self.identity {
+            Ok(identity) => identity.clone(),
+            Err(e) => {
+                let error = Some(e.clone());
+                *self.shared.phase.lock().unwrap() = Phase::Offline { error };
+                return;
+            }
+        };
+        self.save();
+        self.controller.connect(ConnectOptions {
+            address: self.settings.address.trim().to_string(),
+            nick: self.settings.nick.clone(),
+            password: String::new(),
+            trusted: self.settings.trusted(&self.settings.address),
+            identity,
+        });
     }
 
     /// Also forgets the error, so it is not shown again the next time.

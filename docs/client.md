@@ -3,6 +3,7 @@
 [← Back to the README](../README.md)
 
 - [Install](#install)
+- [Bookmarks](#bookmarks)
 - [Messages, pokes and away](#messages-pokes-and-away)
 - [Profile pictures and connection details](#profile-pictures-and-connection-details)
 - [Hotkeys](#hotkeys)
@@ -38,11 +39,24 @@ info*, then *Run anyway*. Without installer: `voxden.exe` from the `.zip` runs f
 **Take over TeamSpeak 3 settings** is on in the installer when TeamSpeak 3 is installed: your
 nickname, microphone, speakers, push to talk or voice activation, noise suppression and volumes.
 It only fills a VoxDen that has no settings yet and never changes TeamSpeak. Installed for
-everyone, VoxDen takes over the settings of each user at their own first start. Hotkeys, bookmarks,
+everyone, VoxDen takes over the settings of each user at their own first start. Hotkeys, TeamSpeak bookmarks,
 identities and the level of the voice activation are not taken over. What it took is in
 `%APPDATA%\VoxDen\ts3-settings.txt`; `voxden --take-over-ts3` does the same by hand.
 
 **Linux:** unpack `VoxDen-…-linux.tar.gz` and start `./voxden`.
+
+## Bookmarks
+
+*Connection > Bookmarks > Add this server* keeps the server you are on, with your nickname,
+under its name; *Bookmark* in the connect window keeps what you typed there. A click on a
+bookmark in *Connection > Bookmarks* connects at once; in the connect window one click fills
+in the fields and a double-click connects. ✖ removes it.
+
+<img src="images/bookmarks.png" alt="The connect window with two bookmarks above the fields for server, nickname and password" width="820">
+
+The server password is never stored. If a server has one, VoxDen asks for it when you
+connect, as before. Passwords of channels are a different thing: VoxDen remembers those
+until it is closed, also on a bookmarked server.
 
 ## Messages, pokes and away
 

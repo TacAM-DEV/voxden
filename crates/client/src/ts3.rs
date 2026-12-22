@@ -101,9 +101,18 @@ pub fn read(path: &Path) -> Result<Ts3Settings> {
     Ok(found)
 }
 
+/// Copies the sound packs of TeamSpeak 3 to VoxDen and returns the one to use: `chosen`, or
+/// else the one TeamSpeak uses, each as its copy.
+pub fn take_sound_packs(chosen: Option<PathBuf>) -> Option<PathBuf> {
+    soundpack::copy_from_ts3();
+    chosen
+        .or_else(sound_pack)
+        .map(|pack| soundpack::copy_of(&pack))
+}
+
 /// The sound pack that TeamSpeak 3 uses on this PC, or the one it comes with. `None` if there is
 /// no TeamSpeak 3 or if it plays no sounds.
-pub fn sound_pack() -> Option<PathBuf> {
+fn sound_pack() -> Option<PathBuf> {
     let found = ts3_database().and_then(|path| read(&path).ok());
     let found = found.unwrap_or_default();
     if found.sounds_off {
@@ -221,10 +230,10 @@ fn take_over() -> Result<String> {
     let inputs = device_names(Direction::Input);
     let outputs = device_names(Direction::Output);
     let mut taken = apply(&found, &mut settings, &inputs, &outputs);
-    if settings.decide_sound_pack(sound_pack) {
-        let pack = settings.sound_pack.as_deref();
-        let name = pack.and_then(|p| Some(soundpack::info(p).ok()?.name));
-        taken.push(format!("sound pack: {}", name.unwrap_or_default()));
+    settings.decide_sound_pack(take_sound_packs);
+    let pack = settings.sound_pack.as_deref();
+    if let Some(pack) = pack.and_then(|p| soundpack::info(p).ok()) {
+        taken.push(format!("sound pack: {}", pack.name));
     }
     settings.save()?;
     let mut text = format!("Taken over from TeamSpeak 3 ({}):\n", path.display());

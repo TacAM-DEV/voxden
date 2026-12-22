@@ -188,9 +188,9 @@ happened. ▶ plays each one, *own tone* marks what a pack lacks – there VoxDe
   or disconnects in another channel* adds the rest of the server; it is off, as it is too much on a
   server with many users.
 - **Packs for TeamSpeak 3:** if TeamSpeak 3 is installed on the same PC, its packs are in the
-  list, and VoxDen starts with the one TeamSpeak uses. It looks for it only once and never
-  replaces a pack you chose. The files stay with TeamSpeak: without it VoxDen plays its own tones.
-  Add others, for example from [myteamspeak.com](https://www.myteamspeak.com/addons), with
+  list, and VoxDen starts with the one TeamSpeak uses. At its first start VoxDen copies them into
+  its own folder on this PC, so they stay when you remove TeamSpeak. It does so only once and
+  never replaces a pack you chose. Add others, for example from [myteamspeak.com](https://www.myteamspeak.com/addons), with
   *Add a file…*: it takes the `.ts3_soundpack` as it is.
 - **Packs that read aloud:** some packs for TeamSpeak have texts instead of sounds, such as
   "Ann joined your channel". VoxDen reads them with the voice chosen in Windows; on Linux install

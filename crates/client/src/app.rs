@@ -185,7 +185,7 @@ impl App {
         if !settings.links_decided {
             settings.links_decided = scheme::set_up_if_installed();
         }
-        settings.decide_sound_pack(ts3::sound_pack);
+        settings.decide_sound_pack(ts3::take_sound_packs);
         let shared = Shared::new(settings.clone());
         *shared.link.lock().unwrap() = link;
         shared.use_sound_pack(settings.sound_pack.clone(), ctx);

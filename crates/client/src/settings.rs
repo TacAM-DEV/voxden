@@ -57,7 +57,7 @@ pub struct Settings {
     pub sound_volume: f32,
     /// The folder of the sound pack, `None` = VoxDen's own tones.
     pub sound_pack: Option<PathBuf>,
-    /// Whether the pack of TeamSpeak 3 was looked for once, so it never replaces a choice.
+    /// Whether the packs of TeamSpeak 3 were taken over once, so they never replace a choice.
     pub sound_pack_decided: bool,
     /// Clicks when somebody starts and stops talking.
     pub talk_clicks: bool,
@@ -142,14 +142,12 @@ impl Settings {
         Ok(())
     }
 
-    /// Starts with the pack that TeamSpeak 3 plays, if `find` knows one. Only once, and not
-    /// over a pack the user chose. Returns whether it took one.
-    pub fn decide_sound_pack(&mut self, find: impl FnOnce() -> Option<PathBuf>) -> bool {
-        if std::mem::replace(&mut self.sound_pack_decided, true) || self.sound_pack.is_some() {
-            return false;
+    /// Lets `take` choose the first pack, once. It gets the one the user chose already, if any,
+    /// as that may have moved.
+    pub fn decide_sound_pack(&mut self, take: impl FnOnce(Option<PathBuf>) -> Option<PathBuf>) {
+        if !std::mem::replace(&mut self.sound_pack_decided, true) {
+            self.sound_pack = take(self.sound_pack.take());
         }
-        self.sound_pack = find();
-        self.sound_pack.is_some()
     }
 
     pub fn keys(&self, action: &Action) -> Option<&BTreeSet<u16>> {
@@ -255,25 +253,20 @@ mod tests {
     }
 
     #[test]
-    fn the_pack_of_teamspeak_is_taken_once() {
-        let ts3 = || Some(PathBuf::from("ts3"));
+    fn the_first_sound_pack_is_decided_once() {
+        let ts3 = |chosen: Option<PathBuf>| chosen.or_else(|| Some("ts3".into()));
         let mut settings = Settings::default();
-        assert!(settings.decide_sound_pack(ts3));
-        assert_eq!(settings.sound_pack, ts3());
+        settings.decide_sound_pack(ts3);
+        assert_eq!(settings.sound_pack, Some("ts3".into()));
         // The user went back to the own tones.
         settings.sound_pack = None;
-        assert!(!settings.decide_sound_pack(ts3));
+        settings.decide_sound_pack(ts3);
         assert_eq!(settings.sound_pack, None);
 
         // Settings of 0.11.0 with a pack.
         let mut settings: Settings = serde_json::from_str(r#"{"sound_pack":"mine"}"#).unwrap();
-        assert!(!settings.decide_sound_pack(ts3));
+        settings.decide_sound_pack(ts3);
         assert_eq!(settings.sound_pack, Some("mine".into()));
-
-        // Without TeamSpeak now, a later one changes nothing.
-        let mut settings = Settings::default();
-        assert!(!settings.decide_sound_pack(|| None));
-        assert!(!settings.decide_sound_pack(ts3));
     }
 
     #[test]

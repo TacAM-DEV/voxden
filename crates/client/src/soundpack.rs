@@ -89,16 +89,102 @@ pub fn folder() -> PathBuf {
     config_dir().join("sounds")
 }
 
-/// The packs in that folder and those of a TeamSpeak 3 on this PC.
+/// The packs in that folder and those of a TeamSpeak 3 on this PC that were not copied.
 pub fn find() -> Vec<Info> {
+    find_in(&folder(), &ts3_folders())
+}
+
+fn find_in(own: &Path, ts3: &[PathBuf]) -> Vec<Info> {
     let mut packs = Vec::new();
-    for place in std::iter::once(folder()).chain(ts3_folders()) {
+    for place in std::iter::once(own).chain(ts3.iter().map(PathBuf::as_path)) {
         let folders = fs::read_dir(place).into_iter().flatten().flatten();
-        let mut found: Vec<Info> = folders.filter_map(|f| info(&f.path()).ok()).collect();
+        let mut found: Vec<Info> = folders
+            .filter(|f| place == own || !is_for_ts3(&own.join(f.file_name())))
+            .filter_map(|f| info(&f.path()).ok())
+            .collect();
         found.sort_by_key(|p| p.name.to_lowercase());
         packs.extend(found);
     }
     packs
+}
+
+fn is_for_ts3(folder: &Path) -> bool {
+    info(folder).is_ok_and(|pack| pack.for_ts3)
+}
+
+/// Copies the packs of a TeamSpeak 3 on this PC into VoxDen's folder, so that they stay when
+/// TeamSpeak is removed.
+pub fn copy_from_ts3() {
+    copy_packs(&ts3_folders(), &folder());
+}
+
+fn copy_packs(places: &[PathBuf], to: &Path) {
+    for place in places {
+        let packs = fs::read_dir(place).into_iter().flatten().flatten();
+        for pack in packs.filter(|p| is_for_ts3(&p.path())) {
+            // One that cannot be copied is still played from where it is.
+            let _ = copy_pack(&pack.path(), &to.join(pack.file_name()));
+        }
+    }
+}
+
+/// Only its sounds and the file that describes them. Never over a folder that is there.
+fn copy_pack(from: &Path, to: &Path) -> Result<()> {
+    ensure!(!to.exists(), "there is a pack already");
+    // Under another name first, so that half a pack never looks like a whole one.
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    if part.exists() {
+        fs::remove_dir_all(&part)?;
+    }
+    let copied = copy_files(from, &part).and_then(|()| Ok(fs::rename(&part, to)?));
+    if copied.is_err() {
+        let _ = fs::remove_dir_all(&part);
+    }
+    copied
+}
+
+fn copy_files(from: &Path, to: &Path) -> Result<()> {
+    let (mut bytes, mut files) = (0, 0);
+    let mut folders = vec![(from.to_path_buf(), to.to_path_buf())];
+    while let Some((from, to)) = folders.pop() {
+        fs::create_dir_all(&to)?;
+        for entry in fs::read_dir(&from)? {
+            let entry = entry?;
+            files += 1;
+            ensure!(files <= MAX_PACKED_FILES, "too many files in it");
+            let (kind, target) = (entry.file_type()?, to.join(entry.file_name()));
+            if kind.is_dir() {
+                folders.push((entry.path(), target));
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let ending = name.rsplit_once('.').map_or("", |(_, e)| e);
+            let size = entry.metadata()?.len();
+            let wanted = ENDINGS.contains(&ending) || name == TS3;
+            if !kind.is_file() || !wanted || size > MAX_FILE_BYTES {
+                continue;
+            }
+            bytes += size;
+            ensure!(bytes <= MAX_PACKED_BYTES, "it is too big");
+            // Not `fs::copy`: a file that is read-only there should not be here.
+            fs::write(target, fs::read(entry.path())?)?;
+        }
+    }
+    Ok(())
+}
+
+/// The copy of `pack` if it is one of TeamSpeak's folder and was copied, or else itself.
+pub fn copy_of(pack: &Path) -> PathBuf {
+    copy_in(&ts3_folders(), &folder(), pack)
+}
+
+fn copy_in(places: &[PathBuf], own: &Path, pack: &Path) -> PathBuf {
+    let of_ts3 = pack.parent().is_some_and(|p| places.iter().any(|f| f == p));
+    let copy = pack.file_name().map(|name| own.join(name));
+    copy.filter(|copy| of_ts3 && is_for_ts3(copy))
+        .unwrap_or_else(|| pack.to_path_buf())
 }
 
 fn ts3_folders() -> Vec<PathBuf> {
@@ -680,10 +766,54 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
         for none in ["nosounds", "missing", "", "..", "../b/default"] {
             assert_eq!(found(none), None, "{none}");
         }
-        // TeamSpeak was removed: an error, so the own tones play.
-        let pack = found("default").unwrap();
-        fs::remove_dir_all(dir.path().join("b")).unwrap();
-        assert!(load(&pack).is_err());
+    }
+
+    #[test]
+    fn copies_the_packs_of_teamspeak() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = br#"CONNECTION_CONNECTED = play("hi.wav")"#;
+        let next = br#"CONNECTION_CONNECTED = play("../default/hi.wav")"#;
+        let tone = wav(48_000, 1, 0.2, 0.5);
+        let files: &[(&str, &[u8])] = &[
+            ("ts3/default/settings.ini", ini),
+            ("ts3/default/hi.wav", &tone),
+            ("ts3/default/sub/other.wav", &tone),
+            ("ts3/default/run.exe", b"no sound"),
+            ("ts3/next/settings.ini", next),
+            ("ts3/mine/settings.ini", ini),
+            ("ts3/mine/hi.wav", &tone),
+            ("ts3/nosounds/settings.ini", b"name = Sounds deactivated"),
+            ("own/mine/hello.txt", b"of the user"),
+        ];
+        write(dir.path(), files);
+        let (ts3, own) = (dir.path().join("ts3"), dir.path().join("own"));
+        let places = [dir.path().join("missing"), ts3.clone()];
+        copy_packs(&places, &own);
+        assert!(own.join("default/sub/other.wav").is_file());
+        assert!(!own.join("default/run.exe").exists());
+        assert!(!own.join("nosounds").exists());
+        // The folder of the user stays as it is, so that pack is used from TeamSpeak.
+        assert!(!own.join("mine/hi.wav").exists());
+        let copy = |name: &str| copy_in(&places, &own, &ts3.join(name));
+        assert_eq!(copy("default"), own.join("default"));
+        assert_eq!(copy("mine"), ts3.join("mine"));
+        let elsewhere = dir.path().join("elsewhere/default");
+        assert_eq!(copy_in(&places, &own, &elsewhere), elsewhere);
+        let mut listed: Vec<_> = find_in(&own, &places)
+            .into_iter()
+            .map(|p| p.folder)
+            .collect();
+        listed.sort();
+        let all = [own.join("default"), own.join("next"), ts3.join("mine")];
+        assert_eq!(listed, all);
+
+        // TeamSpeak is removed: the copies play on, a pack that was not copied does not.
+        fs::remove_dir_all(&ts3).unwrap();
+        for name in ["default", "next"] {
+            let pack = load(&own.join(name)).unwrap();
+            assert!(pack.samples(Sound::Connected).is_some(), "{name}");
+        }
+        assert!(load(&ts3.join("mine")).is_err());
     }
 
     fn pack_file(path: &Path, files: &[(&str, &[u8])]) {

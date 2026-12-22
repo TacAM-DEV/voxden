@@ -214,6 +214,9 @@ with the project's key. If the new version does not start, the old one comes bac
 *Settings > General* turns the question at the start off, *Help > Look for a new version*
 asks by hand. The folder of the program has to be writable for you.
 
+*Help > VoxDen on GitHub* opens the project's page in the browser, with the documentation, all
+versions and the place to report problems.
+
 ## Files and settings
 
 `%APPDATA%\VoxDen\settings.json` (Linux: `~/.config/VoxDen/settings.json`) holds the settings

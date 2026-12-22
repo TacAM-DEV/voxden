@@ -442,7 +442,7 @@ fn is_web(link: &str) -> bool {
 }
 
 /// In the browser. Only for addresses that `is_web` accepts: others could start programs.
-fn open_link(link: &str) {
+pub fn open_link(link: &str) {
     if !is_web(link) {
         return;
     }

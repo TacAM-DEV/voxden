@@ -114,6 +114,9 @@ pub struct App {
     outputs: Vec<String>,
 }
 
+/// Where the source code, the documentation and the issues are.
+const GITHUB: &str = env!("CARGO_PKG_REPOSITORY");
+
 /// The logo as window icon.
 pub fn logo() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/logo.png"))
@@ -328,6 +331,11 @@ impl App {
             ui.menu_button("Help", |ui| {
                 if ui.button("Look for a new version").clicked() {
                     self.updater.check(false);
+                    ui.close_menu();
+                }
+                let github = ui.button(format!("{APP_NAME} on GitHub"));
+                if github.on_hover_text(GITHUB).clicked() {
+                    crate::chat::open_link(GITHUB);
                     ui.close_menu();
                 }
                 if ui.button(format!("About {APP_NAME}")).clicked() {

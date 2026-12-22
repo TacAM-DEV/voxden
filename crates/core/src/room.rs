@@ -31,6 +31,8 @@ pub struct Room {
     pub icons: Vec<u32>,
     /// Who is muted for everybody, and by whom.
     pub server_mutes: HashMap<UserId, String>,
+    /// Why I am muted for everybody, empty if nobody said it.
+    pub mute_reason: String,
     /// Who is locked in their channel, and by whom.
     pub server_locks: HashMap<UserId, String>,
     /// Whether programs can read what is written in channels.
@@ -198,7 +200,11 @@ impl Room {
                 self.server_mutes.remove(&id);
                 self.server_locks.remove(&id);
             }
+            ServerMsg::MuteReason(reason) => self.mute_reason = reason,
             ServerMsg::ServerMute { id, by } => {
+                if id == self.my_id && by.is_none() {
+                    self.mute_reason.clear();
+                }
                 match by {
                     Some(by) => self.server_mutes.insert(id, by),
                     None => self.server_mutes.remove(&id),

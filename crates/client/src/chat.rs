@@ -80,6 +80,13 @@ pub struct Poke {
     pub text: String,
 }
 
+/// Why a program muted the user for everybody.
+pub struct Muted {
+    pub by: String,
+    pub time: String,
+    pub reason: String,
+}
+
 #[derive(Default)]
 pub struct Chats {
     server: Lines,
@@ -90,6 +97,8 @@ pub struct Chats {
     focus: bool,
     /// Not seen by the user yet.
     pub pokes: Vec<Poke>,
+    /// Not seen either; gone by itself as soon as the user may talk.
+    pub muted: Option<Muted>,
 }
 
 impl Chats {
@@ -102,6 +111,7 @@ impl Chats {
         self.channel = Lines::default();
         self.people.clear();
         self.pokes.clear();
+        self.muted = None;
         self.open = Tab::Server;
     }
 
@@ -225,6 +235,26 @@ impl Chats {
                     text,
                 });
                 true
+            }
+            _ => false,
+        }
+    }
+
+    /// Before `msg` is applied to `room`. Returns whether there is something new to show.
+    pub fn note_mute(&mut self, room: &Room, msg: &ServerMsg) -> bool {
+        match msg {
+            ServerMsg::ServerMute { id, by } if *id == room.my_id => {
+                let by = by.as_ref().filter(|_| !room.mute_reason.is_empty());
+                self.muted = by.map(|by| Muted {
+                    by: by.clone(),
+                    time: chrono::Local::now().format("%H:%M").to_string(),
+                    reason: room.mute_reason.clone(),
+                });
+                self.muted.is_some()
+            }
+            ServerMsg::UserChanged(me) if me.id == room.my_id && me.can_talk => {
+                self.muted = None;
+                false
             }
             _ => false,
         }
@@ -508,6 +538,35 @@ mod tests {
             "javascript:x",
         ] {
             assert!(links(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_mute_is_shown_until_it_is_over() {
+        let (mut chats, mut room) = (Chats::default(), room());
+        let mute = |by: Option<&str>| ServerMsg::ServerMute {
+            id: 1,
+            by: by.map(String::from),
+        };
+        assert!(!chats.note_mute(&room, &mute(Some("Cup"))), "no reason");
+        room.mute_reason = "Match is live".into();
+        let of_ann = ServerMsg::ServerMute {
+            id: 2,
+            by: Some("Cup".into()),
+        };
+        assert!(!chats.note_mute(&room, &of_ann));
+        let may_talk = |can_talk| {
+            ServerMsg::UserChanged(User {
+                can_talk,
+                ..room.me().unwrap().clone()
+            })
+        };
+        for (end, name) in [(may_talk(true), "a timeout"), (mute(None), "the end")] {
+            assert!(chats.note_mute(&room, &mute(Some("Cup"))));
+            chats.note_mute(&room, &may_talk(false));
+            assert_eq!(chats.muted.as_ref().unwrap().reason, "Match is live");
+            assert!(!chats.note_mute(&room, &end));
+            assert!(chats.muted.is_none(), "{name}");
         }
     }
 

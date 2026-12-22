@@ -595,6 +595,12 @@ impl State {
         ServerMsg::ServerMute { id: user.id, by }
     }
 
+    /// Only for the muted user, as it can be about them alone. Goes before [`Self::server_mute`].
+    fn mute_reason(&self, user: &User) -> Option<ServerMsg> {
+        let mute = self.mutes.get(&user.uid)?;
+        Some(ServerMsg::MuteReason(mute.reason.clone()))
+    }
+
     /// The value of a right for a connected user, in a channel or on the whole server.
     fn right(&self, id: UserId, channel: Option<ChannelId>, name: &str) -> i32 {
         self.store.rules.of(self.person(id), channel, name)
@@ -787,6 +793,9 @@ impl State {
             let old = std::mem::replace(&mut self.mutes, self.store.mutes.clone());
             for user in self.users() {
                 if old.get(&user.uid) != self.mutes.get(&user.uid) {
+                    if let Some(reason) = self.mute_reason(user) {
+                        self.clients[&user.id].send(reason);
+                    }
                     self.broadcast(self.server_mute(user));
                 }
             }
@@ -2240,6 +2249,9 @@ impl Hub {
         client.send(ServerMsg::Icons(state.icons.clone()));
         if state.api_reads_chat {
             client.send(ServerMsg::ApiReadsChat(true));
+        }
+        if let Some(reason) = state.mute_reason(&client.user) {
+            client.send(reason);
         }
         for (other, c) in &state.clients {
             if state.mutes.contains_key(&c.user.uid) {

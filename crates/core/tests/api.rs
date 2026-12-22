@@ -273,7 +273,7 @@ async fn a_coach_is_heard_only_during_the_timeout() {
     let mut admin = server.admin().await;
     let cup = server.token(&mut admin, ADMIN).await;
     let identity = ClientIdentity::generate().unwrap();
-    let coach = server.join_as("Coach", identity.clone(), PROTOCOL).await;
+    let mut coach = server.join_as("Coach", identity.clone(), PROTOCOL).await;
     let mut player = server.join("Player").await;
     let mute = format!("/mutes/{}", coach.uid());
     let release = format!("{mute}/release");
@@ -286,7 +286,11 @@ async fn a_coach_is_heard_only_during_the_timeout() {
         (200, &json!("Cup"), &json!("Coach"))
     );
     assert_eq!(body["released_seconds"], Value::Null);
+    let muted = |r: &Room, _: &ServerMsg| r.server_mutes.contains_key(&r.my_id);
+    coach.until("being muted", muted).await;
+    assert_eq!(coach.room.mute_reason, "round");
     player.settle().await;
+    assert_eq!(player.room.mute_reason, "", "only the coach is told why");
     assert!(!player.hears(Duration::from_millis(500)).await);
 
     // Timeout: the server ends it by itself.
@@ -298,13 +302,20 @@ async fn a_coach_is_heard_only_during_the_timeout() {
     assert!(!player.hears(Duration::from_millis(500)).await, "over");
 
     // The program can also end it early, by releasing or muting.
-    for (method, path) in [("DELETE", &release), ("PUT", &mute)] {
+    let live = json!({ "reason": "Match is live" });
+    for (method, path, body) in [("DELETE", &release, Value::Null), ("PUT", &mute, live)] {
         cup.call("PUT", &release, json!({ "seconds": 60 })).await;
         assert!(player.hears(Duration::from_millis(500)).await);
-        assert_eq!(cup.call(method, path, Value::Null).await.0, 200);
+        assert_eq!(cup.call(method, path, body).await.0, 200);
         player.settle().await;
         assert!(!player.hears(Duration::from_millis(500)).await, "{method}");
     }
+
+    // The reason comes first, then the mute.
+    let new = |r: &Room, _: &ServerMsg| {
+        r.mute_reason == "Match is live" && r.server_mutes.contains_key(&r.my_id)
+    };
+    coach.until("the new reason", new).await;
 
     // Connecting again or another channel does not help.
     talking.abort();
@@ -314,8 +325,9 @@ async fn a_coach_is_heard_only_during_the_timeout() {
             matches!(m, ServerMsg::UserLeft { .. })
         })
         .await;
-    let coach = server.join_as("Other name", identity, PROTOCOL).await;
+    let mut coach = server.join_as("Other name", identity, PROTOCOL).await;
     assert!(!coach.room.me().unwrap().can_talk);
+    coach.until("why, also after connecting again", new).await;
     let talking = talk(&coach);
     player.settle().await;
     assert!(!player.hears(Duration::from_millis(500)).await);
@@ -330,6 +342,9 @@ async fn a_coach_is_heard_only_during_the_timeout() {
 
     assert_eq!(cup.call("DELETE", &mute, Value::Null).await.0, 204);
     assert!(player.hears(WAIT).await, "lifted");
+    let lifted = |r: &Room, _: &ServerMsg| !r.server_mutes.contains_key(&r.my_id);
+    coach.until("the end of the mute", lifted).await;
+    assert_eq!(coach.room.mute_reason, "");
     assert_eq!(
         cup.call("PUT", &release, json!({ "seconds": 9 })).await.0,
         404

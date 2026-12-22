@@ -202,6 +202,7 @@ impl Shared {
     fn drop_session(&self) -> Option<Session> {
         self.mixer.lock().unwrap().clear();
         self.inbox.lock().unwrap().clear();
+        self.chats.lock().unwrap().muted = None;
         self.session.lock().unwrap().take()
     }
 
@@ -268,6 +269,9 @@ impl Shared {
         }
         if let ServerMsg::ApiReadsChat(reads) = msg {
             self.chats.lock().unwrap().api_reads(reads);
+        }
+        if self.chats.lock().unwrap().note_mute(&room, &msg) {
+            self.attention.store(true, Relaxed);
         }
         let sound = Sound::for_message(&room, &msg);
         let words = words_for(&room, &msg);
@@ -792,7 +796,10 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
         // Of the others only the mark in the tree tells, as this also comes for each of them
         // when connecting.
         ServerMsg::ServerMute { id, by } if *id == room.my_id => Some(match by {
-            Some(by) => format!("You were muted for everybody by \"{by}\""),
+            Some(by) => format!(
+                "You were muted for everybody by \"{by}\"{}",
+                because(&room.mute_reason)
+            ),
             None => "You are no longer muted for everybody".into(),
         }),
         ServerMsg::ServerLock { id, by } if *id == room.my_id => Some(match by {
@@ -803,7 +810,7 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
     }
 }
 
-fn because(reason: &str) -> String {
+pub fn because(reason: &str) -> String {
     if reason.is_empty() {
         String::new()
     } else {
@@ -898,6 +905,17 @@ mod tests {
             "\"Ann\" switched from \"Lobby\" to \"Game\""
         );
         assert_eq!(line(left(2)).unwrap(), "\"Ann\" disconnected");
+
+        let muted = ServerMsg::ServerMute {
+            id: 1,
+            by: Some("Cup".into()),
+        };
+        let plain = "You were muted for everybody by \"Cup\"";
+        assert_eq!(line(muted.clone()).unwrap(), plain);
+        let mut room = room.clone();
+        room.apply(ServerMsg::MuteReason("Match is live".into()));
+        let why = describe(&room, &muted).unwrap();
+        assert_eq!(why, format!("{plain}: Match is live"));
         assert_eq!(line(left(9)), None);
     }
 

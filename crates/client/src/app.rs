@@ -25,7 +25,7 @@ use crate::{
     audio::{self, Direction},
     badges::Badges,
     chat::{LogKind, OLD_CLIENT, TOO_OLD},
-    controller::{Controller, Phase, Shared},
+    controller::{because, Controller, Phase, Shared},
     drag::{self, Dragged, Drop, Place},
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
@@ -541,7 +541,7 @@ impl App {
             // Grey and crossed out while the server lets nobody hear us.
             let silenced = silenced(room).filter(|_| online);
             let (enabled, off) = (silenced.is_none(), muted || silenced.is_some());
-            let text = silenced.unwrap_or(text);
+            let text = silenced.as_deref().unwrap_or(text);
             if tool(ui, Icon::Microphone, enabled, off, text).clicked() {
                 actions::perform(&Action::ToggleMicrophone, &self.shared);
             }
@@ -1018,10 +1018,15 @@ impl App {
                     names.join(", ")
                 };
                 let microphone = if let Some(by) = room.server_mutes.get(&id) {
-                    match user.can_talk {
-                        true => format!("muted for everybody by {by}, may talk for now"),
-                        false => format!("muted for everybody by {by}"),
-                    }
+                    let now = match user.can_talk {
+                        true => ", may talk for now",
+                        false => "",
+                    };
+                    let why = match id == room.my_id {
+                        true => because(&room.mute_reason),
+                        false => String::new(),
+                    };
+                    format!("muted for everybody by {by}{now}{why}")
                 } else if user.can_talk {
                     on_off(user.muted)
                 } else {
@@ -1135,6 +1140,28 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(blink));
         }
         let mut chats = self.shared.chats.lock().unwrap();
+        let top = ctx.screen_rect().center_top();
+        if let Some(muted) = &chats.muted {
+            let mut close = false;
+            egui::Window::new("You are muted for everybody")
+                .collapsible(false)
+                .resizable(false)
+                .pivot(Align2::CENTER_TOP)
+                .default_pos(top + Vec2::new(0.0, 80.0))
+                .show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(&muted.time).color(palette(ui).dim));
+                        ui.label(RichText::new(&muted.by).strong());
+                        ui.label(&muted.reason);
+                    });
+                    ui.add_space(4.0);
+                    close = ui.button("OK").clicked();
+                });
+            if close {
+                chats.muted = None;
+            }
+        }
         if chats.pokes.is_empty() {
             return;
         }
@@ -1143,7 +1170,7 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .pivot(Align2::CENTER_TOP)
-            .default_pos(ctx.screen_rect().center_top() + Vec2::new(0.0, 80.0))
+            .default_pos(top + Vec2::new(0.0, 200.0))
             .show(ctx, |ui| {
                 ui.set_width(360.0);
                 egui::ScrollArea::vertical()
@@ -1217,7 +1244,8 @@ impl App {
                 };
                 ui.label(RichText::new(hint).color(colors.dim));
                 if let Some(text) = silenced {
-                    ui.colored_label(colors.warning, text);
+                    let text = RichText::new(text).color(colors.warning);
+                    ui.add(egui::Label::new(text).truncate());
                 }
             });
         });
@@ -2372,11 +2400,11 @@ pub fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {
 }
 
 /// Why the server lets nobody hear us now, whatever our own microphone does.
-fn silenced(room: &Room) -> Option<&'static str> {
+fn silenced(room: &Room) -> Option<String> {
     let me = room.me().filter(|me| !me.can_talk)?;
     Some(match room.server_mutes.contains_key(&me.id) {
-        true => "You are muted for everybody",
-        false => "You may not talk in this channel",
+        true => format!("You are muted for everybody{}", because(&room.mute_reason)),
+        false => "You may not talk in this channel".into(),
     })
 }
 

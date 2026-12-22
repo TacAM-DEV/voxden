@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 10;
+pub const PROTOCOL: u8 = 11;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -531,6 +531,9 @@ pub enum ServerMsg {
     /// Comes just before [`Self::ApiTokens`]: the numbers of the tokens that end by themselves,
     /// and when, in seconds since 1970. They stay in the list after that.
     ApiTokenEnds(Vec<(u32, u64)>),
+    // Since protocol 11.
+    /// Comes just before [`Self::ServerMute`] and only to the muted user: why, can be empty.
+    MuteReason(String),
 }
 
 impl ServerMsg {
@@ -554,6 +557,7 @@ impl ServerMsg {
             | Self::NewApiToken { .. }
             | Self::LostPackets { .. } => 9,
             Self::ApiTokenEnds(_) => 10,
+            Self::MuteReason(_) => 11,
             _ => 2,
         }
     }

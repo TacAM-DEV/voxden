@@ -333,6 +333,14 @@ fn server_9() -> Vec<ServerMsg> {
     ]
 }
 
+/// Protocols 10 and 11 added one message each, and none for clients.
+fn server_10_and_11() -> [ServerMsg; 2] {
+    [
+        ServerMsg::ApiTokenEnds(vec![(7, 1_800_000_000)]),
+        ServerMsg::MuteReason("Live".into()),
+    ]
+}
+
 fn hex(msg: &impl Serialize) -> String {
     let bytes = postcard::to_stdvec(msg).unwrap();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -379,4 +387,11 @@ fn messages_of_protocol_9_never_change() {
     same(&server_9(), include_str!("protocol_9_server.txt"));
     assert!(client_9().iter().all(|m| m.since() == 9));
     assert!(server_9().iter().all(|m| m.since() == 9));
+}
+
+#[test]
+fn messages_of_protocols_10_and_11_never_change() {
+    let msgs = server_10_and_11();
+    same(&msgs, include_str!("protocol_10_11_server.txt"));
+    assert_eq!(msgs.map(|m| m.since()), [10, 11]);
 }

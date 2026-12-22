@@ -15,7 +15,11 @@ locks need the new server; making tokens and muting or locking by hand also need
   released for a set time, for example a coach during a timeout; the server ends it by itself.
 - **Lock a user in a channel:** in the menu of a user and over the API, for example to keep two
   teams in their channels during a match. Connecting again leads back into the channel.
-- **Help > VoxDen on GitHub** opens the project's page in the browser.
+- **Help > VoxDen on GitHub** opens the project's page in the browser, *Help > Licenses* shows
+  the licenses of VoxDen and of the libraries in it.
+- **Fewer files per release:** the client as `.zip` and `.tar.gz` is gone, the single programs
+  `voxden-…-windows.exe` and `voxden-…-linux` run without installing as well. GitHub shows the
+  checksums. The text of a release says at its top which file is for whom.
 
 ## 0.9.1 – 2026-12-21
 

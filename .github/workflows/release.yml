@@ -1,0 +1,56 @@
+name: Release
+
+# A version tag builds all downloads and puts them into a draft. Started by hand it is only a
+# trial: the files are kept with the run for some days.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag has to be the version
+        if: github.ref_type == 'tag'
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: ./build-release.sh
+      - run: ./test-installer.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [checks, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: gh run download "$GITHUB_RUN_ID" -n release -D files
+      # update.txt is still missing: it is signed on the maintainer's computer.
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          release/text.sh "$version" > text.md
+          gh release create "$GITHUB_REF_NAME" files/* --draft --verify-tag \
+            --title "VoxDen $version" --notes-file text.md

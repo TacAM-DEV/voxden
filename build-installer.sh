@@ -7,7 +7,7 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 [ -f dist/windows/voxden.exe ] || { echo "dist/windows/voxden.exe is missing: run ./build-windows.sh" >&2; exit 1; }
 docker image inspect voxden-installer >/dev/null 2>&1 || docker build -t voxden-installer -f docker/installer.Dockerfile docker
 mkdir -p dist/installer
-./dev.sh sh -c 'python3 release/licenses.py' > dist/installer/THIRD-PARTY.txt
+cp dist/third-party.txt dist/installer/THIRD-PARTY.txt
 cp LICENSE dist/installer/LICENSE.txt
 cp dist/windows/voxden.exe dist/installer/
 # Notepad and the license page expect Windows line ends.

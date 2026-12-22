@@ -2,7 +2,8 @@
 # Cross-compiles client and server for Windows into dist/windows.
 set -euo pipefail
 cd "$(dirname "$0")"
-./dev.sh cargo build --locked --release --target x86_64-pc-windows-gnu -p voxden -p voxden-server
+release/licenses.sh
+./dev.sh env VOXDEN_LICENSES=/work/dist/third-party.txt cargo build --locked --release --target x86_64-pc-windows-gnu -p voxden -p voxden-server
 mkdir -p dist/windows
 ./dev.sh sh -c 'cp --remove-destination /cache/target/x86_64-pc-windows-gnu/release/voxden.exe /cache/target/x86_64-pc-windows-gnu/release/voxden-server.exe dist/windows/'
 # The programs must run on a fresh Windows: only DLLs that Windows itself ships.

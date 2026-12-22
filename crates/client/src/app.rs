@@ -110,6 +110,7 @@ pub struct App {
     /// `None` if the system does not tell which keys are down.
     keyboard: Option<Keyboard>,
     show_about: bool,
+    licenses: crate::licenses::Licenses,
     inputs: Vec<String>,
     outputs: Vec<String>,
 }
@@ -196,6 +197,7 @@ impl App {
             recording: None,
             keyboard: Keyboard::open(),
             show_about: false,
+            licenses: Default::default(),
             inputs: Vec::new(),
             outputs: Vec::new(),
         })
@@ -336,6 +338,10 @@ impl App {
                 let github = ui.button(format!("{APP_NAME} on GitHub"));
                 if github.on_hover_text(GITHUB).clicked() {
                     crate::chat::open_link(GITHUB);
+                    ui.close_menu();
+                }
+                if ui.button("Licenses").clicked() {
+                    self.licenses.open = true;
                     ui.close_menu();
                 }
                 if ui.button(format!("About {APP_NAME}")).clicked() {
@@ -1812,6 +1818,12 @@ impl eframe::App for App {
             self.profiles.show(ctx, &self.shared, &room);
         }
         self.pokes(ctx);
+        if self.licenses.open {
+            let mut open = true;
+            let size = Vec2::new(720.0, 600.0);
+            crate::window::show(ctx, "Licenses", size, &mut open, |ui| self.licenses.ui(ui));
+            self.licenses.open = open;
+        }
         if self.show_about {
             self.about_dialog(ctx);
         }

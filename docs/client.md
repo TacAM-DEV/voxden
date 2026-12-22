@@ -48,7 +48,7 @@ It asks who uses VoxDen:
 It adds a shortcut in the start menu and, if you like, on the desktop. If VoxDen is running, the
 setup closes it first. Remove it under *Settings > Apps*; your settings and identity stay in
 `%APPDATA%\VoxDen`. Windows warns because the installer is not signed: *More
-info*, then *Run anyway*. Without installer: `voxden.exe` from the `.zip` runs from any folder.
+info*, then *Run anyway*. Without installer: `voxden-…-windows.exe` runs from any folder.
 
 **Take over TeamSpeak 3 settings** is on in the installer when TeamSpeak 3 is installed: your
 nickname, microphone, speakers, push to talk or voice activation, noise suppression and volumes.
@@ -60,8 +60,8 @@ identities and the level of the voice activation are not taken over. What it too
 **Linux:** `VoxDen-…-x86_64.AppImage` is one file that runs on most desktops (glibc 2.35 or
 newer: Ubuntu 22.04, Debian 12, Fedora, Arch and newer): make it executable (`chmod +x`, or
 *Properties > Permissions* in the file manager) and start it. It updates itself as a whole.
-Where the system has no FUSE (some containers and minimal systems), unpack
-`VoxDen-…-linux.tar.gz` instead and start `./voxden`.
+Where the system has no FUSE (some containers and minimal systems), take
+`voxden-…-linux` instead, make it executable and start it.
 
 ## Bookmarks
 
@@ -215,7 +215,8 @@ with the project's key. If the new version does not start, the old one comes bac
 asks by hand. The folder of the program has to be writable for you.
 
 *Help > VoxDen on GitHub* opens the project's page in the browser, with the documentation, all
-versions and the place to report problems.
+versions and the place to report problems. *Help > Licenses* shows the licenses of VoxDen and of
+the libraries in it.
 
 ## Files and settings
 

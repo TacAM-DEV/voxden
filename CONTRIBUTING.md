@@ -82,7 +82,7 @@ Close the issue once the change is merged into `main`.
 - Agents push, merge, close issues or post comments **only when their human asks for it**. Show public texts (issues, comments, pull request descriptions) to your human before posting them.
 - Before pushing `main`, fetch and merge the current remote `main` again – it may have moved while you worked.
 - Never rewrite published history (`push --force` on shared branches).
-- **Releases** are made by the maintainer only: `build-release.sh` signs the update with a key that is not in the repository, and every published release reaches all running clients.
+- **Releases** are made by the maintainer only: the update is signed with a key that is not on GitHub, and every published release reaches all running clients.
 
 ## Security issues
 

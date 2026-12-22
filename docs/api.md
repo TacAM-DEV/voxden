@@ -12,7 +12,7 @@
 
 Bots, websites and tournament tools can control a VoxDen server over HTTP with JSON, without
 being a client. The API is part of the server; nothing else has to be installed. It needs a
-server and, for making tokens, a client newer than 0.9.
+server and, for making tokens, a client of VoxDen 0.10 or newer.
 
 ## Switch it on
 

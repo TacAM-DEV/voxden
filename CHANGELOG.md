@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 – 2026-12-22
 
-Protocol 9. Works with servers and clients of 0.2 to 0.9. The API, muting for everybody and locks need
-the new server; making tokens and muting by hand also need the new client.
+Protocol 9. Works with servers and clients of 0.2 to 0.10. The API, muting for everybody and
+locks need the new server; making tokens and muting or locking by hand also need the new client.
 
 - **API to control the server from outside** (#16): tournament tools, bots and websites read
   channels, groups and users, create, change and delete channels, move, kick and mute users over

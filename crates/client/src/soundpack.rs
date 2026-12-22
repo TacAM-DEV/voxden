@@ -22,7 +22,11 @@ use voxden_core::resample::Resampler;
 use voxden_proto::SAMPLE_RATE;
 use voxden_remote::config_dir;
 
-use crate::{sounds::Sound, speech};
+use crate::{
+    lang::{tf, tr},
+    sounds::Sound,
+    speech,
+};
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_INI_BYTES: u64 = 256 * 1024;
@@ -193,7 +197,7 @@ fn ts6_folders() -> Vec<PathBuf> {
 /// Only its sounds and the file that describes them, or `events` as that file. Never over a
 /// folder that is there.
 fn copy_pack(from: &Path, to: &Path, events: Option<&str>) -> Result<()> {
-    ensure!(!to.exists(), "there is a pack already");
+    ensure!(!to.exists(), tr("there is a pack already"));
     // Under another name first, so that half a pack never looks like a whole one.
     let mut part = to.as_os_str().to_owned();
     part.push(".part");
@@ -223,7 +227,7 @@ fn copy_files(from: &Path, to: &Path) -> Result<()> {
         for entry in fs::read_dir(&from)? {
             let entry = entry?;
             files += 1;
-            ensure!(files <= MAX_PACKED_FILES, "too many files in it");
+            ensure!(files <= MAX_PACKED_FILES, tr("too many files in it"));
             let (kind, target) = (entry.file_type()?, to.join(entry.file_name()));
             if kind.is_dir() {
                 folders.push((entry.path(), target));
@@ -237,7 +241,7 @@ fn copy_files(from: &Path, to: &Path) -> Result<()> {
                 continue;
             }
             bytes += size;
-            ensure!(bytes <= MAX_PACKED_BYTES, "it is too big");
+            ensure!(bytes <= MAX_PACKED_BYTES, tr("it is too big"));
             // Not `fs::copy`: a file that is read-only there should not be here.
             fs::write(target, fs::read(entry.path())?)?;
         }
@@ -307,7 +311,7 @@ pub fn info(folder: &Path) -> Result<Info> {
     let any = Sound::ALL
         .into_iter()
         .any(|sound| wanted(folder, ts3.as_ref(), sound).is_some());
-    ensure!(any, "there are no sounds for VoxDen in this folder");
+    ensure!(any, tr("there are no sounds for VoxDen in this folder"));
     let text = |key: &str| {
         let value = about.get(key).map(|v| v.trim_matches('"').trim());
         let value = value.unwrap_or_default().chars();
@@ -332,7 +336,7 @@ pub fn load(folder: &Path) -> Result<Pack> {
 }
 
 fn load_for(folder: &Path, can_speak: impl Fn() -> bool) -> Result<Pack> {
-    ensure!(folder.is_dir(), "its folder is gone");
+    ensure!(folder.is_dir(), tr("its folder is gone"));
     let info = info(folder)?;
     let ts3 = info.for_ts3.then(|| read_ini(&info.folder.join(TS3)));
     let ts3 = ts3.flatten();
@@ -366,16 +370,18 @@ fn load_for(folder: &Path, can_speak: impl Fn() -> bool) -> Result<Pack> {
     if !pack.texts.is_empty() && !can_speak() {
         pack.texts.clear();
         let missing = if cfg!(windows) {
-            "Windows has no voice to read its texts aloud"
+            tr("Windows has no voice to read its texts aloud")
         } else {
-            "install espeak-ng to have its texts read aloud"
+            tr("install espeak-ng to have its texts read aloud")
         };
         pack.problems.push(missing.into());
     }
     ensure!(
         !pack.sounds.is_empty() || !pack.texts.is_empty(),
-        "none of its sounds can be played ({})",
-        pack.problems.join(", ")
+        tf(
+            "none of its sounds can be played ({})",
+            &[&(pack.problems.join(", "))]
+        )
     );
     Ok(pack)
 }
@@ -480,7 +486,7 @@ fn read_ini(path: &Path) -> Option<HashMap<String, String>> {
 
 fn read(path: &Path) -> Result<Vec<f32>> {
     let size = fs::metadata(path)?.len();
-    ensure!(size <= MAX_FILE_BYTES, "bigger than 2 MB");
+    ensure!(size <= MAX_FILE_BYTES, tr("bigger than 2 MB"));
     let mut samples = decode(fs::read(path)?, path, MAX_SECONDS)?;
     even_out(&mut samples)?;
     Ok(samples)
@@ -514,8 +520,8 @@ pub fn unpack(file: &Path, to: &Path) -> Result<PathBuf> {
     let mut zip = fs::File::open(file)
         .map_err(anyhow::Error::from)
         .and_then(|f| Ok(zip::ZipArchive::new(f)?))
-        .context("this is not a sound pack")?;
-    ensure!(zip.len() <= MAX_PACKED_FILES, "too many files in it");
+        .context(tr("this is not a sound pack"))?;
+    ensure!(zip.len() <= MAX_PACKED_FILES, tr("too many files in it"));
     let names: Vec<String> = (0..zip.len())
         .map(|i| Ok(zip.by_index_raw(i)?.name()?.replace('\\', "/")))
         .collect::<Result<_>>()?;
@@ -535,7 +541,7 @@ pub fn unpack(file: &Path, to: &Path) -> Result<PathBuf> {
     let inside = place(&|f| f == TS3)
         .or_else(|| place(&|f| f == INFO))
         .or_else(|| place(&is_sound))
-        .context("there are no sounds in this file")?;
+        .context(tr("there are no sounds in this file"))?;
 
     fs::create_dir_all(to)?;
     let own = inside.rsplit('/').next().filter(|n| !n.is_empty());
@@ -568,7 +574,7 @@ pub fn unpack(file: &Path, to: &Path) -> Result<PathBuf> {
             let mut data = Vec::new();
             zip.by_index(i)?.take(left + 1).read_to_end(&mut data)?;
             let size = data.len() as u64;
-            ensure!(size <= left, "it is too big");
+            ensure!(size <= left, tr("it is too big"));
             left -= size;
             if size > MAX_FILE_BYTES || !rest.split('/').all(plain) {
                 continue;
@@ -617,7 +623,7 @@ fn folder_name(name: &str) -> String {
 
 /// To 48 kHz mono, at most this long.
 fn decode(data: Vec<u8>, path: &Path, seconds: usize) -> Result<Vec<f32>> {
-    let unknown = "not a WAV, OGG or MP3 file that VoxDen can play";
+    let unknown = tr("not a WAV, OGG or MP3 file that VoxDen can play");
     let mut hint = Hint::new();
     if let Some(ending) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ending);
@@ -653,7 +659,10 @@ fn decode(data: Vec<u8>, path: &Path, seconds: usize) -> Result<Vec<f32>> {
             Err(_) => break,
         };
         let (rate, channels) = (decoded.spec().rate(), decoded.spec().channels().count());
-        ensure!((8000..=192_000).contains(&rate), "{rate} Hz is not usual");
+        ensure!(
+            (8000..=192_000).contains(&rate),
+            tf("{rate} Hz is not usual", &[&rate])
+        );
         ensure!(channels > 0, unknown);
         decoded.copy_to_vec_interleaved(&mut interleaved);
         if resampler.as_ref().is_none_or(|(hz, _)| *hz != rate) {
@@ -668,7 +677,7 @@ fn decode(data: Vec<u8>, path: &Path, seconds: usize) -> Result<Vec<f32>> {
         }
     }
     if samples.is_empty() {
-        bail!("empty");
+        bail!(tr("empty"));
     }
     samples.truncate(most);
     Ok(samples)
@@ -677,7 +686,7 @@ fn decode(data: Vec<u8>, path: &Path, seconds: usize) -> Result<Vec<f32>> {
 /// Brings a sound to the loudness of the others, with soft ends.
 fn even_out(samples: &mut [f32]) -> Result<()> {
     let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
-    ensure!(peak > 0.0001, "silent");
+    ensure!(peak > 0.0001, tr("silent"));
     let gain = (LOUDNESS / loudness(samples))
         .min(MAX_PEAK / peak)
         .min(MAX_GAIN);

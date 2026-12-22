@@ -16,6 +16,8 @@ use aws_lc_rs::{digest, signature};
 use eframe::egui;
 use serde::Deserialize;
 
+use crate::lang::{tf, tr};
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where the files of the latest release are. Another one can be built in.
@@ -143,7 +145,10 @@ impl Updater {
                 Ok(Some(offer)) => State::Available(offer),
                 _ if quiet => State::Idle,
                 Ok(None) => State::Current,
-                Err(e) => State::Failed(format!("Could not look for a new version: {e:#}")),
+                Err(e) => State::Failed(tf(
+                    "Could not look for a new version: {e:#}",
+                    &[&format!("{:#}", e)],
+                )),
             }
         });
     }
@@ -172,18 +177,18 @@ impl Updater {
                             let result = run_setup(&setup, &program);
                             let _ = fs::remove_file(&setup);
                             result?;
-                            start(&program).context("the new version does not start")?;
+                            start(&program).context(tr("the new version does not start"))?;
                             Ok(())
                         })
                     }
                     None => Err(anyhow::anyhow!(
-                        "VoxDen may not write to its folder; install the new version with its setup"
+                        tr("VoxDen may not write to its folder; install the new version with its setup")
                     )),
                 }
             };
             match result {
                 Ok(()) => State::Done,
-                Err(e) => State::Failed(format!("Update failed, nothing has changed: {e:#}")),
+                Err(e) => State::Failed(tf("Update failed, nothing has changed: {e:#}", &[&format!("{:#}", e)])),
             }
         });
     }
@@ -217,7 +222,7 @@ fn get(source: &str, name: &str) -> Result<ureq::Body> {
         .into();
     let response = agent.get(format!("{source}/{name}")).call();
     Ok(response
-        .with_context(|| format!("cannot load {name}"))?
+        .with_context(|| tf("cannot load {name}", &[&name]))?
         .into_body())
 }
 
@@ -231,23 +236,26 @@ fn load_manifest(source: &str, key: &str) -> Result<Manifest> {
 }
 
 fn check_manifest(text: &str, key: &str) -> Result<Manifest> {
-    let (signature, signed) = text.split_once('\n').context("this is not an update")?;
-    let key = unhex(key.trim()).context("no valid key for updates is built in")?;
-    let signature = unhex(signature.trim()).context("the update is not signed")?;
+    let (signature, signed) = text.split_once('\n').context(tr("this is not an update"))?;
+    let key = unhex(key.trim()).context(tr("no valid key for updates is built in"))?;
+    let signature = unhex(signature.trim()).context(tr("the update is not signed"))?;
     signature::UnparsedPublicKey::new(&signature::ED25519, key)
         .verify(signed.as_bytes(), &signature)
         .ok()
-        .context("the signature of the update is wrong")?;
+        .context(tr("the signature of the update is wrong"))?;
     let manifest: Manifest = serde_json::from_str(signed)?;
-    ensure!(manifest.product == "voxden", "this is for another program");
+    ensure!(
+        manifest.product == "voxden",
+        tr("this is for another program")
+    );
     Ok(manifest)
 }
 
 /// `None` if there is nothing newer for this system.
 /// `platform` names the file to take: [`PLATFORM`] or [`APPIMAGE`].
 fn offer(manifest: &Manifest, current: &str, platform: &str) -> Result<Option<Offer>> {
-    let new = numbers(&manifest.version).context("the update has no valid version")?;
-    let current = numbers(current).context("this program has no valid version")?;
+    let new = numbers(&manifest.version).context(tr("the update has no valid version"))?;
+    let current = numbers(current).context(tr("this program has no valid version"))?;
     let file = manifest.files.get(platform);
     let Some(file) = file.filter(|_| new > current) else {
         return Ok(None);
@@ -255,8 +263,11 @@ fn offer(manifest: &Manifest, current: &str, platform: &str) -> Result<Option<Of
     let setup = manifest.files.get(SETUP).filter(|_| cfg!(windows));
     for file in [Some(file), setup].into_iter().flatten() {
         let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-        ensure!(file.name.chars().all(is_plain), "bad file name");
-        ensure!(file.size <= MAX_PROGRAM_BYTES, "the update is too large");
+        ensure!(file.name.chars().all(is_plain), tr("bad file name"));
+        ensure!(
+            file.size <= MAX_PROGRAM_BYTES,
+            tr("the update is too large")
+        );
     }
     Ok(Some(Offer {
         version: manifest.version.clone(),
@@ -313,7 +324,7 @@ fn run_setup(setup: &Path, program: &Path) -> Result<()> {
         use std::os::windows::ffi::OsStrExt;
         text.encode_wide().chain([0]).collect()
     };
-    let folder = program.parent().context("the program has no folder")?;
+    let folder = program.parent().context(tr("the program has no folder"))?;
     // /D= must come last and without quotes.
     let mut parameters = std::ffi::OsString::from("/S /ALLUSERS /UPDATE /D=");
     parameters.push(folder);
@@ -335,20 +346,22 @@ fn run_setup(setup: &Path, program: &Path) -> Result<()> {
     unsafe {
         ensure!(
             ShellExecuteExW(&mut info) != 0 && !info.hProcess.is_null(),
-            "the update needs administrator rights, as VoxDen is installed for all users"
+            tr("the update needs administrator rights, as VoxDen is installed for all users")
         );
         WaitForSingleObject(info.hProcess, INFINITE);
         let mut code = 1;
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
-        ensure!(code == 0, "the setup ended with error {code}");
+        ensure!(code == 0, tf("the setup ended with error {code}", &[&code]));
     }
     Ok(())
 }
 
 #[cfg(not(windows))]
 fn run_setup(_setup: &Path, _program: &Path) -> Result<()> {
-    bail!("VoxDen may not write to its folder; install the new version there yourself")
+    bail!(tr(
+        "VoxDen may not write to its folder; install the new version there yourself"
+    ))
 }
 
 fn numbers(version: &str) -> Option<[u32; 3]> {
@@ -380,24 +393,29 @@ fn download(source: &str, file: &File, path: &Path, show: &dyn Fn(f32)) -> Resul
     let path = path.to_path_buf();
     let result = (|| {
         let mut out =
-            fs::File::create(&path).with_context(|| format!("cannot write {}", path.display()))?;
+            fs::File::create(&path).with_context(|| tf("cannot write {}", &[&path.display()]))?;
         let mut body = get(source, &file.name)?.into_reader();
         let mut digest = digest::Context::new(&digest::SHA256);
         let mut buffer = vec![0; 64 * 1024];
         let mut size = 0;
         loop {
-            let count = body.read(&mut buffer).context("the download broke off")?;
+            let count = body
+                .read(&mut buffer)
+                .context(tr("the download broke off"))?;
             if count == 0 {
                 break;
             }
             size += count as u64;
-            ensure!(size <= file.size, "the download is larger than announced");
+            ensure!(
+                size <= file.size,
+                tr("the download is larger than announced")
+            );
             digest.update(&buffer[..count]);
             out.write_all(&buffer[..count])?;
             show(size as f32 / file.size as f32);
         }
         let is_signed = unhex(&file.sha256).is_some_and(|h| h == digest.finish().as_ref());
-        ensure!(is_signed, "the download is damaged");
+        ensure!(is_signed, tr("the download is damaged"));
         out.sync_all()?;
         Ok(())
     })();
@@ -418,15 +436,15 @@ fn replace(
 ) -> Result<()> {
     let old = beside(program, ".old");
     let _ = fs::remove_file(&old);
-    fs::rename(program, &old).context("cannot rename the program")?;
+    fs::rename(program, &old).context(tr("cannot rename the program"))?;
     let result = (|| {
-        fs::rename(new, program).context("cannot put the new version in place")?;
-        let mut child = start(program).context("the new version does not start")?;
+        fs::rename(new, program).context(tr("cannot put the new version in place"))?;
+        let mut child = start(program).context(tr("the new version does not start"))?;
         let begin = Instant::now();
         while begin.elapsed() < trial {
             // Ending without an error is what it does when the user closes it at once.
             if child.try_wait()?.is_some_and(|status| !status.success()) {
-                bail!("the new version ended right after the start");
+                bail!(tr("the new version ended right after the start"));
             }
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -438,7 +456,10 @@ fn replace(
             let _ = fs::remove_file(program);
         }
         fs::rename(&old, program).with_context(|| {
-            format!("the old version is now called {}, rename it", old.display())
+            tf(
+                "the old version is now called {}, rename it",
+                &[&old.display()],
+            )
         })?;
         let _ = fs::remove_file(new);
     }

@@ -22,7 +22,12 @@ use voxden_core::{
 };
 use voxden_proto::SAMPLE_RATE;
 
-use crate::{controller::Shared, settings::TalkMode, sounds::Sound};
+use crate::{
+    controller::Shared,
+    lang::{tf, tr},
+    settings::TalkMode,
+    sounds::Sound,
+};
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(200);
 /// How often to look for a new default device, and the pause after a failure.
@@ -169,16 +174,16 @@ fn find_device(direction: Direction, name: Option<&str>) -> Result<Device> {
         return match direction {
             Direction::Input => host
                 .default_input_device()
-                .ok_or(anyhow!("no microphone found")),
+                .ok_or(anyhow!(tr("no microphone found"))),
             Direction::Output => host
                 .default_output_device()
-                .ok_or(anyhow!("no speakers found")),
+                .ok_or(anyhow!(tr("no speakers found"))),
         };
     };
     devices(direction)?
         .into_iter()
         .find(|d| d.name().is_ok_and(|n| n == name))
-        .ok_or_else(|| anyhow!("\"{name}\" is not connected"))
+        .ok_or_else(|| anyhow!(tf("\"{name}\" is not connected", &[&name])))
 }
 
 fn devices(direction: Direction) -> Result<Vec<Device>> {

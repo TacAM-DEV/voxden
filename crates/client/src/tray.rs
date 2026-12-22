@@ -13,7 +13,7 @@ use std::{
 use eframe::egui;
 use voxden_remote::Action;
 
-use crate::{actions, controller::Phase, controller::Shared};
+use crate::{actions, controller::Phase, controller::Shared, lang::tr};
 
 /// How often the icon looks at the state.
 const TICK: Duration = Duration::from_millis(100);
@@ -43,12 +43,12 @@ impl Look {
 
     fn text(self) -> &'static str {
         match self {
-            Look::Offline => "Not connected",
-            Look::Deafened => "Sound off",
-            Look::Muted => "Microphone muted",
-            Look::Talking => "Talking",
-            Look::Away => "Away",
-            Look::Idle => "Connected",
+            Look::Offline => tr("Not connected"),
+            Look::Deafened => tr("Sound off"),
+            Look::Muted => tr("Microphone muted"),
+            Look::Talking => tr("Talking"),
+            Look::Away => tr("Away"),
+            Look::Idle => tr("Connected"),
         }
     }
 }
@@ -120,11 +120,11 @@ impl Item {
 
     fn label(self) -> &'static str {
         match self {
-            Item::Show => "Show VoxDen",
-            Item::Microphone => "Mute microphone",
-            Item::Speakers => "Turn the sound off",
-            Item::Away => "Away",
-            Item::Quit => "Quit",
+            Item::Show => tr("Show VoxDen"),
+            Item::Microphone => tr("Mute microphone"),
+            Item::Speakers => tr("Turn the sound off"),
+            Item::Away => tr("Away"),
+            Item::Quit => tr("Quit"),
         }
     }
 }

@@ -7,7 +7,12 @@ use voxden_core::room::{spacer, Room};
 use voxden_proto::{Channel, ChannelId};
 use voxden_remote::Action;
 
-use crate::{controller::Shared, settings::TalkMode, sounds::Sound};
+use crate::{
+    controller::Shared,
+    lang::{tf, tr},
+    settings::TalkMode,
+    sounds::Sound,
+};
 
 /// All that exist once; `Channel` exists per channel.
 pub const FIXED: [Action; 7] = [
@@ -22,14 +27,14 @@ pub const FIXED: [Action; 7] = [
 
 pub fn name(action: &Action) -> String {
     match action {
-        Action::Talk => "Push to talk".into(),
-        Action::ToggleMicrophone => "Mute microphone".into(),
-        Action::ToggleSpeakers => "Mute speakers".into(),
-        Action::ToggleTalkMode => "Push to talk / voice activation".into(),
-        Action::NextChannel => "Next channel".into(),
-        Action::PreviousChannel => "Previous channel".into(),
-        Action::Channel(name) => format!("Switch to \"{name}\""),
-        Action::LastChannel => "Back to the last channel".into(),
+        Action::Talk => tr("Push to talk").into(),
+        Action::ToggleMicrophone => tr("Mute microphone").into(),
+        Action::ToggleSpeakers => tr("Mute speakers").into(),
+        Action::ToggleTalkMode => tr("Push to talk / voice activation").into(),
+        Action::NextChannel => tr("Next channel").into(),
+        Action::PreviousChannel => tr("Previous channel").into(),
+        Action::Channel(name) => tf("Switch to \"{name}\"", &[&name]),
+        Action::LastChannel => tr("Back to the last channel").into(),
     }
 }
 

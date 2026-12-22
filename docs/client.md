@@ -265,6 +265,11 @@ name = Bells
 author = Ann
 ```
 
+## Language
+
+VoxDen speaks English and German. It starts in the language of the system; *Settings > General*
+switches at once. What you and others write stays as it is, and so do the texts of sound packs.
+
 ## Hotkeys
 
 *Settings > Hotkeys*: push to talk, mute microphone, mute speakers, switch between push

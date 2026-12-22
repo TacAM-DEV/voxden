@@ -9,7 +9,10 @@ use voxden_core::net::with_default_port;
 use voxden_proto::{Uid, User};
 use voxden_remote::{config_dir, Action};
 
-use crate::hotkey::{Hotkey, DEFAULT_TALK_KEY};
+use crate::{
+    hotkey::{Hotkey, DEFAULT_TALK_KEY},
+    lang::Language,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TalkMode {
@@ -48,6 +51,7 @@ pub struct Settings {
     pub noise_suppression: bool,
     pub volume: f32,
     pub appearance: Appearance,
+    pub language: Language,
     /// Look for a new version of the program at the start.
     pub check_updates: bool,
     /// Tones for what happens on the server and for muting.
@@ -99,6 +103,7 @@ impl Default for Settings {
             noise_suppression: true,
             volume: 1.0,
             appearance: Appearance::System,
+            language: Language::System,
             check_updates: true,
             sounds: true,
             sounds_elsewhere: false,

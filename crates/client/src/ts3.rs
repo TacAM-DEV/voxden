@@ -11,6 +11,7 @@ use crate::{
     actions,
     audio::{device_names, Direction},
     hotkey::names,
+    lang::{tf, tr},
     settings::{Settings, TalkMode},
     soundpack, ts3_hotkeys,
 };
@@ -121,7 +122,7 @@ fn ini(text: &str) -> HashMap<&str, &str> {
 pub fn read(path: &Path) -> Result<Ts3Settings> {
     // Read only, and not in the way of a TeamSpeak that is running.
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(path, flags).context("cannot open the database")?;
+    let db = Connection::open_with_flags(path, flags).context(tr("cannot open the database"))?;
     db.busy_timeout(std::time::Duration::from_secs(2))?;
     let value = |table: &str, key: &str| -> Option<String> {
         let sql = format!("SELECT value FROM \"{table}\" WHERE key = ?1");
@@ -221,15 +222,18 @@ pub fn apply(
     }
     if let Some(vad) = found.voice_activation {
         let (mode, name) = match vad {
-            true => (TalkMode::VoiceActivation, "voice activation"),
-            false => (TalkMode::PushToTalk, "push to talk"),
+            true => (TalkMode::VoiceActivation, tr("voice activation")),
+            false => (TalkMode::PushToTalk, tr("push to talk")),
         };
         settings.talk_mode = mode;
         log.push(taken("talk mode", name));
     }
     if let Some(on) = found.noise_suppression {
         settings.noise_suppression = on;
-        log.push(taken("noise suppression", if on { "on" } else { "off" }));
+        log.push(taken(
+            "noise suppression",
+            if on { tr("on") } else { tr("off") },
+        ));
     }
     if let Some(db) = found.volume_db {
         settings.volume = factor(db).clamp(0.0, 2.0);
@@ -246,7 +250,7 @@ fn percent(factor: f32) -> String {
 fn apply_sounds(found: &Ts3Settings, settings: &mut Settings) -> Option<Taken> {
     if found.sounds_off {
         settings.sounds = false;
-        return Some(taken("sounds", "off"));
+        return Some(taken("sounds", tr("off")));
     }
     settings.sounds = true;
     settings.sound_volume = factor(found.sounds_db?).clamp(0.05, 2.0);
@@ -320,8 +324,8 @@ fn take_over(parts: Parts) -> Result<String> {
     if config_dir().join("settings.json").exists() {
         return Ok("VoxDen has settings already; they stay as they are.\n".into());
     }
-    let (version, path) = source().context("no TeamSpeak settings found")?;
-    let found = read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let (version, path) = source().context(tr("no TeamSpeak settings found"))?;
+    let found = read(&path).with_context(|| tf("cannot read {}", &[&path.display()]))?;
     let mut settings = Settings::default();
     let mut log = Vec::new();
     if parts.settings {
@@ -377,8 +381,8 @@ pub struct Offer {
 
 impl Offer {
     pub fn look(now: &Settings, inputs: &[String], outputs: &[String]) -> Result<Self> {
-        let (version, path) = source().context("no TeamSpeak settings found")?;
-        let found = read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let (version, path) = source().context(tr("no TeamSpeak settings found"))?;
+        let found = read(&path).with_context(|| tf("cannot read {}", &[&path.display()]))?;
         let mut new = now.clone();
         apply(&found, &mut new, inputs, outputs);
         let settings = (version == 3).then(|| changes(now, &new));
@@ -387,7 +391,7 @@ impl Offer {
         let others = ts3_hotkeys::apply(&found.hotkeys, &mut new).1;
         let mut lines = changes(now, &new);
         if others > 0 && !lines.is_empty() {
-            lines.push(format!("Left out: {others} more"));
+            lines.push(tf("Left out: {others} more", &[&others]));
         }
         let hotkeys = cfg!(windows).then_some(lines);
 
@@ -436,14 +440,14 @@ impl Offer {
 
 /// What is different in `new`, one line each with what it is now.
 fn changes(now: &Settings, new: &Settings) -> Vec<String> {
-    let device = |d: &Option<String>| d.clone().unwrap_or("system default".into());
-    let switch = |on: bool| if on { "on" } else { "off" }.to_string();
+    let device = |d: &Option<String>| d.clone().unwrap_or(tr("system default").into());
+    let switch = |on: bool| if on { tr("on") } else { tr("off") }.to_string();
     let mode = |s: &Settings| match s.talk_mode {
-        TalkMode::VoiceActivation => "voice activation".to_string(),
-        TalkMode::PushToTalk => "push to talk".to_string(),
+        TalkMode::VoiceActivation => tr("voice activation").to_string(),
+        TalkMode::PushToTalk => tr("push to talk").to_string(),
     };
     let pack = |s: &Settings| match &s.sound_pack {
-        None => "own tones".to_string(),
+        None => tr("own tones").to_string(),
         Some(folder) => soundpack::info(folder).map_or_else(
             |_| {
                 let name = folder.file_name().unwrap_or_default();
@@ -455,37 +459,37 @@ fn changes(now: &Settings, new: &Settings) -> Vec<String> {
     let mut lines = Vec::new();
     let mut compare = |what: &str, now: String, new: String| {
         if now != new {
-            let now = if now.is_empty() { "none" } else { &now };
-            let new = if new.is_empty() { "none" } else { &new };
-            lines.push(format!("{what}: {new} (now {now})"));
+            let now = if now.is_empty() { tr("none") } else { &now };
+            let new = if new.is_empty() { tr("none") } else { &new };
+            lines.push(tf("{what}: {new} (now {now})", &[&what, &new, &now]));
         }
     };
-    compare("Nickname", now.nick.clone(), new.nick.clone());
+    compare(tr("Nickname"), now.nick.clone(), new.nick.clone());
     compare(
-        "Microphone",
+        tr("Microphone"),
         device(&now.input_device),
         device(&new.input_device),
     );
     compare(
-        "Speakers",
+        tr("Speakers"),
         device(&now.output_device),
         device(&new.output_device),
     );
-    compare("Talk mode", mode(now), mode(new));
+    compare(tr("Talk mode"), mode(now), mode(new));
     compare(
-        "Noise suppression",
+        tr("Noise suppression"),
         switch(now.noise_suppression),
         switch(new.noise_suppression),
     );
-    compare("Volume", percent(now.volume), percent(new.volume));
+    compare(tr("Volume"), percent(now.volume), percent(new.volume));
     for action in &actions::FIXED {
         let keys = |s: &Settings| s.keys(action).map(names).unwrap_or_default();
         compare(&actions::name(action), keys(now), keys(new));
     }
-    compare("Sounds", switch(now.sounds), switch(new.sounds));
-    compare("Sound pack", pack(now), pack(new));
+    compare(tr("Sounds"), switch(now.sounds), switch(new.sounds));
+    compare(tr("Sound pack"), pack(now), pack(new));
     compare(
-        "Volume of the sounds",
+        tr("Volume of the sounds"),
         percent(now.sound_volume),
         percent(new.sound_volume),
     );

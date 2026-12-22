@@ -5,7 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use eframe::egui::{self, IconData, Ui, Vec2, ViewportBuilder, ViewportClass, ViewportId};
 
-/// Shows `add` in a window of its own called `title`, `size` big at first. Closing it sets
+use crate::lang::tr;
+
+/// Shows `add` in a window of its own called `title` in English, `size` big at first. Closing it sets
 /// `open` to false. Where the graphics backend cannot open another window, it is a window inside
 /// the main one, as before.
 pub fn show(
@@ -17,15 +19,16 @@ pub fn show(
 ) {
     let mut add = Some(add);
     let builder = ViewportBuilder::default()
-        .with_title(title)
+        .with_title(tr(title))
         .with_inner_size(size)
         .with_min_inner_size(size * 0.5)
         .with_icon(logo());
-    // The same id for the same view, so it opens where the user left it.
+    // The same id for the same view, so it opens where the user left it, in any language.
     let id = ViewportId::from_hash_of(("own window", title));
     ctx.show_viewport_immediate(id, builder, |ctx, class| {
         if class == ViewportClass::Embedded {
-            egui::Window::new(title)
+            egui::Window::new(tr(title))
+                .id(egui::Id::new(title))
                 .open(&mut *open)
                 .collapsible(false)
                 .default_size(size)

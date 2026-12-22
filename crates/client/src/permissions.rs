@@ -4,6 +4,8 @@
 use voxden_core::room::Room;
 use voxden_proto::{rights, GroupKind, RightsOf};
 
+use crate::lang::{later, tf, tr};
+
 /// The entries of TeamSpeak 3's menu *Permissions*, in its order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Area {
@@ -25,11 +27,11 @@ impl Area {
 
     pub fn name(self) -> &'static str {
         match self {
-            Area::ServerGroups => "Server Groups",
-            Area::ClientPermissions => "Client Permissions",
-            Area::ChannelPermissions => "Channel Permissions",
-            Area::ChannelGroups => "Channel Groups",
-            Area::ChannelClientPermissions => "Channel Client Permissions",
+            Area::ServerGroups => tr("Server Groups"),
+            Area::ClientPermissions => tr("Client Permissions"),
+            Area::ChannelPermissions => tr("Channel Permissions"),
+            Area::ChannelGroups => tr("Channel Groups"),
+            Area::ChannelClientPermissions => tr("Channel Client Permissions"),
         }
     }
 
@@ -88,25 +90,25 @@ impl Area {
 }
 
 pub fn title_of_user(nick: &str) -> String {
-    format!("User \"{nick}\"")
+    tf("User \"{nick}\"", &[&nick])
 }
 
 pub fn title_of_channel(name: &str) -> String {
-    format!("Channel \"{name}\"")
+    tf("Channel \"{name}\"", &[&name])
 }
 
 pub fn title_in_channel(nick: &str, channel: &str) -> String {
-    format!("User \"{nick}\" in \"{channel}\"")
+    tf("User \"{nick}\" in \"{channel}\"", &[&nick, &channel])
 }
 
 /// The top level of TeamSpeak 3's rights tree.
 pub const CATEGORIES: [&str; 6] = [
-    "Global",
-    "Virtual Server",
-    "Channel",
-    "Group",
-    "Client",
-    "File Transfer",
+    later("Global"),
+    later("Virtual Server"),
+    later("Channel"),
+    later("Group"),
+    later("Client"),
+    later("File Transfer"),
 ];
 
 /// Where TeamSpeak 3 puts a right, by its name.
@@ -114,22 +116,22 @@ pub fn category(name: &str) -> &'static str {
     let bare = name.get(2..).unwrap_or(name);
     let starts = |prefix: &str| bare.starts_with(prefix);
     if starts("serverinstance") || starts("serverquery") {
-        "Global"
+        tr("Global")
     } else if starts("ft_") || name == "b_icon_manage" || name == "i_max_icon_filesize" {
-        "File Transfer"
+        tr("File Transfer")
     } else if rights::LOOKS.contains(&name)
         || starts("group_")
         || name == "i_permission_modify_power"
     {
-        "Group"
+        tr("Group")
     } else if bare.contains("virtualserver") {
-        "Virtual Server"
+        tr("Virtual Server")
     } else if starts("channel_") {
-        "Channel"
+        tr("Channel")
     } else if starts("client_") {
-        "Client"
+        tr("Client")
     } else {
-        "Global"
+        tr("Global")
     }
 }
 

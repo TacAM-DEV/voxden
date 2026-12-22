@@ -126,8 +126,9 @@ curl -X DELETE "$API/mutes/$COACH" -H "$AUTH"
   identity: it stays after connecting again, with another name, in every channel and after a
   restart of the server, which also ends a release.
 - It can be set before the coach is connected.
-- **The coach sees the `reason`** in a window like that of a poke, which goes away when they may
-  talk, and at the greyed-out microphone. The other users do not get it. This needs a server and a client of 0.12 or newer.
+- **The coach sees the `reason`** in a window like that of a poke and at the greyed-out microphone.
+  The window also tells when a timeout begins, when it is over and when the mute ends. The other
+  users do not get the reason. This needs a server and a client of 0.12 or newer.
 - **Another identity is another person.** Anybody can make a new one. So give the team channels a
   password or a needed talk power, and let your program check who is in there (see
   [Events](#events)).

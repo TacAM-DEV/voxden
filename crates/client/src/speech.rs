@@ -2,6 +2,8 @@
 
 use anyhow::Result;
 
+use crate::lang::tr;
+
 /// Names of others are in the texts, and they can be long.
 const MAX_CHARS: usize = 200;
 
@@ -88,7 +90,7 @@ pub fn speak(text: &str) -> Result<Vec<u8>> {
         io::Write,
         process::{Command, Stdio},
     };
-    let program = program().context("eSpeak is not installed")?;
+    let program = program().context(tr("eSpeak is not installed"))?;
     let run = |language: Option<&str>| -> Result<Vec<u8>> {
         let mut command = Command::new(&program);
         command.args(["--stdin", "--stdout"]);
@@ -105,7 +107,7 @@ pub fn speak(text: &str) -> Result<Vec<u8>> {
         input.write_all(text.as_bytes())?;
         drop(input);
         let output = child.wait_with_output()?;
-        ensure!(output.status.success(), "eSpeak does not work");
+        ensure!(output.status.success(), tr("eSpeak does not work"));
         Ok(output.stdout)
     };
     let set = |name: &&str| std::env::var(name).ok().filter(|v| !v.is_empty());

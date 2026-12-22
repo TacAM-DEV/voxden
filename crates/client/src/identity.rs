@@ -14,10 +14,11 @@ use crate::{
     chat::LogKind,
     controller::Shared,
     files,
+    lang::{later, tf, tr},
     theme::{bold, palette},
 };
 
-const FILTER: files::Filter = ("VoxDen identity", &["txt"]);
+const FILTER: files::Filter = (later("VoxDen identity"), &["txt"]);
 /// An identity is a few hundred bytes; anything much larger is something else.
 const MAX_FILE: u64 = 10_000;
 
@@ -71,14 +72,14 @@ impl IdentityUi {
     /// The line at the top that reminds of the backup.
     pub fn reminder(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
+            ui.label(tr(
                 "Back up your identity: without it you lose your rights on every server, and \
                  nobody can restore it.",
-            );
-            if ui.button("Back up now").clicked() {
+            ));
+            if ui.button(tr("Back up now")).clicked() {
                 self.backup();
             }
-            self.later |= ui.button("Later").clicked();
+            self.later |= ui.button(tr("Later")).clicked();
         });
     }
 
@@ -120,10 +121,10 @@ impl IdentityUi {
         let dim = palette(ui).dim;
         match identity {
             Ok(identity) => {
-                ui.label("Servers know you by this, not by your nickname:");
+                ui.label(tr("Servers know you by this, not by your nickname:"));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(short(identity.uid())).monospace());
-                    if ui.small_button("Copy").clicked() {
+                    if ui.small_button(tr("Copy")).clicked() {
                         ui.ctx().copy_text(identity.uid().clone());
                     }
                 });
@@ -133,32 +134,34 @@ impl IdentityUi {
             }
         }
         ui.separator();
-        ui.label(
+        ui.label(tr(
             "Your rights on every server belong to your identity. Keep a backup in a safe \
              place, such as a password manager: nobody can restore it for you.",
-        );
+        ));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(identity.is_ok(), egui::Button::new("Back up…"))
+                .add_enabled(identity.is_ok(), egui::Button::new(tr("Back up…")))
                 .clicked()
             {
                 self.backup();
             }
-            if ui.button("Restore…").clicked() {
+            if ui.button(tr("Restore…")).clicked() {
                 self.restore(String::new());
             }
-            if ui.button("New identity…").clicked() {
+            if ui.button(tr("New identity…")).clicked() {
                 self.dialog = Some(Dialog::New);
             }
         });
         ui.add_space(4.0);
-        let hint = "Lost it? An admin of the server can give you a key that brings your \
-                    groups to a new identity: Server > Members.";
+        let hint = tr(
+            "Lost it? An admin of the server can give you a key that brings your \
+                    groups to a new identity: Server > Members.",
+        );
         ui.label(RichText::new(hint).color(dim));
-        if ui.link("Show the folder").clicked() {
+        if ui.link(tr("Show the folder")).clicked() {
             if let Err(e) = crate::app::open_folder(&voxden_remote::config_dir()) {
-                shared.log(LogKind::Error, format!("Cannot open the folder: {e}"));
+                shared.log(LogKind::Error, tf("Cannot open the folder: {e}", &[&e]));
             }
         }
     }
@@ -179,7 +182,7 @@ impl IdentityUi {
                 Done::Saved(path) => {
                     shared.log(
                         LogKind::Good,
-                        format!("Identity saved to {}", path.display()),
+                        tf("Identity saved to {}", &[&path.display()]),
                     );
                     changes.backed_up = Some(true);
                     self.dialog = None;
@@ -213,19 +216,19 @@ impl IdentityUi {
                         self.restore_dialog(ui, text, password, found, idle, shared, &mut changes);
                 }
                 Dialog::New => {
-                    ui.label(RichText::new("Make a new identity?").font(bold(18.0)));
-                    ui.label(
+                    ui.label(RichText::new(tr("Make a new identity?")).font(bold(18.0)));
+                    ui.label(tr(
                         "Servers will not know you any more: your groups and rights stay with \
                          the identity you have now. It is kept in the folder of VoxDen, so you \
                          can restore it later.",
-                    );
+                    ));
                     if !idle {
-                        ui.colored_label(palette(ui).warning, "Disconnect first.");
+                        ui.colored_label(palette(ui).warning, tr("Disconnect first."));
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(idle, egui::Button::new("Make a new one"))
+                            .add_enabled(idle, egui::Button::new(tr("Make a new one")))
                             .clicked()
                         {
                             match ClientIdentity::generate().and_then(|new| {
@@ -233,18 +236,19 @@ impl IdentityUi {
                                 Ok(new)
                             }) {
                                 Ok(new) => {
-                                    shared.log(LogKind::Good, "New identity made");
+                                    shared.log(LogKind::Good, tr("New identity made"));
                                     changes.identity = Some(new);
                                     changes.backed_up = Some(false);
                                     self.later = false;
                                 }
-                                Err(e) => {
-                                    shared.log(LogKind::Error, format!("No new identity: {e:#}"))
-                                }
+                                Err(e) => shared.log(
+                                    LogKind::Error,
+                                    tf("No new identity: {e:#}", &[&format!("{:#}", e)]),
+                                ),
                             }
                             close = true;
                         }
-                        close |= ui.button("Cancel").clicked();
+                        close |= ui.button(tr("Cancel")).clicked();
                     });
                 }
             }
@@ -264,28 +268,28 @@ impl IdentityUi {
         shared: &Shared,
         changes: &mut Changes,
     ) -> bool {
-        ui.label(RichText::new("Back up your identity").font(bold(18.0)));
-        ui.label(
+        ui.label(RichText::new(tr("Back up your identity")).font(bold(18.0)));
+        ui.label(tr(
             "With a password the backup is encrypted: whoever finds it cannot use it without \
              the password. Without one, the backup itself is your identity.",
-        );
+        ));
         ui.add_space(4.0);
         egui::Grid::new("backup").num_columns(2).show(ui, |ui| {
-            ui.label("Password");
+            ui.label(tr("Password"));
             ui.add(egui::TextEdit::singleline(password).password(true));
             ui.end_row();
-            ui.label("Again");
+            ui.label(tr("Again"));
             ui.add(egui::TextEdit::singleline(repeat).password(true));
             ui.end_row();
         });
         let same = password == repeat;
         let colors = palette(ui);
         if !same {
-            ui.colored_label(colors.error, "The passwords are not the same.");
+            ui.colored_label(colors.error, tr("The passwords are not the same."));
         } else if password.is_empty() {
             ui.colored_label(
                 colors.warning,
-                "Without a password: keep it where nobody else can read it.",
+                tr("Without a password: keep it where nobody else can read it."),
             );
         }
         ui.add_space(6.0);
@@ -294,16 +298,19 @@ impl IdentityUi {
             let can = same && !self.busy;
             let text = || me.to_text(Some(password.as_str()));
             if ui
-                .add_enabled(can, egui::Button::new("Save as file…"))
+                .add_enabled(can, egui::Button::new(tr("Save as file…")))
                 .clicked()
             {
                 match text() {
                     Ok(text) => self.save_file(text, ui.ctx()),
-                    Err(e) => shared.log(LogKind::Error, format!("Not saved: {e:#}")),
+                    Err(e) => shared.log(
+                        LogKind::Error,
+                        tf("Not saved: {e:#}", &[&format!("{:#}", e)]),
+                    ),
                 }
             }
             if ui
-                .add_enabled(can, egui::Button::new("Copy as text"))
+                .add_enabled(can, egui::Button::new(tr("Copy as text")))
                 .clicked()
             {
                 match text() {
@@ -311,15 +318,18 @@ impl IdentityUi {
                         ui.ctx().copy_text(text);
                         shared.log(
                             LogKind::Good,
-                            "Identity copied: paste it into your password manager",
+                            tr("Identity copied: paste it into your password manager"),
                         );
                         changes.backed_up = Some(true);
                         close = true;
                     }
-                    Err(e) => shared.log(LogKind::Error, format!("Not copied: {e:#}")),
+                    Err(e) => shared.log(
+                        LogKind::Error,
+                        tf("Not copied: {e:#}", &[&format!("{:#}", e)]),
+                    ),
                 }
             }
-            close |= ui.button("Cancel").clicked();
+            close |= ui.button(tr("Cancel")).clicked();
         });
         close
     }
@@ -335,8 +345,8 @@ impl IdentityUi {
         shared: &Shared,
         changes: &mut Changes,
     ) -> bool {
-        ui.label(RichText::new("Restore an identity").font(bold(18.0)));
-        ui.label("Paste the text of your backup, or open the file.");
+        ui.label(RichText::new(tr("Restore an identity")).font(bold(18.0)));
+        ui.label(tr("Paste the text of your backup, or open the file."));
         let edit = egui::TextEdit::multiline(text)
             .desired_rows(4)
             .desired_width(f32::INFINITY)
@@ -346,7 +356,7 @@ impl IdentityUi {
             *found = (!text.trim().is_empty()).then(|| ClientIdentity::parse(text, None));
         }
         if ui
-            .add_enabled(!self.busy, egui::Button::new("Open file…"))
+            .add_enabled(!self.busy, egui::Button::new(tr("Open file…")))
             .clicked()
         {
             self.open_file(ui.ctx());
@@ -359,58 +369,64 @@ impl IdentityUi {
             ))
         ) {
             ui.horizontal(|ui| {
-                ui.label("Password");
+                ui.label(tr("Password"));
                 let field = ui.add(egui::TextEdit::singleline(password).password(true));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Unlock").clicked() || enter {
+                if ui.button(tr("Unlock")).clicked() || enter {
                     *found = Some(ClientIdentity::parse(text, Some(password.as_str())));
                 }
             });
         }
         match found {
             Some(Ok(identity)) => {
-                ui.label("Servers will know you as this from now on:");
+                ui.label(tr("Servers will know you as this from now on:"));
                 ui.label(RichText::new(short(identity.uid())).monospace());
                 ui.label(
-                    RichText::new("The identity you use now is kept in the folder of VoxDen.")
-                        .color(colors.dim),
+                    RichText::new(tr(
+                        "The identity you use now is kept in the folder of VoxDen.",
+                    ))
+                    .color(colors.dim),
                 );
             }
             Some(Err(IdentityError::WrongPassword)) => {
-                ui.colored_label(colors.error, "The password is wrong.");
+                ui.colored_label(colors.error, tr("The password is wrong."));
             }
             Some(Err(IdentityError::Invalid)) => {
-                ui.colored_label(colors.error, format!("This is not a {APP_NAME} identity."));
+                ui.colored_label(
+                    colors.error,
+                    tf("This is not a {APP_NAME} identity.", &[&APP_NAME]),
+                );
             }
             _ => {}
         }
         if !idle {
-            ui.colored_label(colors.warning, "Disconnect first.");
+            ui.colored_label(colors.warning, tr("Disconnect first."));
         }
         ui.add_space(6.0);
         let mut close = false;
         ui.horizontal(|ui| {
             let ready = matches!(found, Some(Ok(_)));
             if ui
-                .add_enabled(ready && idle, egui::Button::new("Use it"))
+                .add_enabled(ready && idle, egui::Button::new(tr("Use it")))
                 .clicked()
             {
                 if let Some(Ok(identity)) = found {
                     match ClientIdentity::use_instead(&identity_file(), identity) {
                         Ok(()) => {
-                            shared.log(LogKind::Good, "Identity restored");
+                            shared.log(LogKind::Good, tr("Identity restored"));
                             changes.identity = Some(identity.clone());
                             // It came from a backup, so there is one.
                             changes.backed_up = Some(true);
                         }
-                        Err(e) => {
-                            shared.log(LogKind::Error, format!("Identity not changed: {e:#}"))
-                        }
+                        Err(e) => shared.log(
+                            LogKind::Error,
+                            tf("Identity not changed: {e:#}", &[&format!("{:#}", e)]),
+                        ),
                     }
                 }
                 close = true;
             }
-            close |= ui.button("Cancel").clicked();
+            close |= ui.button(tr("Cancel")).clicked();
         });
         close
     }
@@ -419,10 +435,14 @@ impl IdentityUi {
         self.busy = true;
         let (done, ctx) = (self.done.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let result = match files::save("Back up your identity", FILTER, "voxden-identity.txt") {
+            let result = match files::save(
+                tr("Back up your identity"),
+                (tr(FILTER.0), FILTER.1),
+                "voxden-identity.txt",
+            ) {
                 Ok(Some(path)) => match std::fs::write(&path, text + "\n") {
                     Ok(()) => Some(Done::Saved(path)),
-                    Err(e) => Some(Done::Failed(format!("Not saved: {e}"))),
+                    Err(e) => Some(Done::Failed(tf("Not saved: {e}", &[&e]))),
                 },
                 Ok(None) => None,
                 Err(e) => Some(Done::Failed(format!("{e:#}"))),
@@ -436,13 +456,14 @@ impl IdentityUi {
         self.busy = true;
         let (done, ctx) = (self.done.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let result = match files::open("Restore an identity", ("Identity", &["txt", "key"])) {
-                Ok(Some(path)) => read_small(&path)
-                    .map(Done::Opened)
-                    .unwrap_or_else(Done::Failed),
-                Ok(None) => Done::Failed(String::new()),
-                Err(e) => Done::Failed(format!("{e:#}")),
-            };
+            let result =
+                match files::open(tr("Restore an identity"), (tr("Identity"), &["txt", "key"])) {
+                    Ok(Some(path)) => read_small(&path)
+                        .map(Done::Opened)
+                        .unwrap_or_else(Done::Failed),
+                    Ok(None) => Done::Failed(String::new()),
+                    Err(e) => Done::Failed(format!("{e:#}")),
+                };
             *done.lock().unwrap() = Some(result);
             ctx.request_repaint();
         });
@@ -453,9 +474,10 @@ impl IdentityUi {
 pub fn read_small(path: &std::path::Path) -> Result<String, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > MAX_FILE {
-        return Err(format!("This is not a {APP_NAME} identity."));
+        return Err(tf("This is not a {APP_NAME} identity.", &[&APP_NAME]));
     }
-    std::fs::read_to_string(path).map_err(|_| format!("This is not a {APP_NAME} identity."))
+    std::fs::read_to_string(path)
+        .map_err(|_| tf("This is not a {APP_NAME} identity.", &[&APP_NAME]))
 }
 
 /// The ID in groups of four, easier to read out and compare.

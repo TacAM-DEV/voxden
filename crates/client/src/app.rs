@@ -24,13 +24,14 @@ use crate::{
     admin::Admin,
     audio::{self, Direction},
     badges::Badges,
-    chat::{LogKind, OLD_CLIENT, TOO_OLD},
+    chat::{LogKind, MuteState, OLD_CLIENT, TOO_OLD},
     controller::{because, Controller, Phase, Shared},
     drag::{self, Dragged, Drop, Place},
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
     identity::{identity_file, read_small, IdentityUi},
     keys::Keyboard,
+    lang::{self, later, tf, tr, Language},
     link::{self, Link, Step, Target},
     profile::{self, Profiles},
     remote, scheme,
@@ -177,6 +178,7 @@ impl App {
     /// `link` is the one VoxDen was started with.
     pub fn new(ctx: &egui::Context, link: Option<String>) -> anyhow::Result<Self> {
         let mut settings = Settings::load();
+        lang::set(settings.language);
         theme::install(ctx);
         theme::set_appearance(ctx, settings.appearance);
         theme::ask_desktop(ctx);
@@ -199,11 +201,11 @@ impl App {
         if let Err(e) = remote::spawn(shared.clone(), ctx.clone()) {
             shared.log(
                 LogKind::Error,
-                format!("Stream Deck plugin will not work: {e}"),
+                tf("Stream Deck plugin will not work: {e}", &[&e]),
             );
         }
         let identity = ClientIdentity::load_or_create(&identity_file()).map_err(|e| {
-            let text = format!("No identity: {e:#}");
+            let text = tf("No identity: {e:#}", &[&format!("{:#}", e)]);
             shared.log(LogKind::Error, text.as_str());
             text
         });
@@ -275,7 +277,7 @@ impl App {
             .settings
             .save()
             .err()
-            .map(|e| format!("settings not saved: {e}"));
+            .map(|e| tf("settings not saved: {e}", &[&e]));
         self.saved = self.settings.clone();
     }
 
@@ -314,61 +316,69 @@ impl App {
             self.shared.deafened.load(Relaxed),
         );
         egui::menu::bar(ui, |ui| {
-            ui.menu_button("Connection", |ui| {
+            ui.menu_button(tr("Connection"), |ui| {
                 if ui
-                    .add_enabled(idle, egui::Button::new("Connect…"))
+                    .add_enabled(idle, egui::Button::new(tr("Connect…")))
                     .clicked()
                 {
                     self.show_connect = true;
                     ui.close_menu();
                 }
-                ui.menu_button("Bookmarks", |ui| {
+                ui.menu_button(tr("Bookmarks"), |ui| {
                     if let Some(bookmark) = self.bookmark_menu(ui, idle, online, room) {
                         self.connect_to(&bookmark);
                         ui.close_menu();
                     }
                 });
-                let button = egui::Button::new("Disconnect");
+                let button = egui::Button::new(tr("Disconnect"));
                 if ui.add_enabled(!idle, button).clicked() {
                     self.controller.disconnect();
                     ui.close_menu();
                 }
-                let button = egui::Button::new("Use a key…");
+                let button = egui::Button::new(tr("Use a key…"));
                 if ui.add_enabled(online, button).clicked() {
                     self.admin.use_key();
                     ui.close_menu();
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.button(tr("Quit")).clicked() {
                     self.tray.quit(ui.ctx());
                 }
             });
-            bar_menu(ui, online, "Server", |ui| {
+            bar_menu(ui, online, tr("Server"), |ui| {
                 self.admin.server_menu(ui, &self.shared, room);
                 ui.separator();
                 self.copy_link(ui, None);
             });
-            bar_menu(ui, online, "Permissions", |ui| {
+            bar_menu(ui, online, tr("Permissions"), |ui| {
                 self.admin.permissions_menu(ui, &self.shared, room)
             });
-            ui.menu_button("Self", |ui| {
+            ui.menu_button(tr("Self"), |ui| {
                 let silenced = silenced(room).filter(|_| online);
                 let label =
-                    egui::SelectableLabel::new(muted || silenced.is_some(), "Mute microphone");
+                    egui::SelectableLabel::new(muted || silenced.is_some(), tr("Mute microphone"));
                 let button = ui.add_enabled(silenced.is_none(), label);
                 let button = button.on_disabled_hover_text(silenced.unwrap_or_default());
                 if button.clicked() {
                     actions::perform(&Action::ToggleMicrophone, &self.shared);
                     ui.close_menu();
                 }
-                if ui.selectable_label(deafened, "Mute speakers").clicked() {
+                if ui.selectable_label(deafened, tr("Mute speakers")).clicked() {
                     actions::perform(&Action::ToggleSpeakers, &self.shared);
                     ui.close_menu();
                 }
                 ui.separator();
                 let away = self.shared.away.lock().unwrap().is_some();
-                let hint = if online { TOO_OLD } else { "Not connected" };
-                let text = if away { "Back again" } else { "Away…" };
+                let hint = if online {
+                    tr(TOO_OLD)
+                } else {
+                    tr("Not connected")
+                };
+                let text = if away {
+                    tr("Back again")
+                } else {
+                    tr("Away…")
+                };
                 let button = ui.add_enabled(online && room.has_chat(), egui::Button::new(text));
                 if button.on_disabled_hover_text(hint).clicked() {
                     if away {
@@ -378,39 +388,39 @@ impl App {
                     }
                     ui.close_menu();
                 }
-                let button = egui::Button::new("Profile picture…");
+                let button = egui::Button::new(tr("Profile picture…"));
                 let button = ui.add_enabled(online && room.has_profiles(), button);
                 if button.on_disabled_hover_text(hint).clicked() {
                     self.profiles.open_mine();
                     ui.close_menu();
                 }
             });
-            ui.menu_button("View", |ui| {
+            ui.menu_button(tr("View"), |ui| {
                 if self.appearance_choice(ui) {
                     ui.close_menu();
                 }
             });
-            ui.menu_button("Tools", |ui| {
-                if ui.button("Settings…").clicked() {
+            ui.menu_button(tr("Tools"), |ui| {
+                if ui.button(tr("Settings…")).clicked() {
                     self.open_settings();
                     ui.close_menu();
                 }
             });
-            ui.menu_button("Help", |ui| {
-                if ui.button("Look for a new version").clicked() {
+            ui.menu_button(tr("Help"), |ui| {
+                if ui.button(tr("Look for a new version")).clicked() {
                     self.updater.check(false);
                     ui.close_menu();
                 }
-                let github = ui.button(format!("{APP_NAME} on GitHub"));
+                let github = ui.button(tf("{APP_NAME} on GitHub", &[&APP_NAME]));
                 if github.on_hover_text(GITHUB).clicked() {
                     crate::chat::open_link(GITHUB);
                     ui.close_menu();
                 }
-                if ui.button("Licenses").clicked() {
+                if ui.button(tr("Licenses")).clicked() {
                     self.licenses.open = true;
                     ui.close_menu();
                 }
-                if ui.button(format!("About {APP_NAME}")).clicked() {
+                if ui.button(tf("About {APP_NAME}", &[&APP_NAME])).clicked() {
                     self.show_about = true;
                     ui.close_menu();
                 }
@@ -422,9 +432,9 @@ impl App {
     fn appearance_choice(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         for (appearance, text) in [
-            (Appearance::System, "Like the system"),
-            (Appearance::Light, "Light"),
-            (Appearance::Dark, "Dark"),
+            (Appearance::System, tr("Like the system")),
+            (Appearance::Light, tr("Light")),
+            (Appearance::Dark, tr("Dark")),
         ] {
             let choice = &mut self.settings.appearance;
             changed |= ui.radio_value(choice, appearance, text).changed();
@@ -433,6 +443,22 @@ impl App {
             theme::set_appearance(ui.ctx(), self.settings.appearance);
         }
         changed
+    }
+
+    /// The names of the languages are never translated, so that everybody finds theirs.
+    fn language_choice(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        for (language, text) in [
+            (Language::System, tr("Like the system")),
+            (Language::English, "English"),
+            (Language::German, "Deutsch"),
+        ] {
+            let choice = &mut self.settings.language;
+            changed |= ui.radio_value(choice, language, text).changed();
+        }
+        if changed {
+            lang::set(self.settings.language);
+        }
     }
 
     /// Hides the window in the tray instead of closing or minimizing it, if the user wants so.
@@ -480,38 +506,44 @@ impl App {
         ui.horizontal_wrapped(|ui| match self.updater.state() {
             State::Idle | State::Done => {}
             State::Checking => {
-                ui.label("Looking for a new version…");
+                ui.label(tr("Looking for a new version…"));
             }
             State::Current => {
                 let version = update::VERSION;
-                ui.label(format!("{APP_NAME} {version} is the newest version."));
-                close = ui.button("OK").clicked();
+                ui.label(tf(
+                    "{APP_NAME} {version} is the newest version.",
+                    &[&APP_NAME, &version],
+                ));
+                close = ui.button(tr("OK")).clicked();
             }
             State::Available(offer) => {
-                ui.label(format!("{APP_NAME} {} is available.", offer.version));
+                ui.label(tf(
+                    "{APP_NAME} {} is available.",
+                    &[&APP_NAME, &offer.version],
+                ));
                 // Never in the middle of a conversation.
-                let button = egui::Button::new("Update and restart");
+                let button = egui::Button::new(tr("Update and restart"));
                 let response = ui.add_enabled(idle, button);
                 if response
-                    .on_disabled_hover_text("Disconnect first")
+                    .on_disabled_hover_text(tr("Disconnect first"))
                     .clicked()
                 {
                     self.save();
                     self.close_connect();
                     self.updater.install(offer);
                 }
-                close = ui.button("Later").clicked();
+                close = ui.button(tr("Later")).clicked();
             }
             State::Loading(part) => {
-                ui.label("Loading the new version…");
+                ui.label(tr("Loading the new version…"));
                 ui.add(egui::ProgressBar::new(part).desired_width(200.0));
             }
             State::Starting => {
-                ui.label("Starting the new version…");
+                ui.label(tr("Starting the new version…"));
             }
             State::Failed(error) => {
                 ui.label(error);
-                close = ui.button("OK").clicked();
+                close = ui.button(tr("OK")).clicked();
             }
         });
         if close {
@@ -526,17 +558,17 @@ impl App {
         );
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if tool(ui, Icon::Connect, idle, false, "Connect").clicked() {
+            if tool(ui, Icon::Connect, idle, false, tr("Connect")).clicked() {
                 self.show_connect = true;
             }
-            if tool(ui, Icon::Disconnect, !idle, false, "Disconnect").clicked() {
+            if tool(ui, Icon::Disconnect, !idle, false, tr("Disconnect")).clicked() {
                 self.controller.disconnect();
             }
             ui.separator();
             let text = if muted {
-                "Unmute microphone"
+                tr("Unmute microphone")
             } else {
-                "Mute microphone"
+                tr("Mute microphone")
             };
             // Grey and crossed out while the server lets nobody hear us.
             let silenced = silenced(room).filter(|_| online);
@@ -546,26 +578,26 @@ impl App {
                 actions::perform(&Action::ToggleMicrophone, &self.shared);
             }
             let text = if deafened {
-                "Unmute speakers"
+                tr("Unmute speakers")
             } else {
-                "Mute speakers (also stops your microphone)"
+                tr("Mute speakers (also stops your microphone)")
             };
             if tool(ui, Icon::Speaker, true, deafened, text).clicked() {
                 actions::perform(&Action::ToggleSpeakers, &self.shared);
             }
             let away = self.shared.away.lock().unwrap().is_some();
             let text = match (online, room.has_chat(), away) {
-                (false, ..) => "Away",
-                (_, false, _) => TOO_OLD,
-                (_, _, true) => "You are away. Click when you are back",
-                _ => "Away. For a reason see the menu Self",
+                (false, ..) => tr("Away"),
+                (_, false, _) => tr(TOO_OLD),
+                (_, _, true) => tr("You are away. Click when you are back"),
+                _ => tr("Away. For a reason see the menu Self"),
             };
             let enabled = online && room.has_chat();
             if tool(ui, Icon::Away, enabled, away && online, text).clicked() {
                 self.shared.set_away((!away).then(String::new));
             }
             ui.separator();
-            if tool(ui, Icon::Settings, true, false, "Settings").clicked() {
+            if tool(ui, Icon::Settings, true, false, tr("Settings")).clicked() {
                 self.open_settings();
             }
         });
@@ -682,7 +714,7 @@ impl App {
                 Dragged::Users(users) if users.len() == 1 => room
                     .user(users[0])
                     .map_or(String::new(), |u| u.nick.clone()),
-                Dragged::Users(users) => format!("{} users", users.len()),
+                Dragged::Users(users) => tf("{} users", &[&users.len()]),
                 Dragged::Channel(id) => room.channel(*id).map_or(String::new(), |c| c.name.clone()),
             };
             dragged_label(ui.ctx(), pointer, &text);
@@ -780,7 +812,7 @@ impl App {
             self.join(channel.id);
         }
         response.context_menu(|ui| {
-            let button = egui::Button::new("Switch to channel");
+            let button = egui::Button::new(tr("Switch to channel"));
             if ui.add_enabled(!mine, button).clicked() {
                 self.join(channel.id);
                 ui.close_menu();
@@ -819,7 +851,7 @@ impl App {
             selected: self.selection == Selection::User(user.id) || self.picked.contains(&user.id),
             marks: &marks,
             note: if blocked {
-                "blocked"
+                tr("blocked")
             } else {
                 away.map_or("", String::as_str)
             },
@@ -887,7 +919,7 @@ impl App {
             if !me {
                 self.admin.contact_menu(ui, &self.shared, room, user);
             }
-            let button = egui::Button::new("Connection details…");
+            let button = egui::Button::new(tr("Connection details…"));
             let button = ui.add_enabled(profile::may_see(room, user.id), button);
             let hint = profile::hint(room);
             if button.on_disabled_hover_text(hint).clicked() {
@@ -896,7 +928,7 @@ impl App {
             }
             if !me {
                 ui.separator();
-                ui.label("Volume");
+                ui.label(tr("Volume"));
                 self.user_volume(ui, user);
                 ui.separator();
                 if self.block_button(ui, user) {
@@ -927,7 +959,7 @@ impl App {
             ui.spacing_mut().slider_width = width.clamp(60.0, 100.0);
             let mut changed = volume_slider(ui, &mut volume).changed();
             if ui
-                .add_enabled(volume != 1.0, egui::Button::new("Reset"))
+                .add_enabled(volume != 1.0, egui::Button::new(tr("Reset")))
                 .clicked()
             {
                 volume = 1.0;
@@ -942,9 +974,11 @@ impl App {
     /// Blocks or unblocks `user` only for us. Returns whether it was clicked.
     fn block_button(&mut self, ui: &mut egui::Ui, user: &User) -> bool {
         let blocked = self.settings.is_blocked(&user.uid);
-        let text = if blocked { "Unblock" } else { "Block" };
-        let hint = "Only for you: you no longer hear them or see their messages and pokes. \
-            Nobody is told, not even the server.";
+        let text = if blocked { tr("Unblock") } else { tr("Block") };
+        let hint = tr(
+            "Only for you: you no longer hear them or see their messages and pokes. \
+            Nobody is told, not even the server.",
+        );
         let clicked = ui.button(text).on_hover_text(hint).clicked();
         if clicked {
             self.settings.set_blocked(user, !blocked);
@@ -965,24 +999,24 @@ impl App {
                     self.selection = Selection::Server;
                     return;
                 };
-                title(ui, &channel.name, "Channel");
+                title(ui, &channel.name, tr("Channel"));
                 if !channel.topic.is_empty() {
                     ui.label(&channel.topic);
                     ui.add_space(4.0);
                 }
                 let mut users = room.users_in(id).count().to_string();
                 if channel.max_users != 0 {
-                    users += &format!(" of {} at most", channel.max_users);
+                    users += &tf(" of {} at most", &[&channel.max_users]);
                 }
-                let mut list = vec![("Users", users)];
+                let mut list = vec![(tr("Users"), users)];
                 if channel.has_password {
-                    list.push(("Password", "needed".into()));
+                    list.push((tr("Password"), tr("needed").into()));
                 }
                 if channel.needed_talk_power > 0 {
-                    list.push(("Talk power", channel.needed_talk_power.to_string()));
+                    list.push((tr("Talk power"), channel.needed_talk_power.to_string()));
                 }
                 if channel.temporary {
-                    list.push(("Temporary", "gone when empty".into()));
+                    list.push((tr("Temporary"), tr("gone when empty").into()));
                 }
                 facts(ui, &list);
                 if !channel.description.is_empty() {
@@ -990,12 +1024,14 @@ impl App {
                     ui.label(&channel.description);
                 }
                 if channel.echo {
-                    ui.label("The server sends your voice back to you here, to test your sound.");
+                    ui.label(tr(
+                        "The server sends your voice back to you here, to test your sound.",
+                    ));
                 }
                 ui.add_space(4.0);
                 if room.me().is_some_and(|me| me.channel == id) {
-                    ui.colored_label(palette(ui).good, "You are in this channel.");
-                } else if ui.button("Switch to channel").clicked() {
+                    ui.colored_label(palette(ui).good, tr("You are in this channel."));
+                } else if ui.button(tr("Switch to channel")).clicked() {
                     self.join(id);
                 }
             }
@@ -1005,11 +1041,11 @@ impl App {
                     return;
                 };
                 let me = id == room.my_id;
-                let kind = if me { "You" } else { "User" };
+                let kind = if me { tr("You") } else { tr("User") };
                 let picture = self.profiles.picture(ui.ctx(), &self.shared, room, id);
                 title(ui, &room.shown_nick(user), kind);
                 self.group_badges(ui, room, user);
-                let on_off = |muted| if muted { "muted" } else { "on" }.to_string();
+                let on_off = |muted| if muted { tr("muted") } else { tr("on") }.to_string();
                 let names = |kind, ids: &[_]| {
                     let all = room.groups.iter().filter(|g| g.kind == kind);
                     let names =
@@ -1019,45 +1055,48 @@ impl App {
                 };
                 let microphone = if let Some(by) = room.server_mutes.get(&id) {
                     let now = match user.can_talk {
-                        true => ", may talk for now",
+                        true => tr(", may talk for now"),
                         false => "",
                     };
                     let why = match id == room.my_id {
                         true => because(&room.mute_reason),
                         false => String::new(),
                     };
-                    format!("muted for everybody by {by}{now}{why}")
+                    tf("muted for everybody by {by}{now}{why}", &[&by, &now, &why])
                 } else if user.can_talk {
                     on_off(user.muted)
                 } else {
-                    "may not talk in this channel".into()
+                    tr("may not talk in this channel").into()
                 };
                 let channel_group = user.channel_group.as_slice();
                 let away = match room.away.get(&id).map(String::as_str) {
-                    None => "no",
-                    Some("") => "yes",
+                    None => tr("no"),
+                    Some("") => tr("yes"),
                     Some(text) => text,
                 };
                 let mut list = profile::facts(&self.shared, room, id);
                 list.extend([
-                    ("Channel", channel_name(user.channel).to_string()),
-                    ("Server groups", names(GroupKind::Server, &user.groups)),
-                    ("Channel group", names(GroupKind::Channel, channel_group)),
-                    ("Microphone", microphone),
-                    ("Speakers", on_off(user.deafened)),
-                    ("Away", away.to_string()),
-                    ("Identity", short_uid(&user.uid)),
+                    (tr("Channel"), channel_name(user.channel).to_string()),
+                    (tr("Server groups"), names(GroupKind::Server, &user.groups)),
+                    (
+                        tr("Channel group"),
+                        names(GroupKind::Channel, channel_group),
+                    ),
+                    (tr("Microphone"), microphone),
+                    (tr("Speakers"), on_off(user.deafened)),
+                    (tr("Away"), away.to_string()),
+                    (tr("Identity"), short_uid(&user.uid)),
                 ]);
                 if let Some(by) = room.server_locks.get(&id) {
-                    list.push(("Locked", format!("in this channel by {by}")));
+                    list.push((tr("Locked"), tf("in this channel by {by}", &[&by])));
                 }
                 facts(ui, &list);
                 if room.cannot_chat.contains(&id) {
-                    ui.label(RichText::new(OLD_CLIENT).color(palette(ui).dim));
+                    ui.label(RichText::new(tr(OLD_CLIENT)).color(palette(ui).dim));
                 }
                 if !me {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("Volume, only for you").color(palette(ui).dim));
+                    ui.label(RichText::new(tr("Volume, only for you")).color(palette(ui).dim));
                     self.user_volume(ui, user);
                     ui.add_space(4.0);
                     self.block_button(ui, user);
@@ -1069,7 +1108,7 @@ impl App {
                 }
             }
             Selection::Server => {
-                title(ui, &room.server_name, "Server");
+                title(ui, &room.server_name, tr("Server"));
                 let ping = match &*self.shared.session.lock().unwrap() {
                     Some(session) => format!("{} ms", session.ping().as_millis()),
                     None => String::new(),
@@ -1077,15 +1116,15 @@ impl App {
                 facts(
                     ui,
                     &[
-                        ("Address", self.settings.address.trim().to_string()),
-                        ("Users", room.users.len().to_string()),
-                        ("Channels", room.channels.len().to_string()),
-                        ("Ping", ping),
-                        ("Connection", "encrypted to the server".into()),
+                        (tr("Address"), self.settings.address.trim().to_string()),
+                        (tr("Users"), room.users.len().to_string()),
+                        (tr("Channels"), room.channels.len().to_string()),
+                        (tr("Ping"), ping),
+                        (tr("Connection"), tr("encrypted to the server").into()),
                     ],
                 );
                 ui.add_space(4.0);
-                let hint = "Double-click a channel to switch to it.";
+                let hint = tr("Double-click a channel to switch to it.");
                 ui.label(RichText::new(hint).color(palette(ui).dim));
             }
         }
@@ -1115,17 +1154,17 @@ impl App {
             self.logo(ui, 96.0);
             ui.label(RichText::new(APP_NAME).font(bold(26.0)));
             let text = match phase {
-                Phase::Offline { .. } => "Not connected",
-                Phase::Reconnecting => "Connection lost, reconnecting…",
-                _ => "Connecting…",
+                Phase::Offline { .. } => tr("Not connected"),
+                Phase::Reconnecting => tr("Connection lost, reconnecting…"),
+                _ => tr("Connecting…"),
             };
             ui.label(RichText::new(text).color(palette(ui).dim));
             ui.add_space(4.0);
             match phase {
-                Phase::Offline { .. } if ui.button("Connect…").clicked() => {
+                Phase::Offline { .. } if ui.button(tr("Connect…")).clicked() => {
                     self.show_connect = true;
                 }
-                Phase::Reconnecting if ui.button("Cancel").clicked() => {
+                Phase::Reconnecting if ui.button(tr("Cancel")).clicked() => {
                     self.controller.disconnect();
                 }
                 _ => {}
@@ -1141,9 +1180,19 @@ impl App {
         }
         let mut chats = self.shared.chats.lock().unwrap();
         let top = ctx.screen_rect().center_top();
-        if let Some(muted) = &chats.muted {
+        if let Some(news) = &chats.mute {
+            let title = match news.state {
+                MuteState::Muted => tr("You are muted for everybody"),
+                MuteState::Released => tr("You may talk for now"),
+                MuteState::Over => tr("You are no longer muted for everybody"),
+            };
+            let text = match news.state {
+                MuteState::Released => tr("You are muted again afterwards"),
+                _ => &news.reason,
+            };
             let mut close = false;
-            egui::Window::new("You are muted for everybody")
+            egui::Window::new(title)
+                .id(egui::Id::new("mute news"))
                 .collapsible(false)
                 .resizable(false)
                 .pivot(Align2::CENTER_TOP)
@@ -1151,22 +1200,22 @@ impl App {
                 .show(ctx, |ui| {
                     ui.set_width(360.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&muted.time).color(palette(ui).dim));
-                        ui.label(RichText::new(&muted.by).strong());
-                        ui.label(&muted.reason);
+                        ui.label(RichText::new(&news.time).color(palette(ui).dim));
+                        ui.label(RichText::new(&news.by).strong());
+                        ui.label(text);
                     });
                     ui.add_space(4.0);
-                    close = ui.button("OK").clicked();
+                    close = ui.button(tr("OK")).clicked();
                 });
             if close {
-                chats.muted = None;
+                chats.mute = None;
             }
         }
         if chats.pokes.is_empty() {
             return;
         }
         let (mut answer, mut close) = (None, false);
-        egui::Window::new("You were poked")
+        egui::Window::new(tr("You were poked"))
             .collapsible(false)
             .resizable(false)
             .pivot(Align2::CENTER_TOP)
@@ -1181,14 +1230,14 @@ impl App {
                                 ui.label(RichText::new(&poke.time).color(palette(ui).dim));
                                 ui.label(RichText::new(&poke.nick).strong());
                                 ui.label(&poke.text);
-                                if ui.small_button("Answer").clicked() {
+                                if ui.small_button(tr("Answer")).clicked() {
                                     answer = Some((poke.uid.clone(), poke.nick.clone()));
                                 }
                             });
                         }
                     });
                 ui.add_space(4.0);
-                close = ui.button("OK").clicked();
+                close = ui.button(tr("OK")).clicked();
             });
         if let Some((uid, nick)) = &answer {
             chats.open_person(uid, nick);
@@ -1203,8 +1252,8 @@ impl App {
         let reconnecting = matches!(phase, Phase::Reconnecting);
         let colors = palette(ui);
         let problems = [
-            ("Microphone", &self.shared.input_error),
-            ("Speakers", &self.shared.output_error),
+            (tr("Microphone"), &self.shared.input_error),
+            (tr("Speakers"), &self.shared.output_error),
         ];
         for (what, error) in problems {
             if let Some(error) = &*error.lock().unwrap() {
@@ -1217,9 +1266,9 @@ impl App {
         let mut talking = false;
         ui.horizontal(|ui| {
             let text = match room.me() {
-                Some(me) if online => format!("Connected as {}", me.nick),
-                _ if reconnecting => "Reconnecting…".into(),
-                _ => "Not connected".into(),
+                Some(me) if online => tf("Connected as {}", &[&me.nick]),
+                _ if reconnecting => tr("Reconnecting…").into(),
+                _ => tr("Not connected").into(),
             };
             ui.label(text);
             if !online {
@@ -1230,17 +1279,17 @@ impl App {
                 let silenced = silenced(room);
                 let hint = match self.settings.talk_mode {
                     TalkMode::PushToTalk => {
-                        let button = egui::Button::new("Hold to talk").sense(Sense::drag());
+                        let button = egui::Button::new(tr("Hold to talk")).sense(Sense::drag());
                         let button = ui.add_enabled(silenced.is_none(), button);
                         talking = button.is_pointer_button_down_on();
                         match self.settings.keys(&Action::Talk) {
                             Some(keys) if self.keyboard.is_some() => {
-                                format!("Push to talk: {}", hotkey::names(keys))
+                                tf("Push to talk: {}", &[&hotkey::names(keys)])
                             }
-                            _ => "Push to talk".into(),
+                            _ => tr("Push to talk").into(),
                         }
                     }
-                    TalkMode::VoiceActivation => "Voice activation".into(),
+                    TalkMode::VoiceActivation => tr("Voice activation").into(),
                 };
                 ui.label(RichText::new(hint).color(colors.dim));
                 if let Some(text) = silenced {
@@ -1259,7 +1308,7 @@ impl App {
             ui.set_width(340.0);
             ui.horizontal(|ui| {
                 self.logo(ui, 36.0);
-                ui.label(RichText::new("Connect to a server").font(bold(18.0)));
+                ui.label(RichText::new(tr("Connect to a server")).font(bold(18.0)));
             });
             ui.add_space(4.0);
             if !self.settings.bookmarks.is_empty() {
@@ -1280,7 +1329,7 @@ impl App {
                     let edit = egui::TextEdit::singleline(value)
                         .hint_text(hint)
                         .password(secret)
-                        .char_limit(if label == "Nickname" {
+                        .char_limit(if label == tr("Nickname") {
                             MAX_NICK_CHARS
                         } else {
                             256
@@ -1292,10 +1341,15 @@ impl App {
                         response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 };
                 let address = &mut self.settings.address;
-                field("Server", "address or address:port", address, false);
-                field("Nickname", "your name", &mut self.settings.nick, false);
-                let hint = "only if the server has one";
-                field("Password", hint, &mut self.password, true);
+                field(tr("Server"), tr("address or address:port"), address, false);
+                field(
+                    tr("Nickname"),
+                    tr("your name"),
+                    &mut self.settings.nick,
+                    false,
+                );
+                let hint = tr("only if the server has one");
+                field(tr("Password"), hint, &mut self.password, true);
             });
             if let Some(error) = error {
                 ui.colored_label(palette(ui).error, error);
@@ -1310,19 +1364,25 @@ impl App {
                 && !self.settings.address.trim().is_empty()
                 && !self.settings.nick.trim().is_empty();
             ui.horizontal(|ui| {
-                let text = if busy { "Connecting…" } else { "Connect" };
+                let text = if busy {
+                    tr("Connecting…")
+                } else {
+                    tr("Connect")
+                };
                 let button = theme::primary(text).min_size(Vec2::new(110.0, 28.0));
                 submit |= ui.add_enabled(ready, button).clicked();
-                let button = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
+                let button = egui::Button::new(tr("Cancel")).min_size(Vec2::new(80.0, 28.0));
                 cancel = ui.add(button).clicked();
                 let (address, nick) = (self.settings.address.trim(), self.settings.nick.trim());
                 let can_save = !busy
                     && !address.is_empty()
                     && !nick.is_empty()
                     && !self.settings.has_bookmark(address, nick);
-                let button = egui::Button::new("Bookmark").min_size(Vec2::new(80.0, 28.0));
-                let hint = "Keeps server and nickname here and under Connection > Bookmarks. \
-                    Never the password.";
+                let button = egui::Button::new(tr("Bookmark")).min_size(Vec2::new(80.0, 28.0));
+                let hint = tr(
+                    "Keeps server and nickname here and under Connection > Bookmarks. \
+                    Never the password.",
+                );
                 if ui
                     .add_enabled(can_save, button)
                     .on_hover_text(hint)
@@ -1370,7 +1430,7 @@ impl App {
     /// and the one clicked twice (to connect).
     fn bookmark_list(&mut self, ui: &mut egui::Ui) -> (Option<Bookmark>, Option<Bookmark>) {
         let (mut fill, mut go, mut remove) = (None, None, None);
-        ui.label("Bookmarks");
+        ui.label(tr("Bookmarks"));
         egui::ScrollArea::vertical()
             .max_height(120.0)
             .show(ui, |ui| {
@@ -1388,7 +1448,7 @@ impl App {
                             fill = Some(bookmark.clone());
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("✖").on_hover_text("Remove").clicked() {
+                            if ui.small_button("✖").on_hover_text(tr("Remove")).clicked() {
                                 remove = Some(i);
                             }
                         });
@@ -1415,19 +1475,19 @@ impl App {
         for bookmark in &self.settings.bookmarks {
             let text = format!("{}  –  {}", bookmark.name, bookmark.nick);
             let button = ui.add_enabled(idle, egui::Button::new(text));
-            let button = button.on_disabled_hover_text("Disconnect first");
+            let button = button.on_disabled_hover_text(tr("Disconnect first"));
             if button.on_hover_text(&bookmark.address).clicked() {
                 chosen = Some(bookmark.clone());
             }
         }
         if self.settings.bookmarks.is_empty() {
-            ui.label(RichText::new("No bookmarks yet").color(palette(ui).dim));
+            ui.label(RichText::new(tr("No bookmarks yet")).color(palette(ui).dim));
         }
         ui.separator();
         let (address, nick) = (self.settings.address.trim(), self.settings.nick.as_str());
         let new = online && !self.settings.has_bookmark(address, nick);
         if ui
-            .add_enabled(new, egui::Button::new("Add this server"))
+            .add_enabled(new, egui::Button::new(tr("Add this server")))
             .clicked()
         {
             let name = room.server_name.trim();
@@ -1485,8 +1545,9 @@ impl App {
     /// Copies the link to the server or to one of its channels.
     fn copy_link(&self, ui: &mut egui::Ui, channel: Option<&Channel>) {
         let link = link::to(&self.settings.address, channel);
-        let button = ui.add_enabled(link.is_some(), egui::Button::new("Copy link"));
-        let button = button.on_disabled_hover_text("The address of this server fits into no link");
+        let button = ui.add_enabled(link.is_some(), egui::Button::new(tr("Copy link")));
+        let button =
+            button.on_disabled_hover_text(tr("The address of this server fits into no link"));
         if let Some(link) = link {
             if button.on_hover_text(&link).clicked() {
                 ui.ctx().copy_text(link);
@@ -1567,7 +1628,10 @@ impl App {
             Some(channel) if room.me().is_some_and(|me| me.channel == channel.id) => {}
             Some(channel) => self.join(channel.id),
             None => {
-                let text = format!("The channel \"{}\" of the link is not here", target.name);
+                let text = tf(
+                    "The channel \"{}\" of the link is not here",
+                    &[&target.name],
+                );
                 self.shared.log(LogKind::Error, text);
             }
         }
@@ -1582,10 +1646,10 @@ impl App {
             ui.set_width(360.0);
             let (link, nick, new, leaves) = match &mut question {
                 LinkQuestion::Bad(why) => {
-                    ui.label(RichText::new("This link does not work").font(bold(18.0)));
+                    ui.label(RichText::new(tr("This link does not work")).font(bold(18.0)));
                     ui.label(*why);
                     ui.add_space(6.0);
-                    close = ui.button("OK").clicked();
+                    close = ui.button(tr("OK")).clicked();
                     return;
                 }
                 LinkQuestion::Go {
@@ -1595,18 +1659,18 @@ impl App {
                     leaves,
                 } => (link, nick, *new, *leaves),
             };
-            ui.label(RichText::new("Open this link?").font(bold(18.0)));
-            let mut list = vec![("Server", link.address.clone())];
+            ui.label(RichText::new(tr("Open this link?")).font(bold(18.0)));
+            let mut list = vec![(tr("Server"), link.address.clone())];
             if let Some(channel) = &link.channel {
-                list.push(("Channel", channel.name.clone()));
+                list.push((tr("Channel"), channel.name.clone()));
             }
             facts(ui, &list);
             ui.add_space(4.0);
             if new {
-                ui.label(
+                ui.label(tr(
                     "You have not been on this server yet. Connect only if you trust whoever \
                      gave you the link: the server sees your IP address and your nickname.",
-                );
+                ));
             }
             if leaves {
                 let from = match phase {
@@ -1617,13 +1681,13 @@ impl App {
                     "" => self.settings.address.trim(),
                     name => name,
                 };
-                let text = format!("It ends your connection to \"{from}\".");
+                let text = tf("It ends your connection to \"{from}\".", &[&from]);
                 ui.colored_label(palette(ui).warning, text);
             }
             ui.add_space(4.0);
-            ui.label("Nickname");
+            ui.label(tr("Nickname"));
             let edit = egui::TextEdit::singleline(nick)
-                .hint_text("your name")
+                .hint_text(tr("your name"))
                 .char_limit(MAX_NICK_CHARS)
                 .desired_width(f32::INFINITY)
                 .margin(Vec2::new(6.0, 5.0));
@@ -1631,9 +1695,9 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let ready = !nick.trim().is_empty() && !self.updater.is_busy();
-                let button = theme::primary("Connect").min_size(Vec2::new(110.0, 28.0));
+                let button = theme::primary(tr("Connect")).min_size(Vec2::new(110.0, 28.0));
                 go = ui.add_enabled(ready, button).clicked();
-                let button = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
+                let button = egui::Button::new(tr("Cancel")).min_size(Vec2::new(80.0, 28.0));
                 close = ui.add(button).clicked();
             });
         });
@@ -1657,18 +1721,18 @@ impl App {
         dialog(ctx, "trust").show(ctx, |ui| {
             ui.set_width(400.0);
             if changed {
-                let text = RichText::new("The server's identity has changed").font(bold(18.0));
+                let text = RichText::new(tr("The server's identity has changed")).font(bold(18.0));
                 ui.colored_label(palette(ui).error, text);
-                ui.label(
+                ui.label(tr(
                     "Either the server was set up again, or somebody is intercepting the \
                      connection. Ask the server's owner before you continue.",
-                );
+                ));
             } else {
-                ui.label(RichText::new("First connection to this server").font(bold(18.0)));
-                ui.label(
+                ui.label(RichText::new(tr("First connection to this server")).font(bold(18.0)));
+                ui.label(tr(
                     "The server prints its fingerprint when it starts. Compare it to be sure \
                      that you are talking to the right one.",
-                );
+                ));
             }
             ui.add_space(4.0);
             ui.label(RichText::new(&options.address).font(bold(14.0)));
@@ -1676,9 +1740,9 @@ impl App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let text = if changed {
-                    "Trust the new identity"
+                    tr("Trust the new identity")
                 } else {
-                    "Trust and connect"
+                    tr("Trust and connect")
                 };
                 if ui.button(text).clicked() {
                     self.settings
@@ -1689,7 +1753,7 @@ impl App {
                         ..options.clone()
                     });
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr("Cancel")).clicked() {
                     self.link_channel = None;
                     *self.shared.phase.lock().unwrap() = Phase::Offline { error: None };
                 }
@@ -1703,10 +1767,10 @@ impl App {
             ui.vertical_centered(|ui| {
                 self.logo(ui, 80.0);
                 ui.label(RichText::new(APP_NAME).font(bold(22.0)));
-                ui.label(format!("Version {}", update::VERSION));
-                ui.label("Self-hosted voice chat for small groups");
+                ui.label(tf("Version {}", &[&update::VERSION]));
+                ui.label(tr("Self-hosted voice chat for small groups"));
                 ui.add_space(4.0);
-                ui.button("Close").clicked()
+                ui.button(tr("Close")).clicked()
             })
             .inner
         });
@@ -1718,33 +1782,36 @@ impl App {
     fn settings_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let tab = &mut self.settings_tab;
-            ui.selectable_value(tab, SettingsTab::General, "General");
-            ui.selectable_value(tab, SettingsTab::Sounds, "Sounds");
-            ui.selectable_value(tab, SettingsTab::Voice, "Voice");
-            ui.selectable_value(tab, SettingsTab::Hotkeys, "Hotkeys");
-            ui.selectable_value(tab, SettingsTab::Identity, "Identity");
+            ui.selectable_value(tab, SettingsTab::General, tr("General"));
+            ui.selectable_value(tab, SettingsTab::Sounds, tr("Sounds"));
+            ui.selectable_value(tab, SettingsTab::Voice, tr("Voice"));
+            ui.selectable_value(tab, SettingsTab::Hotkeys, tr("Hotkeys"));
+            ui.selectable_value(tab, SettingsTab::Identity, tr("Identity"));
         });
         ui.separator();
         match self.settings_tab {
             SettingsTab::General if self.take_over.is_some() => self.take_over_choice(ui),
             SettingsTab::General => {
-                ui.label("Appearance");
+                ui.label(tr("Appearance"));
                 self.appearance_choice(ui);
+                ui.separator();
+                ui.label(tr("Language"));
+                self.language_choice(ui);
                 ui.separator();
                 let tray = self.tray.shown();
                 ui.add_enabled_ui(tray, |ui| {
-                    let text = "Closing the window keeps VoxDen running in the tray";
+                    let text = tr("Closing the window keeps VoxDen running in the tray");
                     ui.checkbox(&mut self.settings.close_to_tray, text);
-                    let text = "Minimizing the window hides it in the tray";
+                    let text = tr("Minimizing the window hides it in the tray");
                     ui.checkbox(&mut self.settings.minimize_to_tray, text);
                 })
                 .response
-                .on_disabled_hover_text("This desktop shows no icons in the tray");
+                .on_disabled_hover_text(tr("This desktop shows no icons in the tray"));
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let text = "Look for a new version at the start";
+                    let text = tr("Look for a new version at the start");
                     ui.checkbox(&mut self.settings.check_updates, text);
-                    if ui.button("Look now").clicked() {
+                    if ui.button(tr("Look now")).clicked() {
                         self.updater.check(false);
                     }
                 });
@@ -1766,15 +1833,17 @@ impl App {
 
     fn take_over_button(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let hint = "Shows first what would change";
-            let button = ui.button("Take over from TeamSpeak…").on_hover_text(hint);
+            let hint = tr("Shows first what would change");
+            let button = ui
+                .button(tr("Take over from TeamSpeak…"))
+                .on_hover_text(hint);
             if button.clicked() {
                 let offer = ts3::Offer::look(&self.settings, &self.inputs, &self.outputs);
                 self.take_over = Some(offer.map_err(|e| format!("{e:#}")));
                 self.taken_over = false;
             }
             if self.taken_over {
-                ui.colored_label(palette(ui).good, "Done");
+                ui.colored_label(palette(ui).good, tr("Done"));
             }
         });
     }
@@ -1786,11 +1855,11 @@ impl App {
         match &mut self.take_over {
             Some(Ok(offer)) => {
                 ui.label(
-                    RichText::new(format!("From TeamSpeak {}", offer.version)).font(bold(15.0)),
+                    RichText::new(tf("From TeamSpeak {}", &[&offer.version])).font(bold(15.0)),
                 );
-                ui.label(
+                ui.label(tr(
                     "TeamSpeak stays as it is. What you do not check stays as it is in VoxDen.",
-                );
+                ));
                 ui.add_space(4.0);
                 let ts3::Parts {
                     settings,
@@ -1798,16 +1867,16 @@ impl App {
                     sounds,
                 } = &mut offer.chosen;
                 let parts = [
-                    ("Name, devices and voice", settings, &offer.settings),
-                    ("Hotkeys", hotkeys, &offer.hotkeys),
-                    ("Sounds", sounds, &offer.sounds),
+                    (tr("Name, devices and voice"), settings, &offer.settings),
+                    (tr("Hotkeys"), hotkeys, &offer.hotkeys),
+                    (tr("Sounds"), sounds, &offer.sounds),
                 ];
                 for (name, chosen, changes) in parts {
                     let Some(changes) = changes else { continue };
                     ui.add_enabled(!changes.is_empty(), egui::Checkbox::new(chosen, name));
                     ui.indent(name, |ui| {
                         if changes.is_empty() {
-                            ui.label(RichText::new("Nothing new").small().color(colors.dim));
+                            ui.label(RichText::new(tr("Nothing new")).small().color(colors.dim));
                         }
                         for change in changes {
                             ui.label(RichText::new(change).small().color(colors.dim));
@@ -1818,7 +1887,7 @@ impl App {
                 ui.horizontal(|ui| {
                     let chosen = offer.chosen;
                     let any = chosen.settings || chosen.hotkeys || chosen.sounds;
-                    let button = egui::Button::new("Take over");
+                    let button = egui::Button::new(tr("Take over"));
                     if ui.add_enabled(any, button).clicked() {
                         offer.take(&mut self.settings);
                         self.sound_packs = soundpack::find();
@@ -1827,12 +1896,12 @@ impl App {
                         self.taken_over = true;
                         close = true;
                     }
-                    close |= ui.button("Cancel").clicked();
+                    close |= ui.button(tr("Cancel")).clicked();
                 });
             }
             Some(Err(error)) => {
-                ui.colored_label(colors.error, format!("That did not work: {error}"));
-                close = ui.button("Back").clicked();
+                ui.colored_label(colors.error, tf("That did not work: {error}", &[&error]));
+                close = ui.button(tr("Back")).clicked();
             }
             None => {}
         }
@@ -1844,23 +1913,26 @@ impl App {
     fn link_setting(&mut self, ui: &mut egui::Ui) {
         let mut on = self.link_opens != scheme::Opens::No;
         let changeable = self.link_opens != scheme::Opens::ForEveryone;
-        let checkbox = egui::Checkbox::new(&mut on, "Open voxden:// links with this VoxDen");
+        let checkbox = egui::Checkbox::new(&mut on, tr("Open voxden:// links with this VoxDen"));
         let response = ui.add_enabled(changeable, checkbox);
-        let hint = "Set up for everyone on this PC by the installer";
+        let hint = tr("Set up for everyone on this PC by the installer");
         if response.on_disabled_hover_text(hint).changed() {
             self.link_error = scheme::set(on).err().map(|e| format!("{e:#}"));
             self.link_opens = scheme::opens();
             self.settings.links_decided = true;
         }
         if let Some(error) = &self.link_error {
-            ui.colored_label(palette(ui).error, format!("That did not work: {error}"));
+            ui.colored_label(
+                palette(ui).error,
+                tf("That did not work: {error}", &[&error]),
+            );
         }
     }
 
     fn blocked_list(&mut self, ui: &mut egui::Ui) {
-        ui.label("Blocked users, only for you");
+        ui.label(tr("Blocked users, only for you"));
         if self.settings.blocked.is_empty() {
-            let text = "Nobody. Block somebody with a right click on their name.";
+            let text = tr("Nobody. Block somebody with a right click on their name.");
             ui.label(RichText::new(text).color(palette(ui).dim));
             return;
         }
@@ -1873,7 +1945,7 @@ impl App {
                     for (uid, nick) in &self.settings.blocked {
                         ui.label(nick);
                         ui.label(RichText::new(short_uid(uid)).color(palette(ui).dim));
-                        if ui.button("Unblock").clicked() {
+                        if ui.button(tr("Unblock")).clicked() {
                             unblock = Some(uid.clone());
                         }
                         ui.end_row();
@@ -1887,19 +1959,19 @@ impl App {
 
     fn sound_settings(&mut self, ui: &mut egui::Ui) {
         let colors = palette(ui);
-        let text = "Sounds for connections, channel changes and muting";
+        let text = tr("Sounds for connections, channel changes and muting");
         ui.checkbox(&mut self.settings.sounds, text);
-        let text = "Also when somebody connects or disconnects in another channel";
+        let text = tr("Also when somebody connects or disconnects in another channel");
         let sounds = self.settings.sounds;
         ui.indent("elsewhere", |ui| {
             let elsewhere = egui::Checkbox::new(&mut self.settings.sounds_elsewhere, text);
             ui.add_enabled(sounds, elsewhere);
         });
-        let text = "Click when you or others start and stop talking";
+        let text = tr("Click when you or others start and stop talking");
         ui.checkbox(&mut self.settings.talk_clicks, text);
         let volume = &mut self.settings.sound_volume;
         let slider = ui.horizontal(|ui| {
-            setting_label(ui, "Volume");
+            setting_label(ui, tr("Volume"));
             volume_slider(ui, volume)
         });
         // Let the user hear the choice.
@@ -1907,14 +1979,18 @@ impl App {
             (slider.inner.drag_stopped() || slider.inner.lost_focus()).then_some(Sound::Switched);
         ui.separator();
 
-        ui.label("Sound pack");
+        ui.label(tr("Sound pack"));
         let mut chosen = self.settings.sound_pack.clone();
         egui::ScrollArea::vertical()
             .id_salt("packs")
             .max_height(130.0)
             .show(ui, |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                ui.radio_value(&mut chosen, None, format!("{APP_NAME}'s own tones"));
+                ui.radio_value(
+                    &mut chosen,
+                    None,
+                    tf("{APP_NAME}'s own tones", &[&APP_NAME]),
+                );
                 for pack in &self.sound_packs {
                     let mut text = pack.name.clone();
                     if !pack.author.is_empty() {
@@ -1923,7 +1999,7 @@ impl App {
                     let folder = Some(pack.folder.clone());
                     let radio = ui.radio_value(&mut chosen, folder, text);
                     let kind = if pack.for_ts3 {
-                        "For TeamSpeak 3\n"
+                        tr("For TeamSpeak 3\n")
                     } else {
                         ""
                     };
@@ -1939,13 +2015,13 @@ impl App {
                     }
                 }
             });
-        ui.horizontal(|ui| {
-            let hint = "A .ts3_soundpack of TeamSpeak 3, or a ZIP file with a pack";
-            if ui.button("Add a file…").on_hover_text(hint).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            let hint = tr("A .ts3_soundpack of TeamSpeak 3, or a ZIP file with a pack");
+            if ui.button(tr("Add a file…")).on_hover_text(hint).clicked() {
                 let (answer, ctx) = (self.sound_folder.clone(), ui.ctx().clone());
                 std::thread::spawn(move || {
-                    let filter = ("Sound packs", &["ts3_soundpack", "zip"][..]);
-                    let file = crate::files::open("Add a sound pack", filter);
+                    let filter = (tr("Sound packs"), &["ts3_soundpack", "zip"][..]);
+                    let file = crate::files::open(tr("Add a sound pack"), filter);
                     let folder = file.and_then(|file| {
                         file.map(|f| soundpack::unpack(&f, &soundpack::folder()))
                             .transpose()
@@ -1956,24 +2032,28 @@ impl App {
                     }
                 });
             }
-            let hint = "The folder of a pack for VoxDen or for TeamSpeak 3";
-            if ui.button("Choose a folder…").on_hover_text(hint).clicked() {
+            let hint = tr("The folder of a pack for VoxDen or for TeamSpeak 3");
+            if ui
+                .button(tr("Choose a folder…"))
+                .on_hover_text(hint)
+                .clicked()
+            {
                 let (answer, ctx) = (self.sound_folder.clone(), ui.ctx().clone());
                 std::thread::spawn(move || {
-                    let folder = crate::files::open_folder("The folder of a sound pack");
+                    let folder = crate::files::open_folder(tr("The folder of a sound pack"));
                     if let Some(result) = folder.map_err(|e| format!("{e:#}")).transpose() {
                         *answer.lock().unwrap() = Some(result);
                         ctx.request_repaint();
                     }
                 });
             }
-            let hint = "Packs in here are in the list above";
-            if ui.button("My packs").on_hover_text(hint).clicked() {
+            let hint = tr("Packs in here are in the list above");
+            if ui.button(tr("My packs")).on_hover_text(hint).clicked() {
                 let folder = soundpack::folder();
                 let opened = std::fs::create_dir_all(&folder).and_then(|()| open_folder(&folder));
                 self.sound_error = opened.err().map(|e| e.to_string());
             }
-            if ui.button("Look again").clicked() {
+            if ui.button(tr("Look again")).clicked() {
                 self.sound_packs = soundpack::find();
                 self.shared.use_sound_pack(chosen.clone(), ui.ctx());
             }
@@ -2004,14 +2084,17 @@ impl App {
         match &loaded {
             Loaded::Own => {}
             Loaded::Loading => {
-                ui.label("Reading the sounds…");
+                ui.label(tr("Reading the sounds…"));
             }
             Loaded::Failed(e) => {
-                let text = format!("This pack does not work, {APP_NAME}'s own tones play: {e}");
+                let text = tf(
+                    "This pack does not work, {APP_NAME}'s own tones play: {e}",
+                    &[&APP_NAME, &e],
+                );
                 ui.colored_label(colors.error, text);
             }
             Loaded::Pack(pack) if !pack.problems.is_empty() => {
-                let text = format!("Not usable: {}", pack.problems.join(", "));
+                let text = tf("Not usable: {}", &[&(pack.problems.join(", "))]);
                 ui.colored_label(colors.warning, text);
             }
             Loaded::Pack(_) => {}
@@ -2019,16 +2102,16 @@ impl App {
         ui.separator();
         egui::Grid::new("sounds").num_columns(3).show(ui, |ui| {
             for sound in Sound::ALL {
-                if ui.small_button("▶").on_hover_text("Play").clicked() {
+                if ui.small_button("▶").on_hover_text(tr("Play")).clicked() {
                     preview = Some(sound);
                 }
                 ui.label(sound.title());
                 if let Loaded::Pack(pack) = &loaded {
                     if let Some(text) = pack.text(sound) {
-                        let label = ui.label(RichText::new("read aloud").color(colors.dim));
+                        let label = ui.label(RichText::new(tr("read aloud")).color(colors.dim));
                         label.on_hover_text(text);
                     } else if pack.samples(sound).is_none() {
-                        ui.label(RichText::new("own tone").color(colors.dim));
+                        ui.label(RichText::new(tr("own tone")).color(colors.dim));
                     }
                 }
                 ui.end_row();
@@ -2043,25 +2126,25 @@ impl App {
     fn voice_settings(&mut self, ui: &mut egui::Ui) {
         let dim = palette(ui).dim;
         let s = &mut self.settings;
-        device_choice(ui, "Microphone", &self.inputs, &mut s.input_device);
-        device_choice(ui, "Speakers", &self.outputs, &mut s.output_device);
+        device_choice(ui, tr("Microphone"), &self.inputs, &mut s.input_device);
+        device_choice(ui, tr("Speakers"), &self.outputs, &mut s.output_device);
         ui.horizontal(|ui| {
-            setting_label(ui, "Volume");
+            setting_label(ui, tr("Volume"));
             volume_slider(ui, &mut s.volume);
         });
         ui.horizontal(|ui| {
-            ui.radio_value(&mut s.talk_mode, TalkMode::PushToTalk, "Push to talk");
+            ui.radio_value(&mut s.talk_mode, TalkMode::PushToTalk, tr("Push to talk"));
             ui.radio_value(
                 &mut s.talk_mode,
                 TalkMode::VoiceActivation,
-                "Voice activation",
+                tr("Voice activation"),
             );
         });
         match s.talk_mode {
             TalkMode::PushToTalk if self.keyboard.is_some() => {
                 let text = match s.keys(&Action::Talk) {
-                    Some(keys) => format!("Key: {} (change it under Hotkeys)", hotkey::names(keys)),
-                    None => "No key chosen yet, see Hotkeys".into(),
+                    Some(keys) => tf("Key: {} (change it under Hotkeys)", &[&hotkey::names(keys)]),
+                    None => tr("No key chosen yet, see Hotkeys").into(),
                 };
                 ui.label(RichText::new(text).small().color(dim));
             }
@@ -2069,15 +2152,15 @@ impl App {
             TalkMode::VoiceActivation => {
                 level_meter(ui, &self.shared, &mut s.threshold_db, true);
                 ui.label(
-                    RichText::new("Drag the marker: louder than this is sent. The level shows while connected.")
+                    RichText::new(tr("Drag the marker: louder than this is sent. The level shows while connected."))
                         .small()
                         .color(dim),
                 );
             }
         }
-        ui.checkbox(&mut s.noise_suppression, "Noise suppression");
+        ui.checkbox(&mut s.noise_suppression, tr("Noise suppression"));
         ui.label(
-            RichText::new("Use a headset: there is no echo cancellation yet.")
+            RichText::new(tr("Use a headset: there is no echo cancellation yet."))
                 .small()
                 .color(dim),
         );
@@ -2085,7 +2168,7 @@ impl App {
 
     fn hotkey_settings(&mut self, ui: &mut egui::Ui) {
         if self.keyboard.is_none() {
-            ui.label("Hotkeys need Windows or a Linux desktop with X11.");
+            ui.label(tr("Hotkeys need Windows or a Linux desktop with X11."));
             return;
         }
         let colors = palette(ui);
@@ -2098,16 +2181,18 @@ impl App {
                 let recording = self.recording.as_ref().is_some_and(|(a, _)| *a == action);
                 let keys = self.settings.keys(&action);
                 let text = match keys {
-                    _ if recording => RichText::new("Press keys, Esc cancels").color(colors.good),
+                    _ if recording => {
+                        RichText::new(tr("Press keys, Esc cancels")).color(colors.good)
+                    }
                     Some(keys) => RichText::new(hotkey::names(keys)),
-                    None => RichText::new("not set").color(colors.dim),
+                    None => RichText::new(tr("not set")).color(colors.dim),
                 };
                 let removable = keys.is_some() || matches!(action, Action::Channel(_));
                 let button = egui::Button::new(text).min_size(Vec2::new(170.0, 24.0));
                 if ui.add(button).clicked() {
                     self.record(action.clone());
                 }
-                if removable && ui.small_button("✖").on_hover_text("Remove").clicked() {
+                if removable && ui.small_button("✖").on_hover_text(tr("Remove")).clicked() {
                     self.settings.hotkeys.retain(|h| h.action != action);
                     self.recording = None;
                 }
@@ -2122,7 +2207,7 @@ impl App {
                 .collect()
         };
         ui.add_enabled_ui(!names.is_empty(), |ui| {
-            ui.menu_button("Add a channel…", |ui| {
+            ui.menu_button(tr("Add a channel…"), |ui| {
                 for action in names {
                     let Action::Channel(name) = &action else {
                         continue;
@@ -2144,14 +2229,14 @@ impl App {
                     actions::name(&a.action),
                     actions::name(&b.action),
                 );
-                let text = format!("{keys} is used twice: {a}, {b}");
+                let text = tf("{keys} is used twice: {a}, {b}", &[&keys, &a, &b]);
                 ui.colored_label(colors.warning, text);
             }
         }
-        let hint = "Hotkeys also work while a game has the focus, and the game sees them too.";
+        let hint = tr("Hotkeys also work while a game has the focus, and the game sees them too.");
         ui.label(RichText::new(hint).small().color(colors.dim));
         if cfg!(not(windows)) && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            let hint = "Wayland only lets hotkeys work while an X11 program has the focus.";
+            let hint = tr("Wayland only lets hotkeys work while an X11 program has the focus.");
             ui.colored_label(colors.warning, hint);
         }
     }
@@ -2169,16 +2254,16 @@ impl App {
         if profile::is_picture(&path) {
             match room {
                 Some(room) if room.has_profiles() => self.profiles.take_file(ctx, path),
-                Some(_) => self.shared.log(LogKind::Error, TOO_OLD),
+                Some(_) => self.shared.log(LogKind::Error, tr(TOO_OLD)),
                 None => {
-                    let text = "Connect first to set a profile picture";
+                    let text = tr("Connect first to set a profile picture");
                     self.shared.log(LogKind::Error, text);
                 }
             }
         } else {
             let text = read_small(&path).unwrap_or_default();
             if !self.identity_ui.take_dropped(&text) {
-                let text = "This is neither a picture nor a VoxDen identity";
+                let text = tr("This is neither a picture nor a VoxDen identity");
                 self.shared.log(LogKind::Error, text);
             }
         }
@@ -2319,6 +2404,7 @@ impl eframe::App for App {
                 fingerprint,
             } => self.trust_dialog(ctx, options, fingerprint),
             Phase::Offline { error } if self.show_connect => {
+                let error = error.as_deref().map(lang::of_server);
                 self.connect_dialog(ctx, error.as_deref(), false)
             }
             Phase::Connecting if self.show_connect => self.connect_dialog(ctx, None, true),
@@ -2327,7 +2413,7 @@ impl eframe::App for App {
         if self.show_settings {
             let mut open = true;
             let size = Vec2::new(440.0, 640.0);
-            crate::window::show(ctx, "Settings", size, &mut open, |ui| {
+            crate::window::show(ctx, later("Settings"), size, &mut open, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.settings_panel(ui));
             });
             self.show_settings = open;
@@ -2342,7 +2428,9 @@ impl eframe::App for App {
         if self.licenses.open {
             let mut open = true;
             let size = Vec2::new(720.0, 600.0);
-            crate::window::show(ctx, "Licenses", size, &mut open, |ui| self.licenses.ui(ui));
+            crate::window::show(ctx, later("Licenses"), size, &mut open, |ui| {
+                self.licenses.ui(ui)
+            });
             self.licenses.open = open;
         }
         if self.show_about {
@@ -2403,8 +2491,11 @@ pub fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {
 fn silenced(room: &Room) -> Option<String> {
     let me = room.me().filter(|me| !me.can_talk)?;
     Some(match room.server_mutes.contains_key(&me.id) {
-        true => format!("You are muted for everybody{}", because(&room.mute_reason)),
-        false => "You may not talk in this channel".into(),
+        true => tf(
+            "You are muted for everybody{}",
+            &[&because(&room.mute_reason)],
+        ),
+        false => tr("You may not talk in this channel").into(),
     })
 }
 
@@ -2650,7 +2741,7 @@ fn level_meter(ui: &mut egui::Ui, shared: &Shared, threshold_db: &mut f32, marke
         }
         let x = x_of(*threshold_db);
         painter.vline(x, rect.y_range(), Stroke::new(3.0_f32, colors.warning));
-        response.on_hover_text("Voice above the marker is sent");
+        response.on_hover_text(tr("Voice above the marker is sent"));
     }
 }
 
@@ -2680,9 +2771,9 @@ fn device_choice(ui: &mut egui::Ui, label: &str, names: &[String], choice: &mut 
         egui::ComboBox::from_id_salt(label)
             .width(ui.available_width() - 10.0)
             .truncate()
-            .selected_text(choice.as_deref().unwrap_or("System default"))
+            .selected_text(choice.as_deref().unwrap_or(tr("System default")))
             .show_ui(ui, |ui| {
-                ui.selectable_value(choice, None, "System default");
+                ui.selectable_value(choice, None, tr("System default"));
                 for name in names {
                     ui.selectable_value(choice, Some(name.clone()), name);
                 }

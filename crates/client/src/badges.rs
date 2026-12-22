@@ -13,16 +13,17 @@ use voxden_proto::{ClientMsg, OWN_ICONS};
 use crate::{
     controller::Shared,
     icons::{self, Icon},
+    lang::later,
     profile,
 };
 
 /// The pictures of the client, for choosing one.
 pub const OWN: [(u32, &str); 5] = [
-    (100, "Red shield"),
-    (200, "Amber shield"),
-    (300, "Green shield"),
-    (500, "Person"),
-    (600, "Microphone"),
+    (100, later("Red shield")),
+    (200, later("Amber shield")),
+    (300, later("Green shield")),
+    (500, later("Person")),
+    (600, later("Microphone")),
 ];
 
 const ASK_AGAIN: Duration = Duration::from_secs(30);

@@ -21,6 +21,7 @@ use voxden_proto::{ChannelId, ChatTo, ClientMsg, LeftWhy, ServerMsg};
 
 use crate::{
     chat::{Chats, LogKind},
+    lang::{self, tf, tr},
     profile::Inbox,
     settings::{Settings, TalkMode},
     soundpack::{self, Loaded},
@@ -202,7 +203,7 @@ impl Shared {
     fn drop_session(&self) -> Option<Session> {
         self.mixer.lock().unwrap().clear();
         self.inbox.lock().unwrap().clear();
-        self.chats.lock().unwrap().muted = None;
+        self.chats.lock().unwrap().mute = None;
         self.session.lock().unwrap().take()
     }
 
@@ -210,7 +211,7 @@ impl Shared {
         match &msg {
             ServerMsg::Notice { good, text } => {
                 let kind = if *good { LogKind::Good } else { LogKind::Error };
-                self.log(kind, text.as_str());
+                self.log(kind, lang::of_server(text));
                 return;
             }
             ServerMsg::Said { .. } | ServerMsg::NotSaid { .. } | ServerMsg::Poked { .. } => {
@@ -313,8 +314,8 @@ impl Shared {
                 }
                 let was_released = self.released.swap(user.can_talk, Relaxed);
                 match user.can_talk {
-                    true => Some("You may talk for now, you are muted again afterwards"),
-                    false => was_released.then_some("You are muted for everybody again"),
+                    true => Some(tr("You may talk for now, you are muted again afterwards")),
+                    false => was_released.then_some(tr("You are muted for everybody again")),
                 }
             }
             _ => None,
@@ -362,7 +363,7 @@ impl Shared {
             let loaded = match result {
                 Ok(Ok(pack)) => Loaded::Pack(Arc::new(pack)),
                 Ok(Err(e)) => Loaded::Failed(format!("{e:#}")),
-                Err(_) => Loaded::Failed("one of its files is broken".into()),
+                Err(_) => Loaded::Failed(tr("one of its files is broken").into()),
             };
             let mut pack = shared.sound_pack.lock().unwrap();
             // The user may have chosen another one in the meantime.
@@ -531,7 +532,7 @@ impl Controller {
             last.clone_from(&options.address);
         }
         drop(last);
-        let text = format!("Connecting to {}", options.address);
+        let text = tf("Connecting to {}", &[&options.address]);
         self.shared.log(LogKind::Info, text);
         let cancel = Arc::new(Notify::new());
         *self.cancel.lock().unwrap() = cancel.clone();
@@ -551,7 +552,7 @@ impl Controller {
             }
             match &end {
                 Phase::Offline { error: Some(e) } => {
-                    shared.log(LogKind::Error, e.as_str());
+                    shared.log(LogKind::Error, lang::of_server(e));
                     if was_online {
                         let by = e.split_once(" kicked you").or(e.split_once(" banned you"));
                         let client = by.map(|(by, _)| by.to_string()).unwrap_or_default();
@@ -565,7 +566,7 @@ impl Controller {
                     }
                 }
                 Phase::Offline { error: None } => {
-                    shared.log(LogKind::Info, "Disconnected");
+                    shared.log(LogKind::Info, tr("Disconnected"));
                     if was_connected {
                         shared.play(Sound::Disconnected);
                     }
@@ -618,7 +619,10 @@ async fn stay_connected(shared: &Shared, ctx: &egui::Context, options: ConnectOp
         };
         shared.drop_session();
         *shared.phase.lock().unwrap() = Phase::Reconnecting;
-        shared.log(LogKind::Error, format!("{reason}, reconnecting…"));
+        shared.log(
+            LogKind::Error,
+            tf("{reason}, reconnecting…", &[&lang::of_server(&reason)]),
+        );
         shared.play(Sound::ConnectionLost);
         ctx.request_repaint();
 
@@ -678,7 +682,7 @@ async fn run_session(
     ctx: &egui::Context,
     (session, room, mut events): (Session, Room, mpsc::Receiver<Event>),
 ) -> End {
-    let text = format!("Connected to \"{}\"", room.server_name);
+    let text = tf("Connected to \"{}\"", &[&room.server_name]);
     shared.log(LogKind::Good, text);
     *shared.last_server.lock().unwrap() = room.server_name.clone();
     shared.play(Sound::Connected);
@@ -743,21 +747,22 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
     };
     let user = |id| room.users.iter().find(|u| u.id == id);
     match msg {
-        ServerMsg::UserJoined(u) => Some(format!(
+        ServerMsg::UserJoined(u) => Some(tf(
             "\"{}\" connected to \"{}\"",
-            u.nick,
-            channel(u.channel)
+            &[&u.nick, &channel(u.channel)],
         )),
         ServerMsg::UserLeft { id, why } => {
             let nick = &user(*id)?.nick;
             Some(match why {
-                LeftWhy::Left => format!("\"{nick}\" disconnected"),
-                LeftWhy::Kicked { by, reason } => {
-                    format!("\"{nick}\" was kicked by \"{by}\"{}", because(reason))
-                }
-                LeftWhy::Banned { by, reason } => {
-                    format!("\"{nick}\" was banned by \"{by}\"{}", because(reason))
-                }
+                LeftWhy::Left => tf("\"{nick}\" disconnected", &[&nick]),
+                LeftWhy::Kicked { by, reason } => tf(
+                    "\"{nick}\" was kicked by \"{by}\"{}",
+                    &[&nick, &by, &because(reason)],
+                ),
+                LeftWhy::Banned { by, reason } => tf(
+                    "\"{nick}\" was banned by \"{by}\"{}",
+                    &[&nick, &by, &because(reason)],
+                ),
             })
         }
         ServerMsg::UserMoved {
@@ -767,44 +772,45 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
             kicked,
         } => {
             let who = if *id == room.my_id {
-                "You were".into()
+                tr("You were").into()
             } else {
-                format!("\"{}\" was", user(*id)?.nick)
+                tf("\"{}\" was", &[&(user(*id)?.nick)])
             };
             Some(match kicked {
-                Some(reason) => format!(
+                Some(reason) => tf(
                     "{who} kicked out of the channel by \"{by}\"{}",
-                    because(reason)
+                    &[&who, &by, &because(reason)],
                 ),
-                None => format!("{who} moved to \"{}\" by \"{by}\"", channel(*to)),
+                None => tf(
+                    "{who} moved to \"{}\" by \"{by}\"",
+                    &[&who, &(channel(*to)), &by],
+                ),
             })
         }
         ServerMsg::UserMoved {
             id, channel: to, ..
-        } if *id == room.my_id => Some(format!("You switched to \"{}\"", channel(*to))),
+        } if *id == room.my_id => Some(tf("You switched to \"{}\"", &[&(channel(*to))])),
         ServerMsg::UserMoved {
             id, channel: to, ..
         } => {
             let user = user(*id)?;
-            Some(format!(
+            Some(tf(
                 "\"{}\" switched from \"{}\" to \"{}\"",
-                user.nick,
-                channel(user.channel),
-                channel(*to)
+                &[&user.nick, &channel(user.channel), &(channel(*to))],
             ))
         }
         // Of the others only the mark in the tree tells, as this also comes for each of them
         // when connecting.
         ServerMsg::ServerMute { id, by } if *id == room.my_id => Some(match by {
-            Some(by) => format!(
+            Some(by) => tf(
                 "You were muted for everybody by \"{by}\"{}",
-                because(&room.mute_reason)
+                &[&by, &because(&room.mute_reason)],
             ),
-            None => "You are no longer muted for everybody".into(),
+            None => tr("You are no longer muted for everybody").into(),
         }),
         ServerMsg::ServerLock { id, by } if *id == room.my_id => Some(match by {
-            Some(by) => format!("You were locked in your channel by \"{by}\""),
-            None => "You can switch channels again".into(),
+            Some(by) => tf("You were locked in your channel by \"{by}\"", &[&by]),
+            None => tr("You can switch channels again").into(),
         }),
         _ => None,
     }

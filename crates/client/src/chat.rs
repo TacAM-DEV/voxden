@@ -7,7 +7,11 @@ use eframe::egui::{self, Align, Key, Layout, RichText, TextEdit, Ui, Vec2};
 use voxden_core::room::Room;
 use voxden_proto::{ChatTo, ClientMsg, ServerMsg, Uid, UserId, MAX_CHAT_CHARS};
 
-use crate::{controller::Shared, theme::palette};
+use crate::{
+    controller::Shared,
+    lang::{self, later, tf, tr},
+    theme::palette,
+};
 
 const MAX_LINES: usize = 500;
 /// The ones nobody wrote in for the longest time are closed first.
@@ -80,10 +84,20 @@ pub struct Poke {
     pub text: String,
 }
 
-/// Why a program muted the user for everybody.
-pub struct Muted {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MuteState {
+    Muted,
+    /// May talk for a while, then muted again.
+    Released,
+    Over,
+}
+
+/// The last thing a program did about the user being muted for everybody.
+pub struct MuteNews {
+    pub state: MuteState,
     pub by: String,
     pub time: String,
+    /// Can be empty.
     pub reason: String,
 }
 
@@ -97,8 +111,8 @@ pub struct Chats {
     focus: bool,
     /// Not seen by the user yet.
     pub pokes: Vec<Poke>,
-    /// Not seen either; gone by itself as soon as the user may talk.
-    pub muted: Option<Muted>,
+    /// Not seen either. Only the newest, as it is how things are now.
+    pub mute: Option<MuteNews>,
 }
 
 impl Chats {
@@ -111,13 +125,13 @@ impl Chats {
         self.channel = Lines::default();
         self.people.clear();
         self.pokes.clear();
-        self.muted = None;
+        self.mute = None;
         self.open = Tab::Server;
     }
 
     /// A line in the tab of the channel, so it is clear who could read what.
     pub fn now_in(&mut self, channel: &str) {
-        let text = format!("You are in \"{channel}\"");
+        let text = tf("You are in \"{channel}\"", &[&channel]);
         if self.channel.lines.back().map(|l| &l.text) != Some(&text) {
             self.channel.add(Content::Event(LogKind::Info), text);
         }
@@ -126,8 +140,8 @@ impl Chats {
     /// In the tab of the channel too: it is about what is written there.
     pub fn api_reads(&mut self, reads: bool) {
         let text = match reads {
-            true => "A program of this server can read messages in channels",
-            false => "Programs can no longer read messages in channels",
+            true => tr("A program of this server can read messages in channels"),
+            false => tr("Programs can no longer read messages in channels"),
         };
         self.channel.add(Content::Event(LogKind::Info), text.into());
     }
@@ -209,7 +223,7 @@ impl Chats {
                 !mine
             }
             ServerMsg::NotSaid { to, why } => {
-                let text = format!("Not sent: {why}");
+                let text = tf("Not sent: {why}", &[&lang::of_server(&why)]);
                 let tab = self.tab(room, room.my_id, to);
                 // The other one may be gone, but then that tab is most likely still open.
                 let tab = tab.unwrap_or_else(|| self.open.clone());
@@ -226,7 +240,10 @@ impl Chats {
                 let because = if text.is_empty() { "" } else { ": " };
                 self.log(
                     LogKind::Good,
-                    format!("\"{nick}\" poked you{because}{text}"),
+                    tf(
+                        "\"{nick}\" poked you{because}{text}",
+                        &[&nick, &because, &text],
+                    ),
                 );
                 self.pokes.push(Poke {
                     uid: sender.uid.clone(),
@@ -242,22 +259,34 @@ impl Chats {
 
     /// Before `msg` is applied to `room`. Returns whether there is something new to show.
     pub fn note_mute(&mut self, room: &Room, msg: &ServerMsg) -> bool {
-        match msg {
-            ServerMsg::ServerMute { id, by } if *id == room.my_id => {
-                let by = by.as_ref().filter(|_| !room.mute_reason.is_empty());
-                self.muted = by.map(|by| Muted {
-                    by: by.clone(),
-                    time: chrono::Local::now().format("%H:%M").to_string(),
-                    reason: room.mute_reason.clone(),
-                });
-                self.muted.is_some()
+        let before = room.server_mutes.get(&room.my_id);
+        let (state, by) = match msg {
+            ServerMsg::ServerMute { id, by } if *id == room.my_id => match (by, before) {
+                (Some(by), _) => (MuteState::Muted, by),
+                (None, Some(by)) => (MuteState::Over, by),
+                (None, None) => return false,
+            },
+            // A timeout begins or ends.
+            ServerMsg::UserChanged(user) if user.id == room.my_id => {
+                let changed = room.me().is_some_and(|me| me.can_talk != user.can_talk);
+                match before.filter(|_| changed) {
+                    Some(by) if user.can_talk => (MuteState::Released, by),
+                    Some(by) => (MuteState::Muted, by),
+                    None => return false,
+                }
             }
-            ServerMsg::UserChanged(me) if me.id == room.my_id && me.can_talk => {
-                self.muted = None;
-                false
-            }
-            _ => false,
-        }
+            _ => return false,
+        };
+        self.mute = Some(MuteNews {
+            state,
+            by: by.clone(),
+            time: chrono::Local::now().format("%H:%M").to_string(),
+            reason: match state {
+                MuteState::Muted => room.mute_reason.clone(),
+                _ => String::new(),
+            },
+        });
+        true
     }
 
     /// Where a message belongs; for one to a single user that is the tab of the other one.
@@ -275,21 +304,21 @@ impl Chats {
 
     /// Who gets what is typed in the open tab, or why nobody does.
     fn receiver(&self, room: Option<&Room>) -> Result<ChatTo, &'static str> {
-        let room = room.ok_or("Not connected")?;
+        let room = room.ok_or(tr("Not connected"))?;
         if !room.has_chat() {
-            return Err(TOO_OLD);
+            return Err(tr(TOO_OLD));
         }
         match &self.open {
             Tab::Server if room.can("b_client_server_textmessage_send") => Ok(ChatTo::Server),
-            Tab::Server => Err("You may not write to the whole server"),
+            Tab::Server => Err(tr("You may not write to the whole server")),
             Tab::Channel if room.can("b_client_channel_textmessage_send") => Ok(ChatTo::Channel),
-            Tab::Channel => Err("You may not write to this channel"),
+            Tab::Channel => Err(tr("You may not write to this channel")),
             Tab::Person(uid) => {
                 let mut same = room.users.iter().filter(|u| u.uid == *uid);
                 let found = same.find(|u| u.id != room.my_id);
-                let user = found.ok_or("This user is not connected")?;
+                let user = found.ok_or(tr("This user is not connected"))?;
                 if room.cannot_chat.contains(&user.id) {
-                    return Err(OLD_CLIENT);
+                    return Err(tr(OLD_CLIENT));
                 }
                 Ok(ChatTo::User(user.id))
             }
@@ -311,8 +340,8 @@ impl Chats {
 
     fn tabs(&mut self, ui: &mut Ui, room: Option<&Room>) {
         let channel = room.and_then(|r| r.channel(r.me()?.channel));
-        let mut tabs = vec![(Tab::Server, "Server".to_string(), self.server.unread)];
-        let name = channel.map_or("Channel".into(), |c| format!("Channel: {}", c.name));
+        let mut tabs = vec![(Tab::Server, tr("Server").to_string(), self.server.unread)];
+        let name = channel.map_or(tr("Channel").into(), |c| tf("Channel: {}", &[&c.name]));
         tabs.push((Tab::Channel, name, self.channel.unread));
         let people = self.people.iter();
         tabs.extend(people.map(|p| (Tab::Person(p.uid.clone()), p.nick.clone(), p.lines.unread)));
@@ -328,14 +357,14 @@ impl Chats {
                 }
                 let mut response = ui.selectable_label(self.open == tab, text);
                 if unread {
-                    response = response.on_hover_text("Unread messages");
+                    response = response.on_hover_text(tr("Unread messages"));
                 }
                 if response.clicked() {
                     clicked = Some(tab.clone());
                 }
                 if let Tab::Person(uid) = &tab {
                     let close = egui::Button::new("×").small().frame(false);
-                    let close = ui.add(close).on_hover_text("Close");
+                    let close = ui.add(close).on_hover_text(tr("Close"));
                     if close.clicked() || response.middle_clicked() {
                         closed = Some(uid.clone());
                     }
@@ -354,11 +383,11 @@ impl Chats {
     fn input(&mut self, ui: &mut Ui, shared: &Shared, receiver: Result<ChatTo, &str>) {
         let hint = match (&receiver, &self.open) {
             (Err(why), _) => why.to_string(),
-            (_, Tab::Server) => "Write to everybody on the server".into(),
-            (_, Tab::Channel) => "Write to the channel".into(),
+            (_, Tab::Server) => tr("Write to everybody on the server").into(),
+            (_, Tab::Channel) => tr("Write to the channel").into(),
             (_, Tab::Person(uid)) => {
                 let person = self.people.iter().find(|p| p.uid == *uid);
-                format!("Write to {}", person.map_or("", |p| p.nick.as_str()))
+                tf("Write to {}", &[&(person.map_or("", |p| p.nick.as_str()))])
             }
         };
         let open = self.open.clone();
@@ -424,8 +453,8 @@ impl Chats {
     }
 }
 
-pub const TOO_OLD: &str = "The server is too old for this";
-pub const OLD_CLIENT: &str = "This user has an old version that cannot show messages";
+pub const TOO_OLD: &str = later("The server is too old for this");
+pub const OLD_CLIENT: &str = later("This user has an old version that cannot show messages");
 
 fn message(ui: &mut Ui, shared: &Shared, text: &str) {
     ui.spacing_mut().item_spacing.x = 0.0;
@@ -542,31 +571,39 @@ mod tests {
     }
 
     #[test]
-    fn a_mute_is_shown_until_it_is_over() {
+    fn everything_about_a_mute_is_shown() {
         let (mut chats, mut room) = (Chats::default(), room());
-        let mute = |by: Option<&str>| ServerMsg::ServerMute {
-            id: 1,
+        room.users[0].can_talk = true;
+        let mute = |id, by: Option<&str>| ServerMsg::ServerMute {
+            id,
             by: by.map(String::from),
         };
-        assert!(!chats.note_mute(&room, &mute(Some("Cup"))), "no reason");
-        room.mute_reason = "Match is live".into();
-        let of_ann = ServerMsg::ServerMute {
-            id: 2,
-            by: Some("Cup".into()),
-        };
-        assert!(!chats.note_mute(&room, &of_ann));
+        let me = room.me().unwrap().clone();
         let may_talk = |can_talk| {
-            ServerMsg::UserChanged(User {
-                can_talk,
-                ..room.me().unwrap().clone()
-            })
+            let me = me.clone();
+            ServerMsg::UserChanged(User { can_talk, ..me })
         };
-        for (end, name) in [(may_talk(true), "a timeout"), (mute(None), "the end")] {
-            assert!(chats.note_mute(&room, &mute(Some("Cup"))));
-            chats.note_mute(&room, &may_talk(false));
-            assert_eq!(chats.muted.as_ref().unwrap().reason, "Match is live");
-            assert!(!chats.note_mute(&room, &end));
-            assert!(chats.muted.is_none(), "{name}");
+        let mut news = |msg: ServerMsg| {
+            let is_new = chats.note_mute(&room, &msg);
+            room.apply(msg);
+            let news = chats.mute.as_ref().filter(|_| is_new)?;
+            assert_eq!(news.by, "Cup");
+            Some((news.state, news.reason.clone()))
+        };
+        let muted = Some((MuteState::Muted, "Match is live".to_string()));
+        assert_eq!(news(mute(2, Some("Cup"))), None, "somebody else");
+        for _ in 0..2 {
+            assert_eq!(news(ServerMsg::MuteReason("Match is live".into())), None);
+            assert_eq!(news(mute(1, Some("Cup"))), muted);
+            news(may_talk(false));
+            for _ in 0..2 {
+                let released = Some((MuteState::Released, String::new()));
+                assert_eq!(news(may_talk(true)), released, "each timeout");
+                assert_eq!(news(may_talk(false)), muted, "each end of one");
+            }
+            assert_eq!(news(may_talk(false)), None, "nothing changed");
+            assert_eq!(news(mute(1, None)), Some((MuteState::Over, String::new())));
+            assert_eq!(news(may_talk(true)), None, "said already");
         }
     }
 

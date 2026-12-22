@@ -3,6 +3,8 @@
 
 use eframe::egui::{Label, RichText, ScrollArea, TextStyle, TextWrapMode, Ui};
 
+use crate::lang::tr;
+
 const OWN: &str = include_str!("../../../LICENSE");
 const LIBRARIES: &str = include_str!(concat!(env!("OUT_DIR"), "/third-party.txt"));
 
@@ -27,7 +29,7 @@ impl Licenses {
     pub fn ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.libraries, false, "VoxDen");
-            ui.selectable_value(&mut self.libraries, true, "Libraries");
+            ui.selectable_value(&mut self.libraries, true, tr("Libraries"));
         });
         ui.separator();
         let lines = &self.lines[usize::from(self.libraries)];

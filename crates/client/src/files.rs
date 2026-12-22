@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 
 use anyhow::Result;
 
+use crate::lang::tr;
+
 /// What the dialog offers, such as `("Pictures", &["png", "jpg"])`.
 pub type Filter = (&'static str, &'static [&'static str]);
 
@@ -67,7 +69,7 @@ pub fn open_folder(title: &str) -> Result<Option<PathBuf>> {
         CoTaskMemFree(list as _);
         found
     };
-    anyhow::ensure!(found, "this is not a folder on a drive");
+    anyhow::ensure!(found, tr("this is not a folder on a drive"));
     let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
     Ok(Some(std::ffi::OsString::from_wide(&path[..end]).into()))
 }
@@ -133,7 +135,10 @@ fn dialog(title: &str, (kind, endings): Filter, save: Option<&str>) -> Result<Op
         let error = unsafe { CommDlgExtendedError() };
         anyhow::ensure!(
             error == 0,
-            "the dialog for files does not open (error {error})"
+            crate::lang::tf(
+                "the dialog for files does not open (error {error})",
+                &[&error]
+            )
         );
         return Ok(None);
     }
@@ -176,5 +181,7 @@ fn ask<S: AsRef<std::ffi::OsStr>>(programs: &[(&str, Vec<S>)]) -> Result<Option<
             return Ok((!path.is_empty()).then(|| path.into()));
         }
     }
-    anyhow::bail!("install zenity or kdialog for this, or drop the file onto this window")
+    anyhow::bail!(tr(
+        "install zenity or kdialog for this, or drop the file onto this window"
+    ))
 }

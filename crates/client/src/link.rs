@@ -14,7 +14,11 @@ use voxden_core::room::{spacer, Room};
 use voxden_proto::{Channel, ChannelId, MAX_CHANNEL_NAME_CHARS};
 use voxden_remote::{Endpoint, Request, State};
 
-use crate::{controller::Phase, settings::server_key};
+use crate::{
+    controller::Phase,
+    lang::{later, tr},
+    settings::server_key,
+};
 
 const SCHEME: &str = "voxden://";
 const MAX_LINK_BYTES: usize = 1024;
@@ -53,18 +57,18 @@ pub fn is_link(text: &str) -> bool {
 pub fn parse(text: &str) -> Result<Link, &'static str> {
     let text = text.trim();
     if text.len() > MAX_LINK_BYTES {
-        return Err("It is too long.");
+        return Err(tr("It is too long."));
     }
     if !is_link(text) {
-        return Err("It is not a link of VoxDen.");
+        return Err(tr("It is not a link of VoxDen."));
     }
     let rest = &text[SCHEME.len()..];
     if rest.contains(['?', '#']) {
-        return Err("It contains more than a server and a channel.");
+        return Err(tr("It contains more than a server and a channel."));
     }
     let (address, path) = rest.split_once('/').unwrap_or((rest, ""));
     if !is_address(address) {
-        return Err("The address of the server in it is not valid.");
+        return Err(tr("The address of the server in it is not valid."));
     }
     let path = path.strip_suffix('/').unwrap_or(path);
     let channel = match path.split_once('/') {
@@ -75,7 +79,7 @@ pub fn parse(text: &str) -> Result<Link, &'static str> {
             name: decode(path)?,
         }),
         Some((id, name)) => Some(Target {
-            id: Some(id.parse().map_err(|_| BAD_CHANNEL)?),
+            id: Some(id.parse().map_err(|_| tr(BAD_CHANNEL))?),
             name: decode(name)?,
         }),
     };
@@ -85,7 +89,7 @@ pub fn parse(text: &str) -> Result<Link, &'static str> {
     })
 }
 
-const BAD_CHANNEL: &str = "The channel in it is not valid.";
+const BAD_CHANNEL: &str = later("The channel in it is not valid.");
 
 fn is_address(address: &str) -> bool {
     let (host, port) = match address.strip_prefix('[') {
@@ -115,7 +119,7 @@ fn decode(text: &str) -> Result<String, &'static str> {
     let mut rest = text.bytes();
     while let Some(byte) = rest.next() {
         if byte == b'/' {
-            return Err(BAD_CHANNEL);
+            return Err(tr(BAD_CHANNEL));
         }
         if byte != b'%' {
             bytes.push(byte);
@@ -123,18 +127,18 @@ fn decode(text: &str) -> Result<String, &'static str> {
         }
         let mut digit = || rest.next().and_then(|b| (b as char).to_digit(16));
         let (Some(high), Some(low)) = (digit(), digit()) else {
-            return Err(BAD_CHANNEL);
+            return Err(tr(BAD_CHANNEL));
         };
         bytes.push((high * 16 + low) as u8);
     }
-    let name = String::from_utf8(bytes).map_err(|_| BAD_CHANNEL)?;
+    let name = String::from_utf8(bytes).map_err(|_| tr(BAD_CHANNEL))?;
     // Characters that turn the direction of a text could make a question say something else.
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
     };
     if name.is_empty() || name.chars().count() > MAX_CHANNEL_NAME_CHARS || name.contains(hidden) {
-        return Err(BAD_CHANNEL);
+        return Err(tr(BAD_CHANNEL));
     }
     Ok(name)
 }

@@ -5,8 +5,11 @@
 Protocol 11. The reason of a mute needs the new server and the new client.
 
 - **You see why you are muted:** if a program mutes you for everybody and gives a reason, such as
-  "Match is live", a window like that of a poke shows it. It is also in the chat and at the
-  greyed-out microphone. Only you get it.
+  "Match is live", a window like that of a poke shows it, and again when a timeout begins, when it
+  is over and when the mute ends. The reason is also in the chat and at the greyed-out microphone.
+  Only you get it.
+- **VoxDen in German:** it starts in the language of the system; *Settings > General* switches
+  between English and German at once.
 - **A clearer setup for Windows:** if it finds TeamSpeak, it asks what to take over – name, devices
   and voice, hotkeys, sounds – and says at the end what it took. Two pages fewer, with VoxDen's logo.
 - **Take over from TeamSpeak at any time:** a button in *Settings > General* takes over the same

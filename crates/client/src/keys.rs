@@ -5,6 +5,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::lang;
+
 pub use platform::Keyboard;
 
 pub const ESCAPE: u16 = 0x1B;
@@ -264,10 +266,11 @@ pub fn name(key: u16) -> String {
         _ => "",
     };
     match key {
-        _ if !fixed.is_empty() => fixed.into(),
+        _ if !fixed.is_empty() => lang::key(fixed).into(),
         0x30..=0x39 | 0x41..=0x5A => char::from(key as u8).to_string(),
-        0x60..=0x69 => format!("Numpad {}", key - 0x60),
+        0x60..=0x69 => lang::key_f("Numpad {}", &[&(key - 0x60)]),
         0x70..=0x87 => format!("F{}", key - 0x6F),
-        _ => platform::layout_char(key).map_or_else(|| format!("Key {key}"), String::from),
+        _ => platform::layout_char(key)
+            .map_or_else(|| lang::key_f("Key {key}", &[&key]), String::from),
     }
 }

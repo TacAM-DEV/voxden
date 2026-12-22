@@ -5,6 +5,8 @@ use std::f32::consts::TAU;
 use voxden_core::room::Room;
 use voxden_proto::{ServerMsg, SAMPLE_RATE};
 
+use crate::lang::tr;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Sound {
     /// You are connected to a server, also after a lost connection.
@@ -83,31 +85,31 @@ impl Sound {
     /// What happened, for the settings.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Connected => "You are connected",
-            Self::Disconnected => "You disconnected",
-            Self::ConnectionLost => "Connection lost",
-            Self::Error => "Connecting failed",
-            Self::UserConnected => "Somebody connected",
-            Self::UserConnectedHere => "Somebody connected, into your channel",
-            Self::UserDisconnected => "Somebody disconnected",
-            Self::UserDisconnectedHere => "Somebody disconnected, from your channel",
-            Self::Kicked => "You were kicked from the server",
-            Self::KickedFromChannel => "You were kicked from the channel",
-            Self::Switched => "You switched the channel",
-            Self::Moved => "Somebody moved you",
-            Self::Joined => "Somebody came into your channel",
-            Self::Left => "Somebody left your channel",
-            Self::Message => "New private message",
-            Self::ChannelMessage => "New message in your channel",
-            Self::ServerMessage => "New message to the whole server",
-            Self::Poked => "Somebody poked you",
-            Self::MicrophoneMuted => "Microphone muted",
-            Self::MicrophoneOn => "Microphone on",
-            Self::SpeakersMuted => "Speakers muted",
-            Self::SpeakersOn => "Speakers on",
-            Self::TalkingWhileMuted => "You talk while muted",
-            Self::TalkStart => "Somebody starts talking",
-            Self::TalkEnd => "Somebody stops talking",
+            Self::Connected => tr("You are connected"),
+            Self::Disconnected => tr("You disconnected"),
+            Self::ConnectionLost => tr("Connection lost"),
+            Self::Error => tr("Connecting failed"),
+            Self::UserConnected => tr("Somebody connected"),
+            Self::UserConnectedHere => tr("Somebody connected, into your channel"),
+            Self::UserDisconnected => tr("Somebody disconnected"),
+            Self::UserDisconnectedHere => tr("Somebody disconnected, from your channel"),
+            Self::Kicked => tr("You were kicked from the server"),
+            Self::KickedFromChannel => tr("You were kicked from the channel"),
+            Self::Switched => tr("You switched the channel"),
+            Self::Moved => tr("Somebody moved you"),
+            Self::Joined => tr("Somebody came into your channel"),
+            Self::Left => tr("Somebody left your channel"),
+            Self::Message => tr("New private message"),
+            Self::ChannelMessage => tr("New message in your channel"),
+            Self::ServerMessage => tr("New message to the whole server"),
+            Self::Poked => tr("Somebody poked you"),
+            Self::MicrophoneMuted => tr("Microphone muted"),
+            Self::MicrophoneOn => tr("Microphone on"),
+            Self::SpeakersMuted => tr("Speakers muted"),
+            Self::SpeakersOn => tr("Speakers on"),
+            Self::TalkingWhileMuted => tr("You talk while muted"),
+            Self::TalkStart => tr("Somebody starts talking"),
+            Self::TalkEnd => tr("Somebody stops talking"),
         }
     }
 

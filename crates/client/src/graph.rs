@@ -15,7 +15,10 @@ use eframe::egui::{
 
 use voxden_proto::Lost;
 
-use crate::theme::palette;
+use crate::{
+    lang::{tf, tr},
+    theme::palette,
+};
 
 /// How far back the graphs reach.
 pub const SPAN: Duration = Duration::from_secs(5 * 60);
@@ -128,11 +131,14 @@ fn percent(lost: &Lost) -> Option<f32> {
 fn loss_text(bars: &[(u64, Lost)]) -> String {
     let worst = bars.iter().filter_map(|(_, l)| Some((percent(l)?, l)));
     let Some((worst, l)) = worst.max_by(|a, b| a.0.total_cmp(&b.0)) else {
-        return "nothing was sent yet".into();
+        return tr("nothing was sent yet").into();
     };
     let now = bars.last().and_then(|(_, l)| percent(l));
     let now = now.map_or("–".into(), |p| format!("{p:.0} %"));
-    format!("now {now}, worst {worst:.0} % ({} of {})", l.lost, l.all)
+    tf(
+        "now {now}, worst {worst:.0} % ({} of {})",
+        &[&now, &format!("{:.0}", worst), &l.lost, &l.all],
+    )
 }
 
 /// The top of the scale: a round number whose half is whole too.
@@ -168,11 +174,12 @@ pub fn show(ui: &mut Ui, samples: &[Sample]) {
     let highest = samples.iter().map(|s| s.ping_ms).max().unwrap_or(0);
     let usual = usual(samples);
     ui.horizontal(|ui| {
-        ui.label(name("Ping", ping));
+        ui.label(name(tr("Ping"), ping));
         if let (Some(usual), Some(last)) = (usual, samples.last()) {
             let last = last.ping_ms;
-            ui.label(dim(&format!(
-                "now {last} ms, usually {usual} ms, highest {highest} ms"
+            ui.label(dim(&tf(
+                "now {last} ms, usually {usual} ms, highest {highest} ms",
+                &[&last, &usual, &highest],
             )));
         }
     });
@@ -202,13 +209,13 @@ pub fn show(ui: &mut Ui, samples: &[Sample]) {
     ui.add_space(6.0);
 
     if samples.last().is_some_and(|s| s.lost.is_none()) {
-        ui.label(dim(
+        ui.label(dim(tr(
             "The server has to be VoxDen 0.10 or newer to count lost packets.",
-        ));
+        )));
         return;
     }
     let bars = lost_bars(samples, epoch());
-    for (way, title) in [(0, "Loss from the user"), (1, "Loss to the user")] {
+    for (way, title) in [(0, tr("Loss from the user")), (1, tr("Loss to the user"))] {
         let bars: Vec<(u64, Lost)> = bars.iter().map(|(bar, lost)| (*bar, lost[way])).collect();
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).strong());
@@ -241,13 +248,18 @@ pub fn show(ui: &mut Ui, samples: &[Sample]) {
         ui.add_space(4.0);
     }
     ui.horizontal(|ui| {
-        ui.label(name(&format!("■ below {AUDIBLE} %: fine"), colors.good));
-        let text = format!("■ {AUDIBLE} to {GAPS} %: audible");
+        ui.label(name(
+            &tf("■ below {AUDIBLE} %: fine", &[&AUDIBLE]),
+            colors.good,
+        ));
+        let text = tf("■ {AUDIBLE} to {GAPS} %: audible", &[&AUDIBLE, &GAPS]);
         ui.label(name(&text, colors.audible));
-        ui.label(name("■ more: gaps", colors.error));
+        ui.label(name(tr("■ more: gaps"), colors.error));
     });
-    let text = "Each bar is 5 seconds, counted while you look at this user. From the user only \
-                their voice counts.";
+    let text = tr(
+        "Each bar is 5 seconds, counted while you look at this user. From the user only \
+                their voice counts.",
+    );
     ui.label(RichText::new(text).small().color(colors.dim));
 }
 
@@ -305,9 +317,9 @@ impl Graph {
         ui.allocate_exact_size(size, egui::Sense::hover());
         let y = self.rect.bottom() + 2.0;
         for (x, align, text) in [
-            (0.0, Align2::LEFT_TOP, "5 min ago"),
-            (0.5, Align2::CENTER_TOP, "2.5 min"),
-            (1.0, Align2::RIGHT_TOP, "now"),
+            (0.0, Align2::LEFT_TOP, tr("5 min ago")),
+            (0.5, Align2::CENTER_TOP, tr("2.5 min")),
+            (1.0, Align2::RIGHT_TOP, tr("now")),
         ] {
             self.write(ui, Pos2::new(self.x(x), y), align, text);
         }

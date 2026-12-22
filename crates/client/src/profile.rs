@@ -17,7 +17,13 @@ use image::{
 use voxden_core::room::Room;
 use voxden_proto::{ClientMsg, Lost, ServerMsg, Stats, UserId, MAX_AVATAR_BYTES, NOT_MEASURED};
 
-use crate::{chat::TOO_OLD, controller::Shared, graph::History, theme::palette};
+use crate::{
+    chat::TOO_OLD,
+    controller::Shared,
+    graph::History,
+    lang::{later, tf, tr},
+    theme::palette,
+};
 
 /// Width and height of the pictures this client sends.
 const SIDE: u32 = 256;
@@ -43,9 +49,9 @@ fn open(data: &[u8], max_side: u32) -> Result<DynamicImage> {
 /// The middle of the picture as a small square file. Nothing else of the original is in
 /// it, such as the place where a photo was taken.
 fn prepare(data: &[u8]) -> Result<Vec<u8>> {
-    let image = open(data, 16_000).context("this picture cannot be read")?;
+    let image = open(data, 16_000).context(tr("this picture cannot be read"))?;
     let side = image.width().min(image.height());
-    ensure!(side > 0, "this picture is empty");
+    ensure!(side > 0, tr("this picture is empty"));
     let (x, y) = ((image.width() - side) / 2, (image.height() - side) / 2);
     let square = image.crop_imm(x, y, side, side);
     let size = side.min(SIDE);
@@ -68,7 +74,7 @@ fn prepare(data: &[u8]) -> Result<Vec<u8>> {
             return Ok(jpeg);
         }
     }
-    anyhow::bail!("this picture cannot be made small enough")
+    anyhow::bail!(tr("this picture cannot be made small enough"))
 }
 
 /// JPEG knows no transparency. This grey goes with the light and the dark theme.
@@ -100,7 +106,7 @@ pub fn is_picture(path: &Path) -> bool {
 
 /// Asks the user for a picture. Blocks, so it needs its own thread. `None` = cancelled.
 fn choose_file() -> Result<Option<PathBuf>> {
-    crate::files::open("Profile picture", ("Pictures", &ENDINGS))
+    crate::files::open(tr("Profile picture"), (tr("Pictures"), &ENDINGS))
 }
 
 #[derive(Default)]
@@ -287,7 +293,7 @@ impl Profiles {
                     return Ok(Choice::None);
                 };
                 let size = std::fs::metadata(&path)?.len();
-                ensure!(size <= MAX_FILE, "this file is too large");
+                ensure!(size <= MAX_FILE, tr("this file is too large"));
                 let data = prepare(&std::fs::read(&path)?)?;
                 let texture = load(&ctx, "new picture", &data)?;
                 Ok(Choice::Ready(data, texture))
@@ -312,7 +318,7 @@ impl Profiles {
         let allowed = room.right("i_client_max_avatar_filesize") != 0;
         let has_one = room.avatars.contains_key(&room.my_id);
         let (mut open, mut done, mut choose) = (true, false, false);
-        window("Profile picture", ctx)
+        window(tr("Profile picture"), ctx)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_width(300.0);
@@ -328,10 +334,12 @@ impl Profiles {
                 ui.add_space(4.0);
                 let dim = palette(ui).dim;
                 if !allowed {
-                    ui.label("You do not have the right to have a picture on this server.");
+                    ui.label(tr(
+                        "You do not have the right to have a picture on this server.",
+                    ));
                 } else {
-                    let text = "Everybody on this server can see it. The server keeps it. \
-                        You can also drop a file onto this window.";
+                    let text = tr("Everybody on this server can see it. The server keeps it. \
+                        You can also drop a file onto this window.");
                     ui.label(RichText::new(text).color(dim));
                 }
                 if let Choice::Failed(error) = &*choice {
@@ -341,15 +349,15 @@ impl Profiles {
                 ui.horizontal(|ui| {
                     let busy = matches!(*choice, Choice::Busy);
                     if let Choice::Ready(data, _) = &mut *choice {
-                        if ui.button("Use this picture").clicked() {
+                        if ui.button(tr("Use this picture")).clicked() {
                             let data = std::mem::take(data);
                             shared.send(ClientMsg::SetAvatar(Some(data)));
                             done = true;
                         }
                     }
-                    let button = egui::Button::new("Choose a file…");
+                    let button = egui::Button::new(tr("Choose a file…"));
                     choose = ui.add_enabled(allowed && !busy, button).clicked();
-                    if has_one && ui.button("Remove").clicked() {
+                    if has_one && ui.button(tr("Remove")).clicked() {
                         shared.send(ClientMsg::SetAvatar(None));
                         done = true;
                     }
@@ -374,21 +382,21 @@ impl Profiles {
         let mut open = true;
         // The same window for everybody, so it stays where the user put it.
         let size = Vec2::new(400.0, 740.0);
-        crate::window::show(ctx, "Connection details", size, &mut open, |ui| {
+        crate::window::show(ctx, later("Connection details"), size, &mut open, |ui| {
             ui.set_width(ui.available_width().max(340.0));
             ui.label(RichText::new(&user.nick).strong());
             let Some((stats, speed)) = watch(shared, user.id) else {
-                ui.label("Waiting for the server…");
+                ui.label(tr("Waiting for the server…"));
                 return;
             };
             let mut rows = vec![
-                ("Version", about(room, user.id)),
-                ("Connected for", duration(stats.connected_seconds)),
-                ("Idle for", duration(stats.idle_seconds)),
-                ("Ping", format!("{} ms", stats.ping_ms)),
+                (tr("Version"), about(room, user.id)),
+                (tr("Connected for"), duration(stats.connected_seconds)),
+                (tr("Idle for"), duration(stats.idle_seconds)),
+                (tr("Ping"), format!("{} ms", stats.ping_ms)),
             ];
             if let Some(address) = &stats.address {
-                rows.push(("IP address", address.clone()));
+                rows.push((tr("IP address"), address.clone()));
             }
             let dim = palette(ui).dim;
             egui::Grid::new("details")
@@ -412,21 +420,21 @@ impl Profiles {
             let speed = speed.map(|s| s.map(|s| format!("{}/s", bytes(s))));
             let rows = [
                 (
-                    "Packet loss",
+                    tr("Packet loss"),
                     ways.map(|t| match t.loss {
                         NOT_MEASURED => "–".into(),
                         loss => format!("{:.2} %", f64::from(loss) / 100.0),
                     }),
                 ),
                 (
-                    "Lost packets",
+                    tr("Lost packets"),
                     lost.map_or(["–".into(), "–".into()], |l| {
                         l.map(|l| l.lost.to_string())
                     }),
                 ),
-                ("Packets", ways.map(|t| t.packets.to_string())),
-                ("Data", ways.map(|t| bytes(t.bytes))),
-                ("Right now", speed.unwrap_or_default()),
+                (tr("Packets"), ways.map(|t| t.packets.to_string())),
+                (tr("Data"), ways.map(|t| bytes(t.bytes))),
+                (tr("Right now"), speed.unwrap_or_default()),
             ];
             egui::Grid::new("traffic")
                 .spacing([14.0, 4.0])
@@ -434,8 +442,8 @@ impl Profiles {
                 .min_col_width(90.0)
                 .show(ui, |ui| {
                     ui.label("");
-                    ui.label(RichText::new("From the user").color(dim));
-                    ui.label(RichText::new("To the user").color(dim));
+                    ui.label(RichText::new(tr("From the user")).color(dim));
+                    ui.label(RichText::new(tr("To the user")).color(dim));
                     ui.end_row();
                     for (name, values) in rows {
                         ui.label(RichText::new(name).color(dim));
@@ -458,12 +466,12 @@ impl Profiles {
 pub fn facts(shared: &Shared, room: &Room, id: UserId) -> Vec<(&'static str, String)> {
     let mut facts = Vec::new();
     if room.about.contains_key(&id) {
-        facts.push(("Version", about(room, id)));
+        facts.push((tr("Version"), about(room, id)));
     }
     if may_see(room, id) {
         // Keep the lines while the answer is on its way, so nothing jumps.
         let text = watch(shared, id).map(|(stats, _)| duration(stats.connected_seconds));
-        facts.push(("Connected for", text.unwrap_or("…".into())));
+        facts.push((tr("Connected for"), text.unwrap_or("…".into())));
     }
     facts
 }
@@ -475,17 +483,17 @@ pub fn may_see(room: &Room, id: UserId) -> bool {
 /// Why the menu entries for this are greyed out.
 pub fn hint(room: &Room) -> &'static str {
     if room.has_profiles() {
-        "You do not have the right to do that"
+        tr("You do not have the right to do that")
     } else {
-        TOO_OLD
+        tr(TOO_OLD)
     }
 }
 
 fn about(room: &Room, id: UserId) -> String {
     match room.about.get(&id) {
-        None => "not known".into(),
+        None => tr("not known").into(),
         Some((version, system)) if system.is_empty() => version.clone(),
-        Some((version, system)) => format!("{version} on {system}"),
+        Some((version, system)) => tf("{version} on {system}", &[&version, &system]),
     }
 }
 
@@ -522,7 +530,7 @@ fn placeholder(ui: &mut Ui, side: f32) {
 fn duration(seconds: u64) -> String {
     let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
     match () {
-        _ if days > 0 => format!("{days} d {} h", hours % 24),
+        _ if days > 0 => tf("{days} d {} h", &[&days, &(hours % 24)]),
         _ if hours > 0 => format!("{hours} h {} min", minutes % 60),
         _ if minutes > 0 => format!("{minutes} min {} s", seconds % 60),
         _ => format!("{seconds} s"),

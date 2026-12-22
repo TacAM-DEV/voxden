@@ -65,3 +65,10 @@ nobody can send an update to the clients. `release/update-key.pub` is its public
 fork needs its own: delete the public part, run `release/new-update-key.sh` and change the
 address in `crates/client/src/update.rs`. Running clients only see a release that is public,
 not marked as a pre-release and has `update.txt` and both `voxden-*` programs.
+
+## Texts of the client
+
+The English text stands in the code, inside of `tr("…")`, or `tf("… {name}", &[&name])` with
+placeholders; constants use `later("…")`. The German one belongs into `crates/client/src/german.rs`
+with the same placeholders. A test names every text that is missing there or no longer used. The
+server always sends English, and the client translates what it knows (`SERVER` in that file).

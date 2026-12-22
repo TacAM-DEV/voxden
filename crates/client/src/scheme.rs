@@ -25,6 +25,7 @@ mod platform {
     };
 
     use super::Opens;
+    use crate::lang::{tf, tr};
 
     /// The same as in `installer/voxden.nsi`.
     const KEY: &str = r"Software\Classes\voxden";
@@ -76,13 +77,16 @@ mod platform {
                 error => error,
             }
         };
-        ensure!(status == 0, "error {status} of the registry");
+        ensure!(
+            status == 0,
+            tf("error {status} of the registry", &[&status])
+        );
         Ok(())
     }
 
     fn program() -> Result<String> {
         let program = std::env::current_exe()?;
-        let program = program.to_str().context("the folder has an odd name")?;
+        let program = program.to_str().context(tr("the folder has an odd name"))?;
         Ok(program.to_string())
     }
 
@@ -111,7 +115,10 @@ mod platform {
             let key = wide(KEY);
             // SAFETY: the key ends with a zero.
             let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
-            ensure!(status == 0, "error {status} of the registry");
+            ensure!(
+                status == 0,
+                tf("error {status} of the registry", &[&status])
+            );
             return Ok(());
         }
         let program = program()?;
@@ -152,6 +159,7 @@ mod platform {
     use anyhow::{ensure, Context, Result};
 
     use super::Opens;
+    use crate::lang::tr;
 
     const FILE: &str = "voxden-links.desktop";
 
@@ -202,20 +210,20 @@ mod platform {
     }
 
     pub fn set(on: bool) -> Result<()> {
-        let folder = folder().context("there is no home folder")?;
+        let folder = folder().context(tr("there is no home folder"))?;
         let path = folder.join(FILE);
         if !on {
             return Ok(fs::remove_file(path)?);
         }
-        let entry = mine().context("the folder of VoxDen has an odd name")?;
+        let entry = mine().context(tr("the folder of VoxDen has an odd name"))?;
         fs::create_dir_all(&folder)?;
         fs::write(&path, entry)?;
         let result = Command::new("xdg-mime")
             .args(["default", FILE, "x-scheme-handler/voxden"])
             .status()
-            .context("xdg-mime does not start")
+            .context(tr("xdg-mime does not start"))
             .and_then(|status| {
-                ensure!(status.success(), "xdg-mime failed");
+                ensure!(status.success(), tr("xdg-mime failed"));
                 Ok(())
             });
         if result.is_err() {

@@ -48,7 +48,7 @@ voice-api.example.org {
 In the client: *Server > API tokens…*, enter a name for the program, choose a group, *Create
 token*. The token is shown **once**. *Revoke* ends the access at once.
 
-<img src="images/api-tokens.png" alt="The window API tokens: name and group for a new token, and the list of tokens with a button to revoke each" width="600">
+<img src="images/api-tokens.png" alt="The window API tokens: name and group for a new token, the token just made, shown only once, and the list of tokens with a button to revoke each" width="600">
 
 A token may do exactly what a member of its group may do. Best make a group of its own for each
 kind of program (*Permissions > Server Groups*), for example *Tournament* with *Move users*,

@@ -37,7 +37,7 @@ grant, in the categories of TeamSpeak 3; *Granted only* leaves out what is not s
 client remembers which of the two you used. Single users and channels always show the
 TeamSpeak 3 view.
 
-<img src="images/permissions.png" alt="The group Admin in the TeamSpeak 3 view with Granted only: the category Virtual Server with its rights, each with value, skip, negate and grant" width="820">
+<img src="images/permissions.png" alt="The group Admin in the TeamSpeak 3 view with Granted only: the categories Global and Virtual Server with their rights, each with value, skip, negate and grant" width="820">
 
 *Server > Members* lists everybody with a group or rights of their own, also while they are
 away, and makes a one-time key for one of them: for somebody who lost their identity, the key

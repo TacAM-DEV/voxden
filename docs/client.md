@@ -180,7 +180,7 @@ Next to the clock VoxDen shows how things stand, like TeamSpeak does: <img src="
 connected, talking, microphone muted, sound off, away, not connected. A click shows the window;
 a right-click opens a menu with the same switches.
 
-<img src="images/tray.png" alt="The tray menu: Show VoxDen, Mute microphone, Turn the sound off, Away, Quit" width="254">
+<img src="images/tray.png" alt="The tray menu: Show VoxDen, Mute microphone, Turn the sound off, Away, Quit" width="236">
 
 Under *Settings > General* closing or minimizing the window can hide it in the tray, so VoxDen
 stays connected without a window in the taskbar; the other VoxDen windows close then. *Quit* in
@@ -194,7 +194,7 @@ There is no account: on the first start the client makes a key, your identity, a
 know you by it, whatever your nickname is. Your groups and rights on every server belong to it.
 Nobody can restore it for you, so VoxDen reminds you to back it up until you have done so.
 
-<img src="images/identity.png" alt="Settings, Identity: the ID of the identity, and the buttons Back up, Restore and New identity" width="430">
+<img src="images/identity.png" alt="Settings, Identity: the ID of the identity, and the buttons Back up, Restore and New identity" width="456">
 
 - **Back up…** saves it as a file or copies it as one line of text (`VOXDEN-IDENTITY-…`) for
   your password manager. With a password the backup is encrypted, so whoever finds it cannot
@@ -215,7 +215,7 @@ At the start the client looks for a new version in the releases on GitHub and of
 while you are not connected. Updates are signed, and the client only accepts those signed
 with the project's key. If the new version does not start, the old one comes back.
 
-<img src="images/update.png" alt="A client of version 0.8.2 offers VoxDen 0.8.3 with Update and restart or Later" width="820">
+<img src="images/update.png" alt="A client of version 0.9.0 offers VoxDen 0.9.1 with Update and restart or Later" width="820">
 
 *Settings > General* turns the question at the start off, *Help > Look for a new version*
 asks by hand. The folder of the program has to be writable for you.

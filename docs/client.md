@@ -8,6 +8,7 @@
 - [Messages, pokes and away](#messages-pokes-and-away)
 - [Icons of groups](#icons-of-groups)
 - [Profile pictures and connection details](#profile-pictures-and-connection-details)
+- [Sounds](#sounds)
 - [Hotkeys](#hotkeys)
 - [Stream Deck](#stream-deck)
 - [Your identity](#your-identity)
@@ -17,8 +18,8 @@
 Server tree, details, events and messages are in one window, light or dark like the system
 (*View* or *Settings > General* to choose). Select a user or right-click them to change their
 volume. Mute, deafen, noise suppression and the choice of microphone and speakers are in the
-tool bar and in *Settings*. Sounds tell you about connecting, disconnecting, channel changes,
-messages and muting, and warn you when you talk while muted.
+tool bar and in *Settings*. [Sounds](#sounds) tell you about connecting, disconnecting, channel
+changes, messages and muting, and warn you when you talk while muted.
 
 Drag users onto a channel to move them, yourself included: Ctrl-click picks several, Shift-click
 all from the one clicked before. Drag a channel onto another one to put it inside, or onto the
@@ -173,6 +174,67 @@ on servers before 0.9).
 
 The IP address is only shown to those who have the right to see it, and your own to you. The
 version is what the other client says about itself.
+
+## Sounds
+
+Sounds tell you what happens without looking at the window. *Settings > Sounds* turns them on and
+off, sets their volume and chooses a **sound pack**: other sounds, or a voice that says what
+happened. ▶ plays each one, *own tone* marks what a pack lacks – there VoxDen plays its own.
+
+<img src="images/sounds.png" alt="Settings, Sounds: the list of sound packs with those of TeamSpeak 3, buttons to choose a folder and to open the own packs, and below every event with a button to play it" width="456">
+
+- **Packs for TeamSpeak 3:** if TeamSpeak 3 is installed on the same PC, its packs are in the
+  list. For others: a `.ts3_soundpack` is a ZIP file, so unpack it (rename it to `.zip` on Windows)
+  and take the folder with *Choose a folder…*. Texts that TeamSpeak reads aloud itself (`say`) do
+  not work in VoxDen. For users who connect or leave in *another* channel most packs have
+  nothing, so that stays a tone.
+- **Your own packs:** *My packs* opens the folder for them (`%APPDATA%\VoxDen\sounds`, Linux
+  `~/.config/VoxDen/sounds`). Each folder in it is a pack; *Look again* reads them anew.
+- VoxDen brings all sounds to the same loudness, so a pack is never painfully loud. A file may have
+  2 MB, and after 5 seconds it is cut off.
+- While one sound is playing, less important ones are left out, such as several users coming at
+  once. With a voice that happens more often than with short tones.
+
+VoxDen comes without sounds of TeamSpeak. Share only packs you have the rights to.
+
+### Make a pack
+
+Put sound files (`.wav`, `.ogg` or `.mp3`) with these names into a folder, as many of them as you
+like, for example `connected.wav` and `poked.ogg`:
+
+| File | Plays when |
+| --- | --- |
+| `connected` | You are connected |
+| `disconnected` | You disconnected |
+| `connection-lost` | Connection lost |
+| `error` | Connecting failed |
+| `user-connected` | Somebody connected |
+| `user-connected-here` | Somebody connected, into your channel; without it `user-connected` |
+| `user-disconnected` | Somebody disconnected |
+| `user-disconnected-here` | Somebody disconnected, from your channel; without it `user-disconnected` |
+| `kicked` | You were kicked from the server |
+| `kicked-from-channel` | You were kicked from the channel; without it `kicked` |
+| `switched` | You switched the channel |
+| `moved` | Somebody moved you; without it `switched` |
+| `joined` | Somebody came into your channel |
+| `left` | Somebody left your channel |
+| `message` | New message |
+| `poked` | Somebody poked you |
+| `microphone-muted` | Microphone muted |
+| `microphone-on` | Microphone on |
+| `speakers-muted` | Speakers muted |
+| `speakers-on` | Speakers on |
+| `talking-while-muted` | You talk while muted |
+| `talk-start` | Somebody starts talking |
+| `talk-end` | Somebody stops talking |
+
+A text file `pack.ini` next to them says what the list shows; without it, it is the name of the
+folder:
+
+```
+name = Bells
+author = Ann
+```
 
 ## Hotkeys
 

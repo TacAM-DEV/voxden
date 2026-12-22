@@ -22,6 +22,7 @@ mod profile;
 mod remote;
 mod scheme;
 mod settings;
+mod soundpack;
 mod sounds;
 mod theme;
 mod tray;

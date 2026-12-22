@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    path::PathBuf,
 };
 
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ pub struct Settings {
     /// Tones for what happens on the server and for muting.
     pub sounds: bool,
     pub sound_volume: f32,
+    /// The folder of the sound pack, `None` = VoxDen's own tones.
+    pub sound_pack: Option<PathBuf>,
     /// Clicks when somebody starts and stops talking.
     pub talk_clicks: bool,
     /// Identity to volume, without those at 100 %.
@@ -95,6 +98,7 @@ impl Default for Settings {
             check_updates: true,
             sounds: true,
             sound_volume: 1.0,
+            sound_pack: None,
             talk_clicks: false,
             volumes: BTreeMap::new(),
             user_volumes: BTreeMap::new(),

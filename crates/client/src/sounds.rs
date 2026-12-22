@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 use voxden_core::room::Room;
 use voxden_proto::{ServerMsg, SAMPLE_RATE};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Sound {
     /// You are connected to a server, also after a lost connection.
     Connected,
@@ -15,14 +15,21 @@ pub enum Sound {
     ConnectionLost,
     /// Connecting failed.
     Error,
-    /// Somebody else connected to the server, in whatever channel.
+    /// Somebody else connected to the server, in another channel.
     UserConnected,
-    /// Somebody else left the server, from whatever channel.
+    /// The same, in your channel.
+    UserConnectedHere,
+    /// Somebody else left the server, from another channel.
     UserDisconnected,
-    /// You were kicked out of the channel or from the server, or banned.
+    /// The same, from your channel.
+    UserDisconnectedHere,
+    /// You were kicked from the server or banned.
     Kicked,
-    /// You switched to another channel, or somebody moved you.
+    KickedFromChannel,
+    /// You switched to another channel.
     Switched,
+    /// Somebody else took you to another channel.
+    Moved,
     /// Somebody who was already on the server came into your channel.
     Joined,
     /// Somebody went from your channel to another one.
@@ -43,19 +50,166 @@ pub enum Sound {
 }
 
 impl Sound {
+    pub const ALL: [Self; 23] = [
+        Self::Connected,
+        Self::Disconnected,
+        Self::ConnectionLost,
+        Self::Error,
+        Self::UserConnected,
+        Self::UserConnectedHere,
+        Self::UserDisconnected,
+        Self::UserDisconnectedHere,
+        Self::Kicked,
+        Self::KickedFromChannel,
+        Self::Switched,
+        Self::Moved,
+        Self::Joined,
+        Self::Left,
+        Self::Message,
+        Self::Poked,
+        Self::MicrophoneMuted,
+        Self::MicrophoneOn,
+        Self::SpeakersMuted,
+        Self::SpeakersOn,
+        Self::TalkingWhileMuted,
+        Self::TalkStart,
+        Self::TalkEnd,
+    ];
+
+    /// What happened, for the settings.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Connected => "You are connected",
+            Self::Disconnected => "You disconnected",
+            Self::ConnectionLost => "Connection lost",
+            Self::Error => "Connecting failed",
+            Self::UserConnected => "Somebody connected",
+            Self::UserConnectedHere => "Somebody connected, into your channel",
+            Self::UserDisconnected => "Somebody disconnected",
+            Self::UserDisconnectedHere => "Somebody disconnected, from your channel",
+            Self::Kicked => "You were kicked from the server",
+            Self::KickedFromChannel => "You were kicked from the channel",
+            Self::Switched => "You switched the channel",
+            Self::Moved => "Somebody moved you",
+            Self::Joined => "Somebody came into your channel",
+            Self::Left => "Somebody left your channel",
+            Self::Message => "New message",
+            Self::Poked => "Somebody poked you",
+            Self::MicrophoneMuted => "Microphone muted",
+            Self::MicrophoneOn => "Microphone on",
+            Self::SpeakersMuted => "Speakers muted",
+            Self::SpeakersOn => "Speakers on",
+            Self::TalkingWhileMuted => "You talk while muted",
+            Self::TalkStart => "Somebody starts talking",
+            Self::TalkEnd => "Somebody stops talking",
+        }
+    }
+
+    /// Its file in a sound pack, without the ending. Do not change: packs use it.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Disconnected => "disconnected",
+            Self::ConnectionLost => "connection-lost",
+            Self::Error => "error",
+            Self::UserConnected => "user-connected",
+            Self::UserConnectedHere => "user-connected-here",
+            Self::UserDisconnected => "user-disconnected",
+            Self::UserDisconnectedHere => "user-disconnected-here",
+            Self::Kicked => "kicked",
+            Self::KickedFromChannel => "kicked-from-channel",
+            Self::Switched => "switched",
+            Self::Moved => "moved",
+            Self::Joined => "joined",
+            Self::Left => "left",
+            Self::Message => "message",
+            Self::Poked => "poked",
+            Self::MicrophoneMuted => "microphone-muted",
+            Self::MicrophoneOn => "microphone-on",
+            Self::SpeakersMuted => "speakers-muted",
+            Self::SpeakersOn => "speakers-on",
+            Self::TalkingWhileMuted => "talking-while-muted",
+            Self::TalkStart => "talk-start",
+            Self::TalkEnd => "talk-end",
+        }
+    }
+
+    /// The events in the `settings.ini` of a TeamSpeak 3 sound pack that mean the same, the
+    /// best one first.
+    pub fn ts3_events(self) -> &'static [&'static str] {
+        match self {
+            Self::Connected => &["CONNECTION_CONNECTED"],
+            Self::Disconnected => &["CONNECTION_DISCONNECTED"],
+            Self::ConnectionLost => &["CONNECTION_LOST_CONNECTION"],
+            Self::Error => &["SERVER_ERROR"],
+            Self::UserConnected => &["CLIENT_CONNECTION_CONNECTED_SERVER"],
+            Self::UserConnectedHere => &[
+                "CLIENT_CONNECTION_CONNECTED_CURRENT_CHANNEL",
+                "CLIENT_CONNECTION_CONNECTED_SERVER",
+            ],
+            Self::UserDisconnected => &["CLIENT_CONNECTION_DISCONNECTED_SERVER"],
+            Self::UserDisconnectedHere => &[
+                "CLIENT_CONNECTION_DISCONNECTED_CURRENT_CHANNEL",
+                "CLIENT_CONNECTION_DISCONNECTED_SERVER",
+            ],
+            Self::Kicked => &["YOU_WERE_KICKED_FROM_SERVER"],
+            Self::KickedFromChannel => &["YOU_WERE_KICKED_FROM_CHANNEL"],
+            Self::Switched => &["YOU_SWITCHED_CHANNEL"],
+            Self::Moved => &["YOU_WERE_MOVED_TO_DIFFERENT_CHANNEL"],
+            Self::Joined => &[
+                "CLIENT_SWITCHED_TO_CURRENT_CHANNEL_STAYS",
+                "CLIENT_SWITCHED_TO_CURRENT_CHANNEL_APPEARS",
+            ],
+            Self::Left => &[
+                "CLIENT_SWITCHED_FROM_CURRENT_CHANNEL_STAYS",
+                "CLIENT_SWITCHED_FROM_CURRENT_CHANNEL_DISAPPEARS",
+            ],
+            Self::Message => &[
+                "CHAT_RECEIVED_MESSAGE_CLIENT",
+                "CHAT_RECEIVED_MESSAGE_CHANNEL",
+            ],
+            Self::Poked => &["OTHER_RECEIVED_POKE"],
+            Self::MicrophoneMuted => &["SOUND_CAPTURE_MUTED"],
+            Self::MicrophoneOn => &["SOUND_CAPTURE_UNMUTED"],
+            Self::SpeakersMuted => &["SOUND_PLAYBACK_MUTED"],
+            Self::SpeakersOn => &["SOUND_PLAYBACK_UNMUTED"],
+            Self::TalkingWhileMuted => &["SPECIAL_TALKING_WHILE_MUTED"],
+            Self::TalkStart => &["SPECIAL_MIC_CLICK_OTHER_ON", "SPECIAL_MIC_CLICK_SELF_ON"],
+            Self::TalkEnd => &["SPECIAL_MIC_CLICK_OTHER_OFF", "SPECIAL_MIC_CLICK_SELF_OFF"],
+        }
+    }
+
+    /// A more general event, whose sound also fits if there is none for this one.
+    pub fn base(self) -> Self {
+        match self {
+            Self::UserConnectedHere => Self::UserConnected,
+            Self::UserDisconnectedHere => Self::UserDisconnected,
+            Self::KickedFromChannel => Self::Kicked,
+            Self::Moved => Self::Switched,
+            other => other,
+        }
+    }
+
     /// The sound for a message that is about to be applied to `room`.
     pub fn for_message(room: &Room, msg: &ServerMsg) -> Option<Self> {
         let mine = room.me()?.channel;
         let channel_of = |id| room.users.iter().find(|u| u.id == id).map(|u| u.channel);
         let (from, to) = match msg {
-            ServerMsg::UserMoved { id, kicked, .. } if *id == room.my_id => {
-                return Some(match kicked {
-                    Some(_) => Self::Kicked,
-                    None => Self::Switched,
+            ServerMsg::UserMoved { id, kicked, by, .. } if *id == room.my_id => {
+                return Some(match (kicked, by) {
+                    (Some(_), _) => Self::KickedFromChannel,
+                    (None, Some(_)) => Self::Moved,
+                    (None, None) => Self::Switched,
                 })
             }
             ServerMsg::UserMoved { id, channel, .. } => (channel_of(*id), Some(*channel)),
+            ServerMsg::UserJoined(user) if user.channel == mine => {
+                return Some(Self::UserConnectedHere)
+            }
             ServerMsg::UserJoined(_) => return Some(Self::UserConnected),
+            ServerMsg::UserLeft { id, .. } if channel_of(*id) == Some(mine) => {
+                return Some(Self::UserDisconnectedHere)
+            }
             ServerMsg::UserLeft { .. } => return Some(Self::UserDisconnected),
             _ => return None,
         };
@@ -70,7 +224,7 @@ impl Sound {
     /// The others are skipped then, so that many changes at once do not pile up.
     pub fn is_urgent(self) -> bool {
         !matches!(
-            self,
+            self.base(),
             Self::UserConnected
                 | Self::UserDisconnected
                 | Self::Switched
@@ -84,7 +238,7 @@ impl Sound {
 
     /// 48 kHz mono samples.
     pub fn samples(self) -> Vec<f32> {
-        let notes: &[f32] = match self {
+        let notes: &[f32] = match self.base() {
             Self::Connected => &[220.0, 293.7, 440.0],
             Self::Disconnected => &[440.0, 293.7, 220.0],
             Self::ConnectionLost => &[293.7, 207.7, 146.8],
@@ -104,6 +258,11 @@ impl Sound {
             Self::TalkingWhileMuted => &[440.0, 440.0, 440.0],
             Self::TalkStart => &[440.0],
             Self::TalkEnd => &[329.6],
+            // These are never a base.
+            Self::UserConnectedHere
+            | Self::UserDisconnectedHere
+            | Self::KickedFromChannel
+            | Self::Moved => &[],
         };
         const NOTE_SECONDS: f32 = 0.09;
         const LOUDNESS: f32 = 0.08;
@@ -164,48 +323,37 @@ mod tests {
             by: Some("2".into()),
             kicked: Some(String::new()),
         };
-        assert_eq!(sound(kicked), Some(Sound::Kicked));
+        assert_eq!(sound(kicked), Some(Sound::KickedFromChannel));
         assert_eq!(sound(moved(2, 20)), Some(Sound::Left));
         assert_eq!(sound(moved(3, 10)), Some(Sound::Joined));
         assert_eq!(sound(moved(3, 30)), None);
-        for channel in [10, 20] {
+        let by_somebody = ServerMsg::UserMoved {
+            id: 1,
+            channel: 20,
+            by: Some("2".into()),
+            kicked: None,
+        };
+        assert_eq!(sound(by_somebody), Some(Sound::Moved));
+        for (channel, want) in [(10, Sound::UserConnectedHere), (20, Sound::UserConnected)] {
             let connected = ServerMsg::UserJoined(user(4, channel));
-            assert_eq!(sound(connected), Some(Sound::UserConnected));
+            assert_eq!(sound(connected), Some(want));
         }
-        for id in [2, 3] {
+        for (id, want) in [
+            (2, Sound::UserDisconnectedHere),
+            (3, Sound::UserDisconnected),
+        ] {
             let left = ServerMsg::UserLeft {
                 id,
                 why: LeftWhy::Left,
             };
-            assert_eq!(sound(left), Some(Sound::UserDisconnected));
+            assert_eq!(sound(left), Some(want));
         }
     }
 
     #[test]
     fn short_quiet_and_without_clicks() {
-        use Sound::*;
-        let all = [
-            Connected,
-            Disconnected,
-            ConnectionLost,
-            Error,
-            Kicked,
-            UserConnected,
-            UserDisconnected,
-            Switched,
-            Joined,
-            Left,
-            Message,
-            Poked,
-            MicrophoneMuted,
-            MicrophoneOn,
-            SpeakersMuted,
-            SpeakersOn,
-            TalkingWhileMuted,
-            TalkStart,
-            TalkEnd,
-        ];
-        for (i, sound) in all.into_iter().enumerate() {
+        let all: Vec<Sound> = Sound::ALL.into_iter().filter(|s| s.base() == *s).collect();
+        for (i, sound) in all.iter().copied().enumerate() {
             let samples = sound.samples();
             let same = |other: &Sound| other.samples() == samples;
             assert!(!all[i + 1..].iter().any(same), "{sound:?} is not unique");

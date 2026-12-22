@@ -2,8 +2,15 @@
 
 ## Unreleased
 
-The links need the new client, the changes of the API the new server.
+The links and the sound packs need the new client, the changes of the API the new server.
 
+- **Sound packs** (#2): choose other sounds or a voice under *Settings > Sounds*, and listen to each
+  one there. A pack is a folder with one WAV, OGG or MP3 file per event; packs made for
+  TeamSpeak 3 work as well, and those of a TeamSpeak 3 on the same PC are in the list already.
+  VoxDen brings all sounds to the same loudness and plays its own tone for what a pack lacks.
+  [How to use and make them](docs/client.md#sounds)
+- **Moved or kicked from the channel** can sound different from switching it yourself and from a
+  kick from the server, if the sound pack tells them apart. VoxDen's own tones stay the same.
 - **The API is better protected:** whoever keeps sending wrong tokens is slowed down by address,
   while a valid token always gets through. With `api_allow` in `voxden-server.toml` only the
   addresses you name may use it. [How it works](docs/api.md#only-for-certain-addresses)

@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
-    path::Path,
-    sync::{atomic::Ordering::Relaxed, Arc},
+    path::{Path, PathBuf},
+    sync::{atomic::Ordering::Relaxed, Arc, Mutex},
     time::Duration,
 };
 
@@ -35,6 +35,7 @@ use crate::{
     profile::{self, Profiles},
     remote, scheme,
     settings::{server_key, Appearance, Bookmark, Settings, TalkMode},
+    soundpack::{self, Loaded},
     sounds::Sound,
     theme::{self, bold, palette},
     tray::Tray,
@@ -71,6 +72,7 @@ impl Clicks {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     General,
+    Sounds,
     Voice,
     Hotkeys,
     Identity,
@@ -135,6 +137,11 @@ pub struct App {
     licenses: crate::licenses::Licenses,
     inputs: Vec<String>,
     outputs: Vec<String>,
+    /// The sound packs on this PC, read when the settings open.
+    sound_packs: Vec<soundpack::Info>,
+    /// The folder the user is choosing in a dialog of the system.
+    sound_folder: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    sound_error: Option<String>,
 }
 
 /// Where the source code, the documentation and the issues are.
@@ -179,6 +186,7 @@ impl App {
         }
         let shared = Shared::new(settings.clone());
         *shared.link.lock().unwrap() = link;
+        shared.use_sound_pack(settings.sound_pack.clone(), ctx);
         audio::spawn(shared.clone())?;
         hotkey::spawn(shared.clone(), ctx.clone())?;
         if let Err(e) = remote::spawn(shared.clone(), ctx.clone()) {
@@ -233,6 +241,9 @@ impl App {
             licenses: Default::default(),
             inputs: Vec::new(),
             outputs: Vec::new(),
+            sound_packs: Vec::new(),
+            sound_folder: Arc::default(),
+            sound_error: None,
         })
     }
 
@@ -268,6 +279,8 @@ impl App {
         self.outputs = audio::device_names(Direction::Output);
         self.link_opens = scheme::opens();
         self.link_error = None;
+        self.sound_packs = soundpack::find();
+        self.sound_error = None;
     }
 
     fn join(&self, channel: ChannelId) {
@@ -1660,6 +1673,7 @@ impl App {
         ui.horizontal(|ui| {
             let tab = &mut self.settings_tab;
             ui.selectable_value(tab, SettingsTab::General, "General");
+            ui.selectable_value(tab, SettingsTab::Sounds, "Sounds");
             ui.selectable_value(tab, SettingsTab::Voice, "Voice");
             ui.selectable_value(tab, SettingsTab::Hotkeys, "Hotkeys");
             ui.selectable_value(tab, SettingsTab::Identity, "Identity");
@@ -1669,16 +1683,6 @@ impl App {
             SettingsTab::General => {
                 ui.label("Appearance");
                 self.appearance_choice(ui);
-                ui.separator();
-                let text = "Sounds for connections, channel changes and muting";
-                ui.checkbox(&mut self.settings.sounds, text);
-                let text = "Click when you or others start and stop talking";
-                ui.checkbox(&mut self.settings.talk_clicks, text);
-                let volume = &mut self.settings.sound_volume;
-                let response = ui.horizontal(|ui| {
-                    setting_label(ui, "Volume");
-                    volume_slider(ui, volume)
-                });
                 ui.separator();
                 let tray = self.tray.shown();
                 ui.add_enabled_ui(tray, |ui| {
@@ -1701,13 +1705,8 @@ impl App {
                 self.link_setting(ui);
                 ui.separator();
                 self.blocked_list(ui);
-                // Let the user hear the choice.
-                if response.inner.drag_stopped() || response.inner.lost_focus() {
-                    let settings = self.settings.clone();
-                    *self.shared.settings.lock().unwrap() = settings;
-                    self.shared.play(Sound::Switched);
-                }
             }
+            SettingsTab::Sounds => self.sound_settings(ui),
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),
             SettingsTab::Identity => self.identity_settings(ui),
@@ -1755,6 +1754,136 @@ impl App {
             });
         if let Some(uid) = unblock {
             self.settings.blocked.remove(&uid);
+        }
+    }
+
+    fn sound_settings(&mut self, ui: &mut egui::Ui) {
+        let colors = palette(ui);
+        let text = "Sounds for connections, channel changes and muting";
+        ui.checkbox(&mut self.settings.sounds, text);
+        let text = "Click when you or others start and stop talking";
+        ui.checkbox(&mut self.settings.talk_clicks, text);
+        let volume = &mut self.settings.sound_volume;
+        let slider = ui.horizontal(|ui| {
+            setting_label(ui, "Volume");
+            volume_slider(ui, volume)
+        });
+        // Let the user hear the choice.
+        let mut preview =
+            (slider.inner.drag_stopped() || slider.inner.lost_focus()).then_some(Sound::Switched);
+        ui.separator();
+
+        ui.label("Sound pack");
+        let mut chosen = self.settings.sound_pack.clone();
+        egui::ScrollArea::vertical()
+            .id_salt("packs")
+            .max_height(130.0)
+            .show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                ui.radio_value(&mut chosen, None, format!("{APP_NAME}'s own tones"));
+                for pack in &self.sound_packs {
+                    let mut text = pack.name.clone();
+                    if !pack.author.is_empty() {
+                        text += &format!("  –  {}", pack.author);
+                    }
+                    let folder = Some(pack.folder.clone());
+                    let radio = ui.radio_value(&mut chosen, folder, text);
+                    let kind = if pack.for_ts3 {
+                        "For TeamSpeak 3\n"
+                    } else {
+                        ""
+                    };
+                    radio.on_hover_text(format!("{kind}{}", pack.folder.display()));
+                }
+                // Chosen by hand, or gone.
+                if let Some(folder) = &self.settings.sound_pack {
+                    if !self.sound_packs.iter().any(|p| p.folder == *folder) {
+                        let name = folder.file_name().unwrap_or_default();
+                        let name = name.to_string_lossy().into_owned();
+                        let radio = ui.radio_value(&mut chosen, Some(folder.clone()), name);
+                        radio.on_hover_text(folder.display().to_string());
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            let hint = "The folder of a pack for VoxDen or for TeamSpeak 3";
+            if ui.button("Choose a folder…").on_hover_text(hint).clicked() {
+                let (answer, ctx) = (self.sound_folder.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let folder = crate::files::open_folder("The folder of a sound pack");
+                    if let Some(result) = folder.map_err(|e| format!("{e:#}")).transpose() {
+                        *answer.lock().unwrap() = Some(result);
+                        ctx.request_repaint();
+                    }
+                });
+            }
+            let hint = "Packs in here are in the list above";
+            if ui.button("My packs").on_hover_text(hint).clicked() {
+                let folder = soundpack::folder();
+                let opened = std::fs::create_dir_all(&folder).and_then(|()| open_folder(&folder));
+                self.sound_error = opened.err().map(|e| e.to_string());
+            }
+            if ui.button("Look again").clicked() {
+                self.sound_packs = soundpack::find();
+                self.shared.use_sound_pack(chosen.clone(), ui.ctx());
+            }
+        });
+        match self.sound_folder.lock().unwrap().take() {
+            Some(Ok(folder)) => match soundpack::info(&folder) {
+                Ok(pack) => {
+                    self.sound_error = None;
+                    chosen = Some(pack.folder.clone());
+                    if !self.sound_packs.contains(&pack) {
+                        self.sound_packs.push(pack);
+                    }
+                }
+                Err(e) => self.sound_error = Some(format!("{e:#}")),
+            },
+            Some(Err(e)) => self.sound_error = Some(e),
+            None => {}
+        }
+        if chosen != self.settings.sound_pack {
+            self.settings.sound_pack = chosen.clone();
+            self.shared.use_sound_pack(chosen, ui.ctx());
+            self.sound_error = None;
+        }
+        if let Some(error) = &self.sound_error {
+            ui.colored_label(colors.error, error);
+        }
+        let loaded = self.shared.sound_pack();
+        match &loaded {
+            Loaded::Own => {}
+            Loaded::Loading => {
+                ui.label("Reading the sounds…");
+            }
+            Loaded::Failed(e) => {
+                let text = format!("This pack does not work, {APP_NAME}'s own tones play: {e}");
+                ui.colored_label(colors.error, text);
+            }
+            Loaded::Pack(pack) if !pack.problems.is_empty() => {
+                let text = format!("Not usable: {}", pack.problems.join(", "));
+                ui.colored_label(colors.warning, text);
+            }
+            Loaded::Pack(_) => {}
+        }
+        ui.separator();
+        egui::Grid::new("sounds").num_columns(3).show(ui, |ui| {
+            for sound in Sound::ALL {
+                if ui.small_button("▶").on_hover_text("Play").clicked() {
+                    preview = Some(sound);
+                }
+                ui.label(sound.title());
+                if let Loaded::Pack(pack) = &loaded {
+                    if pack.samples(sound).is_none() {
+                        ui.label(RichText::new("own tone").color(colors.dim));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+        if let Some(sound) = preview {
+            *self.shared.settings.lock().unwrap() = self.settings.clone();
+            self.shared.preview(sound);
         }
     }
 

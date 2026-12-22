@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         Arc, Mutex,
@@ -22,6 +23,7 @@ use crate::{
     chat::{Chats, LogKind},
     profile::Inbox,
     settings::{Settings, TalkMode},
+    soundpack::{self, Loaded},
     sounds::Sound,
 };
 
@@ -79,6 +81,8 @@ pub struct Shared {
     /// `Some` = away, with a reason or without.
     pub away: Mutex<Option<String>>,
     pub mixer: Mutex<Mixer>,
+    /// The chosen folder with sounds, and what became of it.
+    sound_pack: Mutex<(Option<PathBuf>, Loaded)>,
     /// What the audio threads use; the window replaces it on every change.
     pub settings: Mutex<Settings>,
     pub muted: AtomicBool,
@@ -122,6 +126,7 @@ impl Shared {
             link: Mutex::default(),
             away: Mutex::default(),
             mixer: Mutex::default(),
+            sound_pack: Mutex::default(),
             settings: Mutex::new(settings),
             muted: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
@@ -283,6 +288,56 @@ impl Shared {
         }
     }
 
+    /// Reads the sound pack in `folder` in the background; `None` = the own tones.
+    pub fn use_sound_pack(self: &Arc<Self>, folder: Option<PathBuf>, ctx: &egui::Context) {
+        let mut pack = self.sound_pack.lock().unwrap();
+        let Some(path) = folder.clone() else {
+            *pack = (None, Loaded::Own);
+            return;
+        };
+        *pack = (folder.clone(), Loaded::Loading);
+        drop(pack);
+        let (shared, ctx) = (self.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            // The files come from anywhere: a decoder that panics must not matter.
+            let result = std::thread::spawn(move || soundpack::load(&path)).join();
+            let loaded = match result {
+                Ok(Ok(pack)) => Loaded::Pack(Arc::new(pack)),
+                Ok(Err(e)) => Loaded::Failed(format!("{e:#}")),
+                Err(_) => Loaded::Failed("one of its files is broken".into()),
+            };
+            let mut pack = shared.sound_pack.lock().unwrap();
+            // The user may have chosen another one in the meantime.
+            if pack.0 == folder {
+                pack.1 = loaded;
+            }
+            drop(pack);
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn sound_pack(&self) -> Loaded {
+        self.sound_pack.lock().unwrap().1.clone()
+    }
+
+    /// Plays it now, whatever is switched off, for the settings.
+    pub fn preview(&self, sound: Sound) {
+        let volume = self.settings.lock().unwrap().sound_volume;
+        self.play_at(sound, volume, true);
+    }
+
+    fn play_at(&self, sound: Sound, volume: f32, urgent: bool) {
+        let mut samples = match self.sound_pack() {
+            Loaded::Pack(pack) => pack.samples(sound).map(<[f32]>::to_vec),
+            _ => None,
+        }
+        .unwrap_or_else(|| sound.samples());
+        for s in &mut samples {
+            *s *= volume;
+        }
+        self.mixer.lock().unwrap().play(samples, urgent);
+    }
+
     pub fn play(&self, sound: Sound) {
         let (wanted, volume) = {
             let settings = self.settings.lock().unwrap();
@@ -295,8 +350,7 @@ impl Shared {
         // With muted speakers only the answer to muting them can be heard.
         let audible = sound == Sound::SpeakersMuted || !self.deafened.load(Relaxed);
         if wanted && audible {
-            let samples = sound.samples().iter().map(|s| s * volume).collect();
-            self.mixer.lock().unwrap().play(samples, sound.is_urgent());
+            self.play_at(sound, volume, sound.is_urgent());
         }
     }
 

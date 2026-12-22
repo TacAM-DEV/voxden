@@ -36,6 +36,51 @@ pub fn open(title: &str, filter: Filter) -> Result<Option<PathBuf>> {
     dialog(title, filter, None)
 }
 
+/// Asks for a folder. `None` = cancelled.
+#[cfg(windows)]
+pub fn open_folder(title: &str) -> Result<Option<PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{
+            SHBrowseForFolderW, SHGetPathFromIDListW, BIF_NONEWFOLDERBUTTON, BIF_RETURNONLYFSDIRS,
+            BROWSEINFOW,
+        },
+    };
+    let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    let mut name = [0u16; 260];
+    // SAFETY: all fields may be zero.
+    let mut dialog: BROWSEINFOW = unsafe { std::mem::zeroed() };
+    dialog.hwndOwner = OWNER.load(Relaxed) as _;
+    dialog.lpszTitle = title.as_ptr();
+    dialog.pszDisplayName = name.as_mut_ptr();
+    dialog.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NONEWFOLDERBUTTON;
+    let mut path = [0u16; 260];
+    // SAFETY: both buffers have the 260 characters the calls ask for and live long enough; the
+    // list is freed once, and only if there is one.
+    let found = unsafe {
+        let list = SHBrowseForFolderW(&dialog);
+        if list.is_null() {
+            return Ok(None);
+        }
+        let found = SHGetPathFromIDListW(list, path.as_mut_ptr()) != 0;
+        CoTaskMemFree(list as _);
+        found
+    };
+    anyhow::ensure!(found, "this is not a folder on a drive");
+    let end = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+    Ok(Some(std::ffi::OsString::from_wide(&path[..end]).into()))
+}
+
+/// Asks for a folder. `None` = cancelled.
+#[cfg(not(windows))]
+pub fn open_folder(title: &str) -> Result<Option<PathBuf>> {
+    let title = format!("--title={title}");
+    let zenity = vec!["--file-selection", "--directory", &title];
+    let kdialog = vec!["--getexistingdirectory", "."];
+    ask(&[("zenity", zenity), ("kdialog", kdialog)])
+}
+
 /// Asks where to save, starting with `name`. `None` = cancelled.
 pub fn save(title: &str, filter: Filter, name: &str) -> Result<Option<PathBuf>> {
     dialog(title, filter, Some(name))
@@ -118,12 +163,18 @@ fn dialog(title: &str, (kind, endings): Filter, save: Option<&str>) -> Result<Op
         None => kdialog.extend(["--getopenfilename".into(), ".".into()]),
     }
     kdialog.push(pattern);
-    for (program, arguments) in [("zenity", zenity), ("kdialog", kdialog)] {
+    ask(&[("zenity", zenity), ("kdialog", kdialog)])
+}
+
+/// Takes the first of the programs that is there.
+#[cfg(not(windows))]
+fn ask<S: AsRef<std::ffi::OsStr>>(programs: &[(&str, Vec<S>)]) -> Result<Option<PathBuf>> {
+    for (program, arguments) in programs {
         if let Ok(answer) = std::process::Command::new(program).args(arguments).output() {
             let path = String::from_utf8_lossy(&answer.stdout);
             let path = path.trim_end_matches('\n');
             return Ok((!path.is_empty()).then(|| path.into()));
         }
     }
-    anyhow::bail!("install zenity or kdialog to choose a file, or drop it onto this window")
+    anyhow::bail!("install zenity or kdialog for this, or drop the file onto this window")
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Your TeamSpeak hotkeys** (#3): the setup for Windows takes over those for push to talk, muting
+  the microphone or the speakers and the next channel, from TeamSpeak 3 or, if there is only that
+  one, from TeamSpeak 6. As before only into a VoxDen without settings.
+  [What it takes](docs/client.md#install)
+
 ## 0.11.1 – 2026-12-22
 
 Protocol 10. Works with servers and clients of 0.2 to 0.11. The sounds and hints need the new

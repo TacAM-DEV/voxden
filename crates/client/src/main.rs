@@ -28,6 +28,7 @@ mod speech;
 mod theme;
 mod tray;
 mod ts3;
+mod ts3_hotkeys;
 mod update;
 mod window;
 

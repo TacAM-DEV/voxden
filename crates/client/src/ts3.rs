@@ -10,7 +10,7 @@ use voxden_remote::config_dir;
 use crate::{
     audio::{device_names, Direction},
     settings::{Settings, TalkMode},
-    soundpack,
+    soundpack, ts3_hotkeys,
 };
 
 /// The pack TeamSpeak 3 calls "Sounds deactivated".
@@ -31,6 +31,7 @@ pub struct Ts3Settings {
     pub sounds_off: bool,
     /// The folder name of the sound pack.
     pub sound_pack: Option<String>,
+    pub hotkeys: ts3_hotkeys::Found,
 }
 
 /// Where TeamSpeak 3 keeps its settings.
@@ -41,6 +42,15 @@ pub fn ts3_database() -> Option<PathBuf> {
         PathBuf::from(std::env::var_os("HOME")?).join(".ts3client")
     }
     .join("settings.db");
+    path.is_file().then_some(path)
+}
+
+/// Where TeamSpeak 6 keeps its settings, of which VoxDen reads the hotkeys.
+fn ts6_database() -> Option<PathBuf> {
+    // Elsewhere the keys have other codes.
+    let base = std::env::var_os("APPDATA").filter(|_| cfg!(windows))?;
+    let folder = PathBuf::from(base).join("TeamSpeak").join("Default");
+    let path = folder.join("settings.db");
     path.is_file().then_some(path)
 }
 
@@ -98,6 +108,8 @@ pub fn read(path: &Path) -> Result<Ts3Settings> {
     }
     found.sound_pack = value("Notifications", "SoundPack");
     found.sounds_off = found.sound_pack.as_deref() == Some(NO_SOUNDS);
+    let profile = value("Application", "HotkeyProfile");
+    found.hotkeys = ts3_hotkeys::read(&db, profile.as_deref());
     Ok(found)
 }
 
@@ -227,23 +239,37 @@ fn take_over() -> Result<String> {
     if config_dir().join("settings.json").exists() {
         return Ok("VoxDen has settings already; they stay as they are.\n".into());
     }
-    let path = ts3_database().context("no TeamSpeak 3 settings found")?;
+    let ts3 = ts3_database();
+    let version = if ts3.is_some() { 3 } else { 6 };
+    let path = ts3.or_else(ts6_database);
+    let path = path.context("no TeamSpeak settings found")?;
     let found = read(&path).with_context(|| format!("cannot read {}", path.display()))?;
     let mut settings = Settings::default();
     let inputs = device_names(Direction::Input);
     let outputs = device_names(Direction::Output);
     let mut taken = apply(&found, &mut settings, &inputs, &outputs);
+    // The codes of the keys are those of Windows only there.
+    if cfg!(windows) {
+        taken.extend(ts3_hotkeys::apply(&found.hotkeys, &mut settings));
+    }
     settings.decide_sound_pack(take_sound_packs);
     let pack = settings.sound_pack.as_deref();
     if let Some(pack) = pack.and_then(|p| soundpack::info(p).ok()) {
         taken.push(format!("sound pack: {}", pack.name));
     }
     settings.save()?;
-    let mut text = format!("Taken over from TeamSpeak 3 ({}):\n", path.display());
+    let mut text = format!(
+        "Taken over from TeamSpeak {version} ({}):\n",
+        path.display()
+    );
     for line in &taken {
         text += &format!("- {line}\n");
     }
-    text += "Hotkeys, bookmarks and identities are not taken over.\n";
+    text += if cfg!(windows) {
+        "Bookmarks and identities are not taken over.\n"
+    } else {
+        "Hotkeys, bookmarks and identities are not taken over.\n"
+    };
     Ok(text)
 }
 
@@ -306,6 +332,7 @@ mod tests {
                 sounds_db: Some(-17.0),
                 sounds_off: false,
                 sound_pack: Some("default_speech".into()),
+                hotkeys: Default::default(),
             }
         );
     }
@@ -352,6 +379,13 @@ mod tests {
         assert!(!settings.noise_suppression);
         assert!(!settings.sounds);
         assert_eq!(settings.nick, "");
+    }
+
+    #[test]
+    fn finds_the_hotkeys_of_the_active_profile() {
+        let file = database(&[("Application", "HotkeyProfile", "mine")]);
+        ts3_hotkeys::tests::insert(&Connection::open(file.path()).unwrap());
+        assert_eq!(read(file.path()).unwrap().hotkeys.hotkeys.len(), 5);
     }
 
     #[test]

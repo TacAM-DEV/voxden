@@ -145,7 +145,7 @@ Section "Desktop shortcut" SecDesktop
   CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\voxden.exe"
 SectionEnd
 
-Section "Take over TeamSpeak 3 settings" SecTs3
+Section "Take over TeamSpeak settings" SecTs3
   ; Only fills settings that VoxDen does not have yet; never changes TeamSpeak.
   ${If} $AllUsers == 2
     Return
@@ -154,12 +154,12 @@ Section "Take over TeamSpeak 3 settings" SecTs3
     ; This setup runs as an administrator, who may be somebody else: VoxDen does it for
     ; each user at their first start.
     FileOpen $1 "$INSTDIR\take-over-ts3" w
-    FileWrite $1 "VoxDen takes over the TeamSpeak 3 settings of each user at their first start.$\r$\n"
+    FileWrite $1 "VoxDen takes over the TeamSpeak settings of each user at their first start.$\r$\n"
     FileClose $1
-    DetailPrint "Each user gets their TeamSpeak 3 settings at the first start of ${APP}."
+    DetailPrint "Each user gets their TeamSpeak settings at the first start of ${APP}."
     Return
   ${EndIf}
-  DetailPrint "Taking over the settings of TeamSpeak 3..."
+  DetailPrint "Taking over the settings of TeamSpeak..."
   ExecWait '"$INSTDIR\voxden.exe" --take-over-ts3' $0
   ${If} ${FileExists} "$APPDATA\${APP}\ts3-settings.txt"
     FileOpen $1 "$APPDATA\${APP}\ts3-settings.txt" r
@@ -183,7 +183,7 @@ SectionEnd
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "The ${APP} program."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A shortcut on the desktop."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecTs3} "Nickname, microphone, speakers, push to talk or voice activation, noise suppression and volumes from TeamSpeak 3. Only if ${APP} has no settings yet; TeamSpeak stays as it is."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecTs3} "Nickname, microphone, speakers, push to talk or voice activation, noise suppression, volumes and hotkeys from TeamSpeak 3, or the hotkeys from TeamSpeak 6. Only if ${APP} has no settings yet; TeamSpeak stays as it is."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Function .onInit
@@ -194,8 +194,9 @@ Function .onInit
   ClearErrors
   ${GetOptions} $R0 "/ALLUSERS" $R1
   ${If} ${Errors}
-    ; Without TeamSpeak 3 there is nothing to take over. For everyone it is up to each user.
+    ; Without TeamSpeak there is nothing to take over. For everyone it is up to each user.
     ${IfNot} ${FileExists} "$APPDATA\TS3Client\settings.db"
+    ${AndIfNot} ${FileExists} "$APPDATA\TeamSpeak\Default\settings.db"
       !insertmacro UnselectSection ${SecTs3}
       !insertmacro SetSectionFlag ${SecTs3} ${SF_RO}
     ${EndIf}
@@ -328,6 +329,7 @@ Function ModeLeave
       StrCpy $0 "$LOCALAPPDATA\Programs\${APP}"
     ${EndIf}
     ${IfNot} ${FileExists} "$APPDATA\TS3Client\settings.db"
+    ${AndIfNot} ${FileExists} "$APPDATA\TeamSpeak\Default\settings.db"
       !insertmacro UnselectSection ${SecTs3}
       !insertmacro SetSectionFlag ${SecTs3} ${SF_RO}
     ${EndIf}

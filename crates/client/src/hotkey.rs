@@ -110,7 +110,7 @@ impl Recorder {
 }
 
 /// In a combination it does not matter which of the two Shift, Ctrl or Alt keys is used.
-fn simplify(mut keys: BTreeSet<u16>) -> BTreeSet<u16> {
+pub fn simplify(mut keys: BTreeSet<u16>) -> BTreeSet<u16> {
     // Windows reports AltGr as left Ctrl and right Alt.
     if keys.contains(&RIGHT_ALT) {
         keys.remove(&LEFT_CTRL);

@@ -52,13 +52,18 @@ setup closes it first. Remove it under *Settings > Apps*; your settings and iden
 `%APPDATA%\VoxDen`. Windows warns because the installer is not signed: *More
 info*, then *Run anyway*. Without installer: `voxden-…-windows.exe` runs from any folder.
 
-**Take over TeamSpeak 3 settings** is on in the installer when TeamSpeak 3 is installed: your
-nickname, microphone, speakers, push to talk or voice activation, noise suppression, volumes and
-the sound pack.
+**Take over TeamSpeak settings** is on in the installer when TeamSpeak is installed: from
+TeamSpeak 3 your nickname, microphone, speakers, push to talk or voice activation, noise
+suppression, volumes, the sound pack and hotkeys; with only TeamSpeak 6 on the PC, its hotkeys.
 It only fills a VoxDen that has no settings yet and never changes TeamSpeak. Installed for
-everyone, VoxDen takes over the settings of each user at their own first start. Hotkeys, TeamSpeak bookmarks,
+everyone, VoxDen takes over the settings of each user at their own first start. TeamSpeak bookmarks,
 identities and the level of the voice activation are not taken over. What it took is in
 `%APPDATA%\VoxDen\ts3-settings.txt`; `voxden --take-over-ts3` does the same by hand.
+
+The **hotkeys** it takes are those for push to talk, muting the microphone, muting the speakers and
+the next channel, from the profile in use and only on Windows. VoxDen has one hotkey per action:
+with several it takes the first one that acts when the key goes down. Mouse buttons 4 and 5 work,
+other buttons and gamepads are left out. All others you choose under [Hotkeys](#hotkeys).
 
 **Linux:** `VoxDen-…-x86_64.AppImage` is one file that runs on most desktops (glibc 2.35 or
 newer: Ubuntu 22.04, Debian 12, Fedora, Arch and newer): make it executable (`chmod +x`, or

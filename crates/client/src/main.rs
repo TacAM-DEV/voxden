@@ -45,7 +45,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if first.as_deref() == Some("--take-over-ts3") {
-        return ts3::run();
+        let parts = std::env::args().nth(2).unwrap_or_default();
+        return ts3::run(&parts);
     }
     // Everything behind the link is ignored: a link must not be able to add options.
     let link = first.filter(|a| link::is_link(a));

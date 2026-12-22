@@ -182,8 +182,9 @@ pub fn read(db: &Connection, active: Option<&str>) -> Found {
     profiles.swap_remove(index.unwrap_or(0)).1
 }
 
-/// Puts them into the settings, one per action. Returns what it did, for the log.
-pub fn apply(found: &Found, settings: &mut Settings) -> Vec<String> {
+/// Puts them into the settings, one per action. Returns those, for the report, and how many
+/// were left out.
+pub fn apply(found: &Found, settings: &mut Settings) -> (Vec<String>, usize) {
     let mut log = Vec::new();
     let mut taken: Vec<&Hotkey> = Vec::new();
     let mut others = found.others;
@@ -194,7 +195,7 @@ pub fn apply(found: &Found, settings: &mut Settings) -> Vec<String> {
         }
         settings.set_keys(hotkey.action.clone(), hotkey.keys.clone());
         let action = actions::name(&hotkey.action);
-        log.push(format!("hotkey: {action} = {}", names(&hotkey.keys)));
+        log.push(format!("{action} = {}", names(&hotkey.keys)));
         taken.push(hotkey);
     }
     // The key VoxDen starts with must not do two things at once.
@@ -203,12 +204,7 @@ pub fn apply(found: &Found, settings: &mut Settings) -> Vec<String> {
     if used && !taken.iter().any(|h| h.action == Action::Talk) {
         settings.set_keys(Action::Talk, BTreeSet::new());
     }
-    if others > 0 {
-        log.push(format!(
-            "not taken over: {others} more hotkeys (VoxDen has one per action, and not all actions)"
-        ));
-    }
-    log
+    (log, others)
 }
 
 #[cfg(test)]
@@ -313,7 +309,7 @@ pub mod tests {
         let found = read(&db, Some("mine"));
         assert_eq!(found.others, 2);
         let mut settings = Settings::default();
-        let log = apply(&found, &mut settings);
+        let (log, others) = apply(&found, &mut settings);
         assert_eq!(keys(&settings, Action::Talk), [6]);
         // The one that acts when the key goes down.
         assert_eq!(
@@ -322,9 +318,8 @@ pub mod tests {
         );
         assert_eq!(keys(&settings, Action::ToggleSpeakers), [220]);
         assert_eq!(keys(&settings, Action::NextChannel), [CTRL, 121]);
-        assert_eq!(log.len(), 5);
-        assert!(log.contains(&"hotkey: Mute microphone = Ctrl + Shift + F9".to_string()));
-        assert!(log[4].contains("3 more"), "{}", log[4]);
+        assert_eq!((log.len(), others), (4, 3));
+        assert!(log.contains(&"Mute microphone = Ctrl + Shift + F9".to_string()));
     }
 
     #[test]

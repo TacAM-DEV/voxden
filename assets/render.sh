@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Renders logo.png, logo.ico and the Stream Deck icon from logo.svg, and the tray icons from
-# tray/*.svg. Run it after changing one of them.
+# Renders logo.png, logo.ico and the Stream Deck icon from logo.svg, the tray icons from
+# tray/*.svg and the picture of the Windows setup from setup-side.svg. Run it after changing one of them.
 set -euo pipefail
 cd "$(dirname "$0")"
 docker run --rm -v "$PWD:/assets" -v "$PWD/../streamdeck/images:/streamdeck" -w /assets alpine:3 sh -euc "
@@ -11,4 +11,6 @@ docker run --rm -v "$PWD:/assets" -v "$PWD/../streamdeck/images:/streamdeck" -w 
   cp /tmp/256.png /streamdeck/plugin.png
   rsvg-convert -w 512 -h 512 logo.svg -o /streamdeck/plugin@2x.png
   for svg in tray/*.svg; do rsvg-convert -w 64 -h 64 \$svg -o \${svg%.svg}.png; done
-  chown $(id -u):$(id -g) logo.png logo.ico /streamdeck/*.png tray/*.png"
+  rsvg-convert setup-side.svg -o /tmp/side.png
+  magick /tmp/side.png -alpha off -colors 64 -type Palette -compress None BMP3:setup-side.bmp
+  chown $(id -u):$(id -g) logo.png logo.ico setup-side.bmp /streamdeck/*.png tray/*.png"

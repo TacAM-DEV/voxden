@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A clearer setup for Windows:** if it finds TeamSpeak, it asks what to take over – name, devices
+  and voice, hotkeys, sounds – and says at the end what it took. Two pages fewer, with VoxDen's logo.
 - **Your TeamSpeak hotkeys** (#3): the setup for Windows takes over those for push to talk, muting
   the microphone or the speakers and the next channel, from TeamSpeak 3 or, if there is only that
   one, from TeamSpeak 6. As before only into a VoxDen without settings.

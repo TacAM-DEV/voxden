@@ -34,6 +34,54 @@ pub struct Ts3Settings {
     pub hotkeys: ts3_hotkeys::Found,
 }
 
+/// What the user wants to take over, as the setup asks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Parts {
+    settings: bool,
+    hotkeys: bool,
+    sounds: bool,
+}
+
+impl Parts {
+    /// From a list such as `settings,sounds` or `none`. Anything else, such as no list or the
+    /// marker of an older setup, means everything.
+    fn from_list(list: &str) -> Self {
+        let mut parts = Self {
+            settings: false,
+            hotkeys: false,
+            sounds: false,
+        };
+        for part in list.trim().split(',') {
+            match part {
+                "settings" => parts.settings = true,
+                "hotkeys" => parts.hotkeys = true,
+                "sounds" => parts.sounds = true,
+                "none" => {}
+                _ => {
+                    return Self {
+                        settings: true,
+                        hotkeys: true,
+                        sounds: true,
+                    }
+                }
+            }
+        }
+        parts
+    }
+}
+
+/// One setting that was taken over.
+#[derive(Debug, PartialEq)]
+pub struct Taken {
+    what: &'static str,
+    value: String,
+}
+
+fn taken(what: &'static str, value: impl Into<String>) -> Taken {
+    let value = value.into();
+    Taken { what, value }
+}
+
 /// Where TeamSpeak 3 keeps its settings.
 pub fn ts3_database() -> Option<PathBuf> {
     let path = if cfg!(windows) {
@@ -142,64 +190,87 @@ fn factor(db: f32) -> f32 {
     (10f32.powf(db / 20.0) * 100.0).round() / 100.0
 }
 
-/// Puts what was found into the settings. A device is only taken if this PC has one of that
-/// name. Returns what was taken over, for the log.
+/// Puts what was found into the settings, without sounds and hotkeys. A device is only taken if
+/// this PC has one of that name. Returns what was taken over, for the report.
 pub fn apply(
     found: &Ts3Settings,
     settings: &mut Settings,
     inputs: &[String],
     outputs: &[String],
-) -> Vec<String> {
-    let mut taken = Vec::new();
+) -> Vec<Taken> {
+    let mut log = Vec::new();
     if let Some(nick) = found.nick.as_ref().filter(|n| !n.is_empty()) {
         settings.nick = nick.clone();
-        taken.push(format!("nickname: {nick}"));
+        log.push(taken("nickname", nick));
     }
     if let Some(device) = found.input_device.as_ref().filter(|d| inputs.contains(d)) {
         settings.input_device = Some(device.clone());
-        taken.push(format!("microphone: {device}"));
+        log.push(taken("microphone", device));
     }
     if let Some(device) = found.output_device.as_ref().filter(|d| outputs.contains(d)) {
         settings.output_device = Some(device.clone());
-        taken.push(format!("speakers: {device}"));
+        log.push(taken("speakers", device));
     }
     if let Some(vad) = found.voice_activation {
-        settings.talk_mode = if vad {
-            TalkMode::VoiceActivation
-        } else {
-            TalkMode::PushToTalk
+        let (mode, name) = match vad {
+            true => (TalkMode::VoiceActivation, "voice activation"),
+            false => (TalkMode::PushToTalk, "push to talk"),
         };
-        taken.push(format!("talk mode: {:?}", settings.talk_mode));
+        settings.talk_mode = mode;
+        log.push(taken("talk mode", name));
     }
     if let Some(on) = found.noise_suppression {
         settings.noise_suppression = on;
-        taken.push(format!(
-            "noise suppression: {}",
-            if on { "on" } else { "off" }
-        ));
+        log.push(taken("noise suppression", if on { "on" } else { "off" }));
     }
     if let Some(db) = found.volume_db {
         settings.volume = factor(db).clamp(0.0, 2.0);
-        taken.push(format!("volume: {:.0} %", settings.volume * 100.0));
+        log.push(taken("volume", percent(settings.volume)));
     }
-    if found.sounds_off {
-        settings.sounds = false;
-        taken.push("sounds: off".into());
-    } else if let Some(db) = found.sounds_db {
-        settings.sound_volume = factor(db).clamp(0.05, 2.0);
-        taken.push(format!(
-            "sound volume: {:.0} %",
-            settings.sound_volume * 100.0
-        ));
-    }
-    taken
+    log
 }
 
-/// `voxden --take-over-ts3`. Writes what it did to `ts3-settings.txt` in the configuration
+fn percent(factor: f32) -> String {
+    format!("{:.0} %", factor * 100.0)
+}
+
+/// The same for whether there are sounds and how loud they are.
+fn apply_sounds(found: &Ts3Settings, settings: &mut Settings) -> Option<Taken> {
+    if found.sounds_off {
+        settings.sounds = false;
+        return Some(taken("sounds", "off"));
+    }
+    settings.sound_volume = factor(found.sounds_db?).clamp(0.05, 2.0);
+    Some(taken("sound volume", percent(settings.sound_volume)))
+}
+
+/// What the report says first; the setup shows it on its last page.
+fn summary(version: u8, log: &[Taken], hotkeys: &[String], others: usize) -> String {
+    let mut text = String::new();
+    if !log.is_empty() {
+        let names: Vec<&str> = log.iter().map(|t| t.what).collect();
+        text += &format!(
+            "Taken over from TeamSpeak {version}: {}.\n",
+            names.join(", ")
+        );
+    }
+    if !hotkeys.is_empty() {
+        text += &format!("Hotkeys: {}.\n", hotkeys.join(", "));
+    }
+    if others > 0 {
+        text += &format!("Hotkeys left out: {others}. Choose more in the settings of VoxDen.\n");
+    }
+    if text.is_empty() {
+        text += "Nothing taken over from TeamSpeak.\n";
+    }
+    text
+}
+
+/// `voxden --take-over-ts3`, all or the parts in `list`. Writes what it did to `ts3-settings.txt` in the configuration
 /// folder, as the installer shows no output.
-pub fn run() -> ExitCode {
+pub fn run(list: &str) -> ExitCode {
     let report = config_dir().join("ts3-settings.txt");
-    let (text, code) = match take_over() {
+    let (text, code) = match take_over(Parts::from_list(list)) {
         Ok(text) => (text, ExitCode::SUCCESS),
         Err(e) => (format!("Nothing taken over: {e:#}\n"), ExitCode::FAILURE),
     };
@@ -223,19 +294,20 @@ fn report_bytes(text: &str) -> Vec<u8> {
 /// A VoxDen installed for all users takes over the settings of each user at their first
 /// start, as the setup ran with the rights of an administrator, who may be somebody else.
 pub fn take_over_if_asked() {
-    let asked = std::env::current_exe()
+    let list = std::env::current_exe()
         .ok()
-        .and_then(|program| Some(program.parent()?.join(MARKER)))
-        .is_some_and(|marker| marker.exists());
-    if asked && !config_dir().join("settings.json").exists() {
-        let _ = take_over();
+        .and_then(|program| fs::read_to_string(program.parent()?.join(MARKER)).ok());
+    if let Some(list) = list {
+        if !config_dir().join("settings.json").exists() {
+            let _ = take_over(Parts::from_list(&list));
+        }
     }
 }
 
-/// Written by the setup next to the program.
+/// Written by the setup next to the program, with the parts to take over.
 const MARKER: &str = "take-over-ts3";
 
-fn take_over() -> Result<String> {
+fn take_over(parts: Parts) -> Result<String> {
     if config_dir().join("settings.json").exists() {
         return Ok("VoxDen has settings already; they stay as they are.\n".into());
     }
@@ -245,25 +317,36 @@ fn take_over() -> Result<String> {
     let path = path.context("no TeamSpeak settings found")?;
     let found = read(&path).with_context(|| format!("cannot read {}", path.display()))?;
     let mut settings = Settings::default();
-    let inputs = device_names(Direction::Input);
-    let outputs = device_names(Direction::Output);
-    let mut taken = apply(&found, &mut settings, &inputs, &outputs);
-    // The codes of the keys are those of Windows only there.
-    if cfg!(windows) {
-        taken.extend(ts3_hotkeys::apply(&found.hotkeys, &mut settings));
+    let mut log = Vec::new();
+    if parts.settings {
+        let inputs = device_names(Direction::Input);
+        let outputs = device_names(Direction::Output);
+        log = apply(&found, &mut settings, &inputs, &outputs);
     }
-    settings.decide_sound_pack(take_sound_packs);
-    let pack = settings.sound_pack.as_deref();
-    if let Some(pack) = pack.and_then(|p| soundpack::info(p).ok()) {
-        taken.push(format!("sound pack: {}", pack.name));
+    // The codes of the keys are those of Windows only there.
+    let (hotkeys, others) = match parts.hotkeys && cfg!(windows) {
+        true => ts3_hotkeys::apply(&found.hotkeys, &mut settings),
+        false => Default::default(),
+    };
+    if parts.sounds {
+        log.extend(apply_sounds(&found, &mut settings));
+        settings.decide_sound_pack(take_sound_packs);
+        let pack = settings.sound_pack.as_deref();
+        if let Some(pack) = pack.and_then(|p| soundpack::info(p).ok()) {
+            log.push(taken("sound pack", pack.name));
+        }
+    } else {
+        // Else the first start would take them.
+        settings.sound_pack_decided = true;
     }
     settings.save()?;
-    let mut text = format!(
-        "Taken over from TeamSpeak {version} ({}):\n",
-        path.display()
-    );
-    for line in &taken {
-        text += &format!("- {line}\n");
+    let mut text = summary(version, &log, &hotkeys, others);
+    text += &format!("\nFrom {}:\n", path.display());
+    for Taken { what, value } in &log {
+        text += &format!("- {what}: {value}\n");
+    }
+    for hotkey in &hotkeys {
+        text += &format!("- hotkey: {hotkey}\n");
     }
     text += if cfg!(windows) {
         "Bookmarks and identities are not taken over.\n"
@@ -353,9 +436,12 @@ mod tests {
         assert_eq!(settings.talk_mode, TalkMode::VoiceActivation);
         assert!(settings.noise_suppression);
         assert_eq!(settings.volume, 0.5);
+        assert_eq!(settings.sound_volume, 1.0);
+        assert!(taken.iter().all(|t| !t.value.contains("secret")));
+        assert_eq!(taken.len(), 5);
+        let sounds = apply_sounds(&found, &mut settings).unwrap();
         assert_eq!(settings.sound_volume, 0.14);
-        assert!(taken.iter().all(|line| !line.contains("secret")));
-        assert_eq!(taken.len(), 6);
+        assert_eq!(sounds.value, "14 %");
     }
 
     #[test]
@@ -375,6 +461,8 @@ mod tests {
             ..Settings::default()
         };
         apply(&found, &mut settings, &[], &[]);
+        assert!(settings.sounds);
+        apply_sounds(&found, &mut settings);
         assert_eq!(settings.talk_mode, TalkMode::PushToTalk);
         assert!(!settings.noise_suppression);
         assert!(!settings.sounds);
@@ -386,6 +474,33 @@ mod tests {
         let file = database(&[("Application", "HotkeyProfile", "mine")]);
         ts3_hotkeys::tests::insert(&Connection::open(file.path()).unwrap());
         assert_eq!(read(file.path()).unwrap().hotkeys.hotkeys.len(), 5);
+    }
+
+    #[test]
+    fn takes_only_the_chosen_parts() {
+        let parts = |settings, hotkeys, sounds| Parts {
+            settings,
+            hotkeys,
+            sounds,
+        };
+        let all = parts(true, true, true);
+        assert_eq!(Parts::from_list(""), all);
+        // The marker of an older setup.
+        assert_eq!(Parts::from_list("VoxDen takes over the settings\r\n"), all);
+        assert_eq!(Parts::from_list("none\r\n"), parts(false, false, false));
+        let some = Parts::from_list("settings,sounds\r\n");
+        assert_eq!(some, parts(true, false, true));
+    }
+
+    #[test]
+    fn says_in_short_what_it_did() {
+        let log = [taken("nickname", "Alice"), taken("volume", "50 %")];
+        assert_eq!(
+            summary(3, &log, &["Mute speakers = ^".into()], 2),
+            "Taken over from TeamSpeak 3: nickname, volume.\nHotkeys: Mute speakers = ^.\n\
+             Hotkeys left out: 2. Choose more in the settings of VoxDen.\n"
+        );
+        assert!(summary(6, &[], &[], 0).starts_with("Nothing"));
     }
 
     #[test]

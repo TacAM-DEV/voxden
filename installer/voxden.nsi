@@ -3,7 +3,8 @@
 ; It installs for the current user, without administrator rights, so that the client can
 ; update itself in its folder; or, with /ALLUSERS and administrator rights, for everyone in
 ; Program Files. For that the setup asks its questions as the user and, at "Install", runs
-; itself again with administrator rights: /S /ALLUSERS /DESKTOP=0|1 /TS3=0|1 /D=folder.
+; itself again with administrator rights: /S /ALLUSERS /DESKTOP=0|1 /TS3=parts /D=folder.
+; The parts of TeamSpeak are a list for voxden --take-over-ts3, such as settings,hotkeys.
 ; A VoxDen for everyone updates with this setup: /S /ALLUSERS /UPDATE /D=its folder.
 
 Unicode true
@@ -39,6 +40,9 @@ InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "${APP} ${VERSION}"
+; The font of Windows since Vista, and sharp on screens with larger text.
+SetFont "Segoe UI" 9
+ManifestDPIAware true
 
 ; 0 = for this user. 1 = for everyone, done by this setup with administrator rights: HKLM,
 ; Program Files, the common start menu. 2 = for everyone, chosen by the user: this setup
@@ -49,6 +53,20 @@ Var AllUsers
 Var Update
 Var OnlyMe
 Var Everyone
+Var DesktopBox
+; The TeamSpeak of this user: 3, 6, or 0 = none, or nothing to take over.
+Var TeamSpeak
+; 1 = take it over.
+Var TakeSettings
+Var TakeHotkeys
+Var TakeSounds
+Var SettingsBox
+Var HotkeysBox
+Var SoundsBox
+; The same as a list, for the client.
+Var Parts
+; What the client says it took over, for the last page.
+Var Summary
 
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${APP}"
@@ -60,23 +78,21 @@ VIAddVersionKey "LegalCopyright" "GNU General Public License, version 3"
 !define MUI_ICON "assets/logo.ico"
 !define MUI_UNICON "assets/logo.ico"
 !define MUI_ABORTWARNING
-!define MUI_COMPONENTSPAGE_SMALLDESC
+!define MUI_WELCOMEFINISHPAGE_BITMAP "assets/setup-side.bmp"
 
-!define MUI_WELCOMEPAGE_TEXT "This installs ${APP} ${VERSION}, voice chat for small groups.$\r$\n$\r$\nYou can install it for you only, without administrator rights, or for everyone on this PC.$\r$\n$\r$\nIf ${APP} is running, close it first."
+!define MUI_WELCOMEPAGE_TEXT "This installs ${APP} ${VERSION}, voice chat for small groups.$\r$\n$\r$\n${APP} is free software under the GNU General Public License, version 3. You do not have to accept anything to use it; the text is in LICENSE.txt and in ${APP} under Help > Licenses."
 ; Shown once: the setup that runs for everyone has started again.
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipForEveryone
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_LICENSEPAGE_BUTTON "&Next >"
-!define MUI_LICENSEPAGE_TEXT_BOTTOM "${APP} is free software. You do not have to accept anything to use it."
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipForEveryone
-!insertmacro MUI_PAGE_LICENSE "${SOURCE}/LICENSE.txt"
 Page custom ModePage ModeLeave
-!insertmacro MUI_PAGE_COMPONENTS
+Page custom TeamSpeakPage TeamSpeakLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TEXT "${APP} is installed.$\r$\n$\r$\n$Summary"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
 !define MUI_FINISHPAGE_RUN_FUNCTION StartApp
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW FinishShow
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -145,7 +161,7 @@ Section "Desktop shortcut" SecDesktop
   CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\voxden.exe"
 SectionEnd
 
-Section "Take over TeamSpeak settings" SecTs3
+Section "-Take over TeamSpeak settings" SecTs3
   ; Only fills settings that VoxDen does not have yet; never changes TeamSpeak.
   ${If} $AllUsers == 2
     Return
@@ -154,52 +170,96 @@ Section "Take over TeamSpeak settings" SecTs3
     ; This setup runs as an administrator, who may be somebody else: VoxDen does it for
     ; each user at their first start.
     FileOpen $1 "$INSTDIR\take-over-ts3" w
-    FileWrite $1 "VoxDen takes over the TeamSpeak settings of each user at their first start.$\r$\n"
+    FileWrite $1 "$Parts$\r$\n"
     FileClose $1
     DetailPrint "Each user gets their TeamSpeak settings at the first start of ${APP}."
     Return
   ${EndIf}
+  ${If} $TeamSpeak == 0
+    Return
+  ${EndIf}
+  Call ListParts
   DetailPrint "Taking over the settings of TeamSpeak..."
-  ExecWait '"$INSTDIR\voxden.exe" --take-over-ts3' $0
-  ${If} ${FileExists} "$APPDATA\${APP}\ts3-settings.txt"
-    FileOpen $1 "$APPDATA\${APP}\ts3-settings.txt" r
-    ${Do}
-      ; The client writes it as UTF-16 on Windows, for names with umlauts.
-      FileReadUTF16LE $1 $2
-      ${If} ${Errors}
-        ${Break}
-      ${EndIf}
-      ; Without the line end.
-      StrCpy $3 $2 2 -2
-      ${If} $3 == "$\r$\n"
-        StrCpy $2 $2 -2
-      ${EndIf}
-      DetailPrint "  $2"
-    ${Loop}
-    FileClose $1
+  ; Also without any part, so that the first start does not take the sounds.
+  ExecWait '"$INSTDIR\voxden.exe" --take-over-ts3 $Parts' $0
+  ${If} $Parts != "none"
+  ${AndIf} ${FileExists} "$APPDATA\${APP}\ts3-settings.txt"
+    Call ReadReport
   ${EndIf}
 SectionEnd
 
-!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecApp} "The ${APP} program."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A shortcut on the desktop."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecTs3} "Nickname, microphone, speakers, push to talk or voice activation, noise suppression, volumes and hotkeys from TeamSpeak 3, or the hotkeys from TeamSpeak 6. Only if ${APP} has no settings yet; TeamSpeak stays as it is."
-!insertmacro MUI_FUNCTION_DESCRIPTION_END
+; Shows the report of the client in the details; its lines up to the first empty one are the
+; summary.
+Function ReadReport
+  StrCpy $4 0
+  FileOpen $1 "$APPDATA\${APP}\ts3-settings.txt" r
+  ${Do}
+    ; The client writes it as UTF-16 on Windows, for names with umlauts.
+    ClearErrors
+    FileReadUTF16LE $1 $2
+    ${If} ${Errors}
+      ${Break}
+    ${EndIf}
+    ; Without the line end.
+    StrCpy $3 $2 2 -2
+    ${If} $3 == "$\r$\n"
+      StrCpy $2 $2 -2
+    ${EndIf}
+    ${If} $2 == ""
+      StrCpy $4 1
+    ${ElseIf} $4 == 0
+      StrCpy $Summary "$Summary$2$\r$\n$\r$\n"
+    ${EndIf}
+    DetailPrint "  $2"
+  ${Loop}
+  FileClose $1
+FunctionEnd
+
+Function ListParts
+  StrCpy $Parts ""
+  ${If} $TakeSettings == 1
+    StrCpy $Parts ",settings"
+  ${EndIf}
+  ${If} $TakeHotkeys == 1
+    StrCpy $Parts "$Parts,hotkeys"
+  ${EndIf}
+  ${If} $TakeSounds == 1
+    StrCpy $Parts "$Parts,sounds"
+  ${EndIf}
+  ${If} $Parts == ""
+    StrCpy $Parts "none"
+  ${Else}
+    ; Without the first comma.
+    StrCpy $Parts $Parts "" 1
+  ${EndIf}
+FunctionEnd
+
+; A VoxDen that has settings keeps them, so then there is nothing to ask either.
+Function FindTeamSpeak
+  StrCpy $TeamSpeak 0
+  ${If} ${FileExists} "$APPDATA\${APP}\settings.json"
+    Return
+  ${EndIf}
+  ${If} ${FileExists} "$APPDATA\TS3Client\settings.db"
+    StrCpy $TeamSpeak 3
+  ${ElseIf} ${FileExists} "$APPDATA\TeamSpeak\Default\settings.db"
+    StrCpy $TeamSpeak 6
+  ${EndIf}
+FunctionEnd
 
 Function .onInit
   SetRegView 64
   StrCpy $AllUsers 0
   StrCpy $Update 0
+  StrCpy $TakeSettings 1
+  StrCpy $TakeHotkeys 1
+  StrCpy $TakeSounds 1
+  StrCpy $Summary ""
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/ALLUSERS" $R1
   ${If} ${Errors}
-    ; Without TeamSpeak there is nothing to take over. For everyone it is up to each user.
-    ${IfNot} ${FileExists} "$APPDATA\TS3Client\settings.db"
-    ${AndIfNot} ${FileExists} "$APPDATA\TeamSpeak\Default\settings.db"
-      !insertmacro UnselectSection ${SecTs3}
-      !insertmacro SetSectionFlag ${SecTs3} ${SF_RO}
-    ${EndIf}
+    Call FindTeamSpeak
     Return
   ${EndIf}
   UserInfo::GetAccountType
@@ -229,9 +289,9 @@ Function .onInit
     !insertmacro UnselectSection ${SecDesktop}
   ${EndIf}
   ClearErrors
-  ${GetOptions} $R0 "/TS3=" $R1
-  ${If} $R1 == "0"
-    !insertmacro UnselectSection ${SecTs3}
+  ${GetOptions} $R0 "/TS3=" $Parts
+  ${If} ${Errors}
+    Call ListParts
   ${EndIf}
   ; An update names the folder with /D=; otherwise where it is, or Program Files.
   ClearErrors
@@ -296,10 +356,15 @@ Function ModePage
   Pop $OnlyMe
   ${NSD_CreateLabel} 12u 14u -12u 20u "No administrator rights needed. ${APP} updates itself without asking."
   Pop $0
-  ${NSD_CreateRadioButton} 0 44u 100% 12u "For &everyone on this PC"
+  ${NSD_CreateRadioButton} 0 40u 100% 12u "For &everyone on this PC"
   Pop $Everyone
-  ${NSD_CreateLabel} 12u 58u -12u 30u "In Program Files. Windows asks for administrator rights when installing and at every update. Each user keeps their own settings and identity."
+  ${NSD_CreateLabel} 12u 54u -12u 30u "In Program Files. Windows asks for administrator rights when installing and at every update. Each user keeps their own settings and identity."
   Pop $0
+  ${NSD_CreateCheckBox} 0 100u 100% 12u "&Shortcut on the desktop"
+  Pop $DesktopBox
+  ${If} ${SectionIsSelected} ${SecDesktop}
+    ${NSD_Check} $DesktopBox
+  ${EndIf}
   ; As it is installed now, else for this user.
   ReadRegStr $0 HKLM "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $AllUsers == 2
@@ -312,6 +377,12 @@ Function ModePage
 FunctionEnd
 
 Function ModeLeave
+  ${NSD_GetState} $DesktopBox $0
+  ${If} $0 == ${BST_CHECKED}
+    !insertmacro SelectSection ${SecDesktop}
+  ${Else}
+    !insertmacro UnselectSection ${SecDesktop}
+  ${EndIf}
   ${NSD_GetState} $Everyone $0
   ${If} $0 == ${BST_CHECKED}
     StrCpy $AllUsers 2
@@ -319,22 +390,93 @@ Function ModeLeave
     ${If} $0 == ""
       StrCpy $0 "$PROGRAMFILES64\${APP}"
     ${EndIf}
-    ; Other users may have TeamSpeak even if this one has not.
-    !insertmacro ClearSectionFlag ${SecTs3} ${SF_RO}
-    !insertmacro SelectSection ${SecTs3}
   ${Else}
     StrCpy $AllUsers 0
     ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
     ${If} $0 == ""
       StrCpy $0 "$LOCALAPPDATA\Programs\${APP}"
     ${EndIf}
-    ${IfNot} ${FileExists} "$APPDATA\TS3Client\settings.db"
-    ${AndIfNot} ${FileExists} "$APPDATA\TeamSpeak\Default\settings.db"
-      !insertmacro UnselectSection ${SecTs3}
-      !insertmacro SetSectionFlag ${SecTs3} ${SF_RO}
-    ${EndIf}
   ${EndIf}
   StrCpy $INSTDIR $0
+FunctionEnd
+
+; Only with a TeamSpeak that this user can take something over from. For everyone, the choice
+; counts for the other users too; without the page they get all of it.
+Function TeamSpeakPage
+  ${If} $AllUsers == 1
+  ${OrIf} $TeamSpeak == 0
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Coming from TeamSpeak?" "${APP} can start with what you have set up in TeamSpeak $TeamSpeak."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $AllUsers == 2
+    ${NSD_CreateLabel} 0 0 100% 20u "Each user gets their own at the first start of ${APP}. TeamSpeak stays as it is."
+  ${Else}
+    ${NSD_CreateLabel} 0 0 100% 20u "TeamSpeak stays as it is. You can change everything later in the settings of ${APP}."
+  ${EndIf}
+  Pop $0
+  StrCpy $1 24
+  StrCpy $SettingsBox ""
+  ; Of version 6 VoxDen reads the hotkeys and the sounds only.
+  ${If} $TeamSpeak == 3
+  ${OrIf} $AllUsers == 2
+    ${NSD_CreateCheckBox} 0 24u 100% 12u "Name, &devices and voice"
+    Pop $SettingsBox
+    ${NSD_CreateLabel} 12u 37u -12u 20u "Nickname, microphone, speakers, push to talk or voice activation, noise suppression and volume"
+    Pop $0
+    ${If} $TakeSettings == 1
+      ${NSD_Check} $SettingsBox
+    ${EndIf}
+    StrCpy $1 60
+  ${EndIf}
+  ${NSD_CreateCheckBox} 0 $1u 100% 12u "&Hotkeys"
+  Pop $HotkeysBox
+  IntOp $1 $1 + 13
+  ${NSD_CreateLabel} 12u $1u -12u 20u "For push to talk, muting the microphone or the speakers, and the next channel"
+  Pop $0
+  IntOp $1 $1 + 23
+  ${NSD_CreateCheckBox} 0 $1u 100% 12u "&Sounds"
+  Pop $SoundsBox
+  IntOp $1 $1 + 13
+  ${NSD_CreateLabel} 12u $1u -12u 20u "The sounds you hear in TeamSpeak, copied to ${APP}. Without them ${APP} plays its own."
+  Pop $0
+  ${If} $TakeHotkeys == 1
+    ${NSD_Check} $HotkeysBox
+  ${EndIf}
+  ${If} $TakeSounds == 1
+    ${NSD_Check} $SoundsBox
+  ${EndIf}
+  nsDialogs::Show
+FunctionEnd
+
+Function TeamSpeakLeave
+  ${If} $SettingsBox != ""
+    ${NSD_GetState} $SettingsBox $TakeSettings
+  ${EndIf}
+  ${NSD_GetState} $HotkeysBox $TakeHotkeys
+  ${NSD_GetState} $SoundsBox $TakeSounds
+FunctionEnd
+
+; More room for the summary: the text down to the button, the button further down.
+Function FinishShow
+  System::Call 'user32::GetClientRect(p $mui.FinishPage, @ .r1)'
+  System::Call '*$1(i, i, i .r3, i .r4)'
+  ; The page is 331 x 193 dialog units.
+  IntOp $5 $3 * 120
+  IntOp $5 $5 / 331
+  IntOp $6 $4 * 45
+  IntOp $6 $6 / 193
+  IntOp $7 $3 * 201
+  IntOp $7 $7 / 331
+  IntOp $8 $4 * 115
+  IntOp $8 $8 / 193
+  System::Call 'user32::MoveWindow(p $mui.FinishPage.Text, i r5, i r6, i r7, i r8, i 1)'
+  IntOp $6 $4 * 168
+  IntOp $6 $6 / 193
+  IntOp $8 $4 * 12
+  IntOp $8 $8 / 193
+  System::Call 'user32::MoveWindow(p $mui.FinishPage.Run, i r5, i r6, i r7, i r8, i 1)'
 FunctionEnd
 
 ; At "Install" for everyone: the same setup again, with administrator rights and the choices
@@ -344,14 +486,11 @@ Function InstallForEveryone
   ${If} ${SectionIsSelected} ${SecDesktop}
     StrCpy $1 1
   ${EndIf}
-  StrCpy $2 0
-  ${If} ${SectionIsSelected} ${SecTs3}
-    StrCpy $2 1
-  ${EndIf}
+  Call ListParts
   DetailPrint "Windows asks for administrator rights..."
   ClearErrors
   ; /D= comes last and without quotes.
-  ExecShellWait "runas" "$EXEPATH" "/S /ALLUSERS /DESKTOP=$1 /TS3=$2 /D=$INSTDIR"
+  ExecShellWait "runas" "$EXEPATH" "/S /ALLUSERS /DESKTOP=$1 /TS3=$Parts /D=$INSTDIR"
   ${If} ${Errors}
     MessageBox MB_ICONEXCLAMATION "Without administrator rights ${APP} cannot be installed for everyone. Go back and choose $\"Only for me$\"."
     Abort "Not installed: no administrator rights."

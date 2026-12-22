@@ -209,6 +209,8 @@ pub struct State {
     mutes: BTreeMap<Uid, Mute>,
     locks: BTreeMap<Uid, Lock>,
     api_reads_chat: bool,
+    /// The numbers of those that have not ended, to notice when one does.
+    valid_tokens: Vec<u32>,
     /// Muted people who may talk until then. Not stored: after a restart they are muted.
     released: HashMap<Uid, Instant>,
     /// Where the API listens.
@@ -277,7 +279,10 @@ impl State {
     /// Who asks for something: a connected user or a program with a token. Never use it for
     /// the target of a request, as there is no connection behind a token.
     fn actor(&self, id: UserId) -> Result<&User, Refusal> {
-        let token = || self.store.tokens.iter().find(|t| t.user.id == id);
+        let token = || {
+            let found = self.store.tokens.iter().find(|t| t.user.id == id);
+            found.filter(|t| !t.is_over())
+        };
         match self.clients.get(&id) {
             Some(client) => Ok(&client.user),
             None => token().map(|t| &t.user).ok_or(Refusal::Done),
@@ -477,9 +482,30 @@ impl State {
                 Err(e) => error!("cannot end a mute or a lock: {e:#}"),
             }
         }
+        let valid = self.find_valid_tokens();
+        if self.valid_tokens != valid {
+            let before = std::mem::replace(&mut self.valid_tokens, valid);
+            let ended = |t: &&store::TokenRow| before.contains(&t.id) && t.is_over();
+            for token in self.store.tokens.iter().filter(ended) {
+                info!(name = %token.user.nick, "API token ended");
+            }
+            changed = true;
+        }
         if changed {
             self.sync();
         }
+    }
+
+    fn find_valid_tokens(&self) -> Vec<u32> {
+        let valid = self.store.tokens.iter().filter(|t| !t.is_over());
+        valid.map(|t| t.id).collect()
+    }
+
+    fn send_api_tokens(&self, to: UserId) {
+        let ends = self.store.tokens.iter().filter(|t| t.until != 0);
+        let ends = ends.map(|t| (t.id, t.until)).collect();
+        self.clients[&to].send(ServerMsg::ApiTokenEnds(ends));
+        self.clients[&to].send(self.api_tokens());
     }
 
     fn api_tokens(&self) -> ServerMsg {
@@ -499,11 +525,15 @@ impl State {
         }
     }
 
-    fn create_api_token(&mut self, id: UserId, name: &str, group: GroupId) -> Answer {
+    /// `until` 0 = until it is revoked.
+    fn create_api_token(&mut self, id: UserId, name: &str, group: GroupId, until: u64) -> Answer {
         self.has(id, None, "b_api_token_manage")?;
         let name = clean_nick(name).ok_or("the token needs a name")?;
         if self.store.tokens.len() >= MAX_TOKENS {
             return Err("there are too many tokens".into());
+        }
+        if until != 0 && until <= store::now() {
+            return Err("the token would have ended already".into());
         }
         let found = self.group(group)?;
         if found.kind != GroupKind::Server {
@@ -523,10 +553,10 @@ impl State {
         let by = self.user(id)?.nick.clone();
         let token = self
             .store
-            .change(|tx| store::new_token(tx, &name, group, &by))?;
+            .change(|tx| store::new_token(tx, &name, group, &by, until))?;
         info!(%by, %name, "API token made");
         self.clients[&id].send(ServerMsg::NewApiToken { name, token });
-        self.clients[&id].send(self.api_tokens());
+        self.send_api_tokens(id);
         Ok(())
     }
 
@@ -538,7 +568,7 @@ impl State {
             let by = &self.user(id)?.nick;
             info!(%by, name = %found.user.nick, "API token revoked");
         }
-        self.clients[&id].send(self.api_tokens());
+        self.send_api_tokens(id);
         Ok(())
     }
 
@@ -556,7 +586,8 @@ impl State {
             let mut channels = self.store.channels.iter();
             channels.any(|c| rules.of(Some(person), Some(c.id), name) != 0)
         };
-        self.api.is_some() && self.store.tokens.iter().any(|t| reads(t.person))
+        let mut tokens = self.store.tokens.iter().filter(|t| !t.is_over());
+        self.api.is_some() && tokens.any(|t| reads(t.person))
     }
 
     fn server_mute(&self, user: &User) -> ServerMsg {
@@ -1758,10 +1789,15 @@ impl State {
             }
             ClientMsg::GetApiTokens => {
                 self.has(id, None, "b_api_token_manage")?;
-                self.clients[&id].send(self.api_tokens());
+                self.send_api_tokens(id);
                 return Err(Refusal::Done);
             }
-            ClientMsg::CreateApiToken { name, group } => self.create_api_token(id, &name, group)?,
+            ClientMsg::CreateApiToken { name, group } => {
+                self.create_api_token(id, &name, group, 0)?
+            }
+            ClientMsg::CreateApiTokenUntil { name, group, until } => {
+                self.create_api_token(id, &name, group, until)?
+            }
             ClientMsg::DeleteApiToken(token) => self.delete_api_token(id, token)?,
             ClientMsg::GetStats(user) => self.stats(id, user)?,
             ClientMsg::GetMembers => {
@@ -2035,6 +2071,7 @@ impl Hub {
         let hub = Self::silent(config, store, api);
         let mut state = hub.state();
         state.api_reads_chat = state.does_api_read_chat();
+        state.valid_tokens = state.find_valid_tokens();
         drop(state);
         hub
     }
@@ -2056,6 +2093,7 @@ impl Hub {
                 mutes: store.mutes.clone(),
                 locks: store.locks.clone(),
                 api_reads_chat: false,
+                valid_tokens: Vec::new(),
                 released: HashMap::new(),
                 api,
                 events: broadcast::channel(EVENT_QUEUE).0,

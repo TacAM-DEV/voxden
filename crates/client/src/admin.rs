@@ -116,12 +116,67 @@ struct TokensWindow {
     /// Where the API listens, `None` = it is off.
     address: Option<String>,
     tokens: Vec<ApiToken>,
+    /// When they end, for those that do.
+    ends: HashMap<u32, u64>,
     /// The new one.
     name: String,
     group: Option<GroupId>,
+    valid: Valid,
+    /// For `Valid::Until`, as the user types it.
+    last_day: String,
     /// Name and token of the one just made. In this window, as the main one may be behind it
     /// and the token is never shown again.
     fresh: Option<(String, String)>,
+}
+
+/// How long a new token counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Valid {
+    #[default]
+    NoEnd,
+    Days(u64),
+    /// To the end of a day.
+    Until,
+}
+
+impl Valid {
+    const ALL: [Self; 5] = [
+        Self::NoEnd,
+        Self::Days(1),
+        Self::Days(7),
+        Self::Days(30),
+        Self::Until,
+    ];
+
+    fn text(self) -> String {
+        match self {
+            Self::NoEnd => "No end".into(),
+            Self::Days(1) => "1 day".into(),
+            Self::Days(days) => format!("{days} days"),
+            Self::Until => "Until the end of".into(),
+        }
+    }
+
+    /// Seconds since 1970, 0 = no end. `None`: `last_day` is no day, or over already.
+    fn end(self, now: u64, last_day: &str) -> Option<u64> {
+        match self {
+            Self::NoEnd => Some(0),
+            Self::Days(days) => Some(now + days * 24 * 3600),
+            Self::Until => {
+                let day = chrono::NaiveDate::parse_from_str(last_day.trim(), "%Y-%m-%d").ok()?;
+                let end = day
+                    .and_hms_opt(23, 59, 59)?
+                    .and_local_timezone(chrono::Local);
+                let end = u64::try_from(end.latest()?.timestamp()).ok()?;
+                (end > now).then_some(end)
+            }
+        }
+    }
+}
+
+fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |t| t.as_secs())
 }
 
 /// An icon file being chosen in its own thread, for the group it is meant for.
@@ -734,6 +789,9 @@ impl Admin {
                 ServerMsg::MemberKey { nick, key } => {
                     self.dialog = Some(Dialog::MemberKey { nick, key })
                 }
+                ServerMsg::ApiTokenEnds(ends) => {
+                    self.tokens.get_or_insert_default().ends = ends.into_iter().collect();
+                }
                 ServerMsg::ApiTokens { address, tokens } => {
                     let window = self.tokens.get_or_insert_default();
                     window.address = address;
@@ -1067,7 +1125,7 @@ impl Admin {
             return;
         };
         let mut open = true;
-        let size = Vec2::new(600.0, 420.0);
+        let size = Vec2::new(680.0, 420.0);
         crate::window::show(ctx, "API tokens", size, &mut open, |ui| {
             let colors = palette(ui);
             ui.label(
@@ -1080,8 +1138,7 @@ impl Admin {
                     ui.label(RichText::new(text).color(colors.dim));
                 }
                 None => {
-                    let text = "The API is off: set api in voxden-server.toml and restart the \
-                                server.";
+                    let text = "The API is off: set api in voxden-server.toml.";
                     ui.colored_label(colors.warning, text);
                 }
             }
@@ -1105,13 +1162,35 @@ impl Admin {
                             ui.selectable_value(&mut window.group, id, &group.name);
                         }
                     });
+                if room.has_token_ends() {
+                    egui::ComboBox::from_id_salt("end of the token")
+                        .selected_text(window.valid.text())
+                        .show_ui(ui, |ui| {
+                            for valid in Valid::ALL {
+                                ui.selectable_value(&mut window.valid, valid, valid.text());
+                            }
+                        });
+                } else {
+                    window.valid = Valid::NoEnd;
+                }
+                if window.valid == Valid::Until {
+                    let field = TextEdit::singleline(&mut window.last_day)
+                        .hint_text("2026-12-31")
+                        .char_limit(10)
+                        .desired_width(80.0);
+                    ui.add(field);
+                }
                 let group = window.group.filter(|g| room.group(*g).is_some());
-                let ready = group.filter(|_| !window.name.trim().is_empty());
+                let end = window.valid.end(now(), &window.last_day);
+                let ready = group.zip(end).filter(|_| !window.name.trim().is_empty());
                 let button = theme::primary("Create token");
                 if ui.add_enabled(ready.is_some(), button).clicked() {
-                    if let Some(group) = ready {
+                    if let Some((group, until)) = ready {
                         let name = std::mem::take(&mut window.name);
-                        shared.send(ClientMsg::CreateApiToken { name, group });
+                        shared.send(match until {
+                            0 => ClientMsg::CreateApiToken { name, group },
+                            until => ClientMsg::CreateApiTokenUntil { name, group, until },
+                        });
                     }
                 }
             });
@@ -1124,7 +1203,7 @@ impl Admin {
                     ui.label(RichText::new(token).monospace());
                     ui.label(
                         "Copy it now, it is not shown again. Whoever has it can do on this \
-                         server what its group may do, until you revoke it.",
+                         server what its group may do, until it ends or you revoke it.",
                     );
                     ui.horizontal(|ui| {
                         if ui.button("Copy").clicked() {
@@ -1144,10 +1223,10 @@ impl Admin {
             }
             egui::ScrollArea::both().show(ui, |ui| {
                 egui::Grid::new("tokens")
-                    .num_columns(5)
+                    .num_columns(6)
                     .striped(true)
                     .show(ui, |ui| {
-                        for title in ["Name", "Group", "Made by", "Made on", ""] {
+                        for title in ["Name", "Group", "Made by", "Made on", "Valid until", ""] {
                             ui.label(RichText::new(title).color(colors.dim));
                         }
                         ui.end_row();
@@ -1156,6 +1235,14 @@ impl Admin {
                             ui.label(name_of(token.group));
                             ui.label(&token.by);
                             ui.label(until(token.created));
+                            match window.ends.get(&token.id) {
+                                None => ui.label("no end"),
+                                Some(end) if *end <= now() => {
+                                    let ended = ui.colored_label(colors.warning, "ended");
+                                    ended.on_hover_text(until(*end))
+                                }
+                                Some(end) => ui.label(until(*end)),
+                            };
                             let revoke = ui.button("Revoke");
                             let hint = "The program loses its access at once";
                             if revoke.on_hover_text(hint).clicked() {
@@ -1999,6 +2086,23 @@ fn line(ui: &mut Ui, text: &mut String, hint: &str, max: usize, secret: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_a_token() {
+        let day = 24 * 3600;
+        let now = 1_800_000_000;
+        assert_eq!(Valid::NoEnd.end(now, ""), Some(0));
+        assert_eq!(Valid::Days(7).end(now, ""), Some(now + 7 * day));
+        let date = |days: u64| until(now + days * day)[..10].to_string();
+        // Today still counts, until midnight where the user is.
+        let today = Valid::Until.end(now, &date(0)).unwrap();
+        assert!(today > now && today - now < day + 2 * 3600);
+        assert_eq!(until(today), format!("{} 23:59", date(0)));
+        assert!(Valid::Until.end(now, &format!(" {} ", date(3))).unwrap() > now + 2 * day);
+        for wrong in ["", "31.12.2030", "2030-02-30", "2020-01-01"] {
+            assert_eq!(Valid::Until.end(now, wrong), None, "{wrong}");
+        }
+    }
 
     #[test]
     fn switches_use_real_rights() {

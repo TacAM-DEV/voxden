@@ -68,6 +68,11 @@ impl Room {
         self.protocol >= 9
     }
 
+    /// Whether tokens for programs can end by themselves.
+    pub fn has_token_ends(&self) -> bool {
+        self.protocol >= 10
+    }
+
     pub fn me(&self) -> Option<&User> {
         self.users.iter().find(|u| u.id == self.my_id)
     }
@@ -272,6 +277,7 @@ impl Room {
             | ServerMsg::Icon { .. }
             | ServerMsg::ApiTokens { .. }
             | ServerMsg::NewApiToken { .. }
+            | ServerMsg::ApiTokenEnds(_)
             | ServerMsg::LostPackets { .. } => {}
         }
         self.users.sort_by_key(|u| u.nick.to_lowercase());

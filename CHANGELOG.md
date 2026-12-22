@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-The links and the sound packs need the new client, the changes of the API the new server.
+Protocol 10. Works with servers and clients of 0.2 to 0.10. The links and the sound packs need the
+new client, the changes of the API the new server, tokens with an end both.
 
 - **Sound packs** (#2): choose other sounds or a voice under *Settings > Sounds*, and listen to each
   one there. A pack is a folder with one WAV, OGG or MP3 file per event; packs made for
@@ -22,6 +23,9 @@ The links and the sound packs need the new client, the changes of the API the ne
 - **The API on and off:** a new server asks on its first start whether you want it (without a
   terminal: `voxden-server --api`). Later changes in `voxden-server.toml` count within seconds,
   without a restart.
+- **Tokens for the API can end by themselves** (#18): after 1, 7 or 30 days or on a day of your
+  choice. The list shows until when each one is valid. Tokens you have already stay without an end.
+  [How it works](docs/api.md#make-a-token)
 - **Links that open a server and channel** (#17): a click on `voxden://voice.example.org/12/Squad%201`
   on a website, in an e-mail or in a message opens VoxDen, or uses the one that is running,
   connects and joins the channel. *Copy link* in the menus of the server and of a channel makes

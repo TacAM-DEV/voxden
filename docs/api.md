@@ -82,7 +82,13 @@ api_proxy = ["172.16.0.0/12"]
 In the client: *Server > API tokens…*, enter a name for the program, choose a group, *Create
 token*. The token is shown **once**. *Revoke* ends the access at once.
 
-<img src="images/api-tokens.png" alt="The window API tokens: name and group for a new token, the token just made, shown only once, and the list of tokens with a button to revoke each" width="600">
+A token has no end unless you choose one: 1, 7 or 30 days, or until the end of a day, written like
+`2026-12-31`. After that it is like a revoked one: requests get a 401 and its event streams end.
+The list still shows it as *ended* until you revoke it. An end cannot be moved; make a new token
+instead. This needs a server and a client newer than 0.10.0. What a token has set, such as mutes
+and locks, stays when it ends.
+
+<img src="images/api-tokens.png" alt="The window API tokens: name, group and end for a new token, the token just made, shown only once, and the list of tokens with their end, one of them ended, and a button to revoke each" width="600">
 
 A token may do exactly what a member of its group may do. Best make a group of its own for each
 kind of program (*Permissions > Server Groups*), for example *Tournament* with *Move users*,
@@ -198,7 +204,7 @@ also while they are released. `groups` is empty for those who are only in the de
 | --- | --- |
 | 200, 201, 204 | done; 204 has no body |
 | 400 | the request makes no sense, for example a wrong field |
-| 401 | no token, a wrong or a revoked one |
+| 401 | no token, or a wrong, revoked or ended one |
 | 403 | the group of the token may not do that, or `api_allow` does not name your address |
 | 404 | there is no such channel, user or mute |
 | 409 | not possible right now, for example a full channel or a locked user |
@@ -244,5 +250,6 @@ If the connection breaks, connect again; the snapshot brings the program up to d
   in the firewall or the reverse proxy.
 - The log of the server names the token for every change, and who made or revoked one.
 - A token keeps working when the admin who made it loses their rights: revoke it if needed.
+- Give a token for a test or a tournament an end, so that a forgotten one is of no use to anybody.
 - When its group is deleted, a token has only the rights of the default group left.
 - A TeamSpeak 3 import replaces all groups and so revokes all tokens.

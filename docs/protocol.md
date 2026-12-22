@@ -27,7 +27,7 @@ sequenceDiagram
     Note left of C: fingerprint known?<br/>if not, the user is asked
     C->>S: client certificate = the identity
     Note right of S: uid = SHA-256 of the public key
-    Note over C,S: ALPN picks the newest protocol<br/>both know (voxden/9 … voxden/2)
+    Note over C,S: ALPN picks the newest protocol<br/>both know (voxden/10 … voxden/2)
     C->>S: Hello: nickname, server password
     alt accepted
         S-->>C: Welcome: your id, channels, groups, users, your rights
@@ -100,7 +100,7 @@ is quiet for 15 s is gone.
 
 ## Versions
 
-Both sides offer their protocols in the TLS handshake (ALPN, `voxden/9` down to `voxden/2`), and
+Both sides offer their protocols in the TLS handshake (ALPN, `voxden/10` down to `voxden/2`), and
 the newest one both know is used. A message that a released protocol already has never
 changes, and `crates/proto/tests/old_protocols.rs` checks that. New messages are added at the
 end and raise the number. The server sends nothing to an older client that it would not
@@ -117,7 +117,7 @@ be updated one after the other.
 | One person taking all places | at most `max_users_per_address` (8) users at a time from one address; IPv6 counts by /64 network |
 | Floods after the login | limits for control messages (10/s), voice (75/s), chat, pokes and pictures; size limits on every message |
 | Speaking as somebody else | the server sets the sender of every voice packet |
-| Using the HTTP API | off by default, only on this computer unless changed; tokens of 256 random bits, stored as a hash, with the rights of a group; 20 requests/s per token, wrong tokens 10 and then one in 6 s per address; `api_allow` names the only addresses that may use it |
+| Using the HTTP API | off by default, only on this computer unless changed; tokens of 256 random bits, stored as a hash, with the rights of a group and an end if wanted; 20 requests/s per token, wrong tokens 10 and then one in 6 s per address; `api_allow` names the only addresses that may use it |
 | A false server | the client checks the fingerprint, and the identity never leaves the PC |
 
 Members (everybody with a group or rights of their own) are known by their key, which nobody else

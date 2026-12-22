@@ -245,6 +245,7 @@ impl Shared {
             | ServerMsg::MemberKey { .. }
             | ServerMsg::ApiTokens { .. }
             | ServerMsg::NewApiToken { .. }
+            | ServerMsg::ApiTokenEnds(_)
             | ServerMsg::NeedPassword { .. } => {
                 self.answers.lock().unwrap().push_back(msg);
                 return;

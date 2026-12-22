@@ -272,7 +272,7 @@ impl From<Refusal> for Problem {
                 "the group of this token does not have the right to do that".into(),
             ),
             Refusal::Text(text) => Self(StatusCode::CONFLICT, text),
-            // The token was revoked in the meantime.
+            // The token was revoked or ended in the meantime.
             Refusal::Done => unauthorized(),
         }
     }
@@ -758,8 +758,9 @@ async fn events(
         loop {
             let next = tokio::time::timeout(TOKEN_CHECK, receiver.recv()).await;
             let state = hub.state();
-            // Revoked: the stream ends as well.
-            if !state.store().tokens.iter().any(|t| t.user.id == me) {
+            // Revoked or over: the stream ends as well.
+            let mut tokens = state.store().tokens.iter();
+            if !tokens.any(|t| t.user.id == me && !t.is_over()) {
                 return None;
             }
             let event = match next {

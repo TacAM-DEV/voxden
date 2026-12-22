@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 9;
+pub const PROTOCOL: u8 = 10;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -351,6 +351,13 @@ pub enum ClientMsg {
         group: GroupId,
     },
     DeleteApiToken(u32),
+    // Since protocol 10.
+    /// Like [`Self::CreateApiToken`], but it ends at `until`, in seconds since 1970.
+    CreateApiTokenUntil {
+        name: String,
+        group: GroupId,
+        until: u64,
+    },
 }
 
 impl ClientMsg {
@@ -373,6 +380,7 @@ impl ClientMsg {
             | Self::GetApiTokens
             | Self::CreateApiToken { .. }
             | Self::DeleteApiToken(_) => 9,
+            Self::CreateApiTokenUntil { .. } => 10,
             _ => 2,
         }
     }
@@ -519,6 +527,10 @@ pub enum ServerMsg {
         from_user: Lost,
         to_user: Lost,
     },
+    // Since protocol 10.
+    /// Comes just before [`Self::ApiTokens`]: the numbers of the tokens that end by themselves,
+    /// and when, in seconds since 1970. They stay in the list after that.
+    ApiTokenEnds(Vec<(u32, u64)>),
 }
 
 impl ServerMsg {
@@ -541,6 +553,7 @@ impl ServerMsg {
             | Self::ApiTokens { .. }
             | Self::NewApiToken { .. }
             | Self::LostPackets { .. } => 9,
+            Self::ApiTokenEnds(_) => 10,
             _ => 2,
         }
     }

@@ -765,3 +765,64 @@ async fn the_api_follows_the_configuration() {
     admin.settle().await;
     assert_eq!(admin.room.users.len(), users);
 }
+
+#[tokio::test]
+async fn a_token_ends_by_itself() {
+    let server = start();
+    let mut admin = server.admin().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let create = |until| ClientMsg::CreateApiTokenUntil {
+        name: "Cup".into(),
+        group: ADMIN,
+        until,
+    };
+    // Over before it begins: no token.
+    admin.session.send(create(now - 1));
+    let refused = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Notice { .. });
+    admin.until("a refusal", refused).await;
+
+    let end = now + 3;
+    admin.session.send(create(end));
+    let new = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::NewApiToken { .. });
+    let ServerMsg::NewApiToken { token, .. } = admin.until("a token", new).await else {
+        unreachable!()
+    };
+    let cup = Program {
+        api: server.api,
+        token,
+    };
+    let ends = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::ApiTokenEnds(_));
+    let told = admin.until("the end", ends).await;
+    assert_eq!(told, ServerMsg::ApiTokenEnds(vec![(1, end)]));
+    admin.until("being told", |r, _| r.api_reads_chat).await;
+    let mut events = cup.events().await;
+    assert_eq!(cup.call("GET", "/users", Value::Null).await.0, 200);
+
+    // Long, as the clock of a virtual machine may be set back in between.
+    // Nobody can read along any more, the stream ends and the token is like a revoked one.
+    timeout(4 * WAIT, async {
+        while admin.room.api_reads_chat {
+            match admin.events.recv().await.unwrap() {
+                Event::Control(msg) => admin.room.apply(msg),
+                other => panic!("{other:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(cup.call("GET", "/users", Value::Null).await.0, 401);
+    while events.next().await.is_some() {}
+
+    // An older client sees it without its end.
+    admin.session.send(ClientMsg::GetApiTokens);
+    let list = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::ApiTokens { .. });
+    let ServerMsg::ApiTokens { tokens, .. } = admin.until("the tokens", list).await else {
+        unreachable!()
+    };
+    assert_eq!(tokens.len(), 1);
+    let old = server.join_as("Old", ClientIdentity::generate().unwrap(), 9);
+    assert_eq!(old.await.room.protocol, 9);
+}

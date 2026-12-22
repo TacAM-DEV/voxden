@@ -27,8 +27,8 @@ pub const DB_FILE: &str = "voxden.db";
 const LOCK_FILE: &str = "voxden.lock";
 /// 2: the same tables, but with rights for messages and pokes. 3: profile pictures.
 /// 4: icons for groups. 5: tokens for the API, users muted for
-/// everybody and users locked in a channel.
-const SCHEMA_VERSION: i64 = 5;
+/// everybody and users locked in a channel. 6: tokens can end by themselves.
+const SCHEMA_VERSION: i64 = 6;
 const SCHEMA: &str = "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
 CREATE TABLE channels (
@@ -91,6 +91,10 @@ CREATE TABLE locks (
     uid TEXT PRIMARY KEY, channel INTEGER NOT NULL, nick TEXT NOT NULL, by TEXT NOT NULL,
     until INTEGER NOT NULL
 ) STRICT;
+";
+const TOKENS_END: &str = "
+-- 0: until somebody revokes it.
+ALTER TABLE api_tokens ADD COLUMN until INTEGER NOT NULL DEFAULT 0;
 ";
 /// Real identities are hexadecimal, so nobody can connect as one of these.
 const API_UID: &str = "api:";
@@ -159,8 +163,16 @@ pub struct TokenRow {
     pub hash: Vec<u8>,
     pub by: String,
     pub created: u64,
+    /// 0 = until somebody revokes it.
+    pub until: u64,
     /// What it acts as.
     pub user: User,
+}
+
+impl TokenRow {
+    pub fn is_over(&self) -> bool {
+        self.until != 0 && self.until <= now()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -264,6 +276,7 @@ impl Store {
             tx.execute_batch(AVATARS)?;
             tx.execute_batch(ICONS)?;
             tx.execute_batch(API)?;
+            tx.execute_batch(TOKENS_END)?;
             let admins = fill(&tx, channels)?;
             first_key = Some(new_key(&tx, KeyFor::Group(admins))?);
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -290,8 +303,11 @@ impl Store {
                 add_rights(&tx, ICON_RIGHTS, icon_rights)?;
                 tx.execute_batch(ICONS)?;
             }
-            add_rights(&tx, &rights::OWN, own_rights)?;
-            tx.execute_batch(API)?;
+            if version <= 4 {
+                add_rights(&tx, &rights::OWN, own_rights)?;
+                tx.execute_batch(API)?;
+            }
+            tx.execute_batch(TOKENS_END)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -395,7 +411,8 @@ impl Store {
     /// The token that belongs to this text, if it still counts.
     pub fn token(&self, token: &str) -> Option<&TokenRow> {
         let hash = digest::digest(&digest::SHA256, token.as_bytes());
-        self.tokens.iter().find(|t| t.hash == hash.as_ref())
+        let found = self.tokens.iter().find(|t| t.hash == hash.as_ref());
+        found.filter(|t| !t.is_over())
     }
 
     pub fn icon(&self, id: u32) -> Result<Option<Vec<u8>>> {
@@ -613,7 +630,7 @@ fn load(db: &Connection) -> Result<Data> {
     // A token without its person does not count.
     data.tokens = db
         .prepare(
-            "SELECT t.id, t.person, t.hash, t.by, t.created, p.uid, p.nick
+            "SELECT t.id, t.person, t.hash, t.by, t.created, p.uid, p.nick, t.until
              FROM api_tokens t JOIN people p ON p.id = t.person ORDER BY t.id",
         )?
         .query_map([], |r| {
@@ -624,6 +641,7 @@ fn load(db: &Connection) -> Result<Data> {
                 hash: r.get(2)?,
                 by: r.get(3)?,
                 created: r.get::<_, i64>(4)? as u64,
+                until: r.get::<_, i64>(7)? as u64,
                 user: User {
                     id: FIRST_API_USER | id,
                     uid: r.get(5)?,
@@ -960,15 +978,22 @@ pub fn is_api_uid(uid: &str) -> bool {
 }
 
 /// Makes a token for a program with the rights of `group`, `None` = the default group.
-pub fn new_token(tx: &Transaction, name: &str, group: Option<GroupId>, by: &str) -> Result<String> {
+/// `until` 0 = until it is revoked.
+pub fn new_token(
+    tx: &Transaction,
+    name: &str,
+    group: Option<GroupId>,
+    by: &str,
+    until: u64,
+) -> Result<String> {
     use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
     let mut random = [0u8; 32];
     rand::fill(&mut random).ok().context("no random numbers")?;
     let token = format!("voxden_{}", URL_SAFE_NO_PAD.encode(random));
     let hash = digest::digest(&digest::SHA256, token.as_bytes());
     tx.execute(
-        "INSERT INTO api_tokens (person, hash, by, created) VALUES (0, ?1, ?2, ?3)",
-        params![hash.as_ref(), by, now() as i64],
+        "INSERT INTO api_tokens (person, hash, by, created, until) VALUES (0, ?1, ?2, ?3, ?4)",
+        params![hash.as_ref(), by, now() as i64, until as i64],
     )?;
     let id = tx.last_insert_rowid();
     let person = person_for(tx, &format!("{API_UID}{id}"), name)?;
@@ -1440,11 +1465,41 @@ mod tests {
     }
 
     #[test]
+    fn tokens_from_0_10_do_not_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path(), &channels()).unwrap();
+        let token = store
+            .change(|tx| new_token(tx, "Cup", None, "Ann", 0))
+            .unwrap();
+        drop(store);
+        let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        db.execute_batch("ALTER TABLE api_tokens DROP COLUMN until; PRAGMA user_version = 5;")
+            .unwrap();
+        drop(db);
+        let store = Store::open(dir.path(), &channels()).unwrap();
+        assert_eq!(store.token(&token).unwrap().until, 0);
+    }
+
+    #[test]
+    fn a_token_counts_until_it_ends() {
+        let mut store = Store::in_memory(&channels()).unwrap();
+        let mut make = |until| {
+            store
+                .change(|tx| new_token(tx, "Cup", None, "Ann", until))
+                .unwrap()
+        };
+        let (over, valid) = (make(now()), make(now() + 60));
+        assert!(store.token(&over).is_none());
+        assert!(store.token(&valid).is_some());
+        assert_eq!(store.tokens.len(), 2, "still in the list");
+    }
+
+    #[test]
     fn tokens_have_the_rights_of_their_group_until_they_are_revoked() {
         let mut store = Store::in_memory(&channels()).unwrap();
         let make = |store: &mut Store, group| {
             store
-                .change(|tx| new_token(tx, "Cup", group, "Ann"))
+                .change(|tx| new_token(tx, "Cup", group, "Ann", 0))
                 .unwrap()
         };
         let token = make(&mut store, Some(3));

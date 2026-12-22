@@ -13,6 +13,9 @@ Moving from TeamSpeak 3? This shows what can be taken over, without changing any
   voxden-server import-ts3 ts3server.sqlitedb
 All steps: https://github.com/TacAM-DEV/voxden/blob/main/docs/teamspeak-import.md
 
+The first start also asks whether programs such as bots may control the server over
+HTTP (API). As a service it does not ask: "voxden-server --api" switches it on.
+
 Set a password in voxden-server.toml and restart the server before others
 can reach it. Give your users the address, the password and the fingerprint
 that the server prints when it starts.

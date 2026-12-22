@@ -1,6 +1,6 @@
 //! The HTTP API next to real clients.
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use serde_json::{json, Value};
 use tokio::{
@@ -31,16 +31,24 @@ struct TestServer {
 }
 
 fn start() -> TestServer {
-    let config = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        api: Some("127.0.0.1:0".parse().unwrap()),
-        ..Config::default()
-    };
+    start_with("", None)
+}
+
+/// `more`: lines for the configuration. In `dir` the server follows it.
+fn start_with(more: &str, dir: Option<&Path>) -> TestServer {
+    let text = config(&format!("api = \"127.0.0.1:0\"\n{more}"));
+    if let Some(dir) = dir {
+        std::fs::write(Config::path(dir), &text).unwrap();
+    }
+    let config = Config::parse(&text).unwrap();
     let identity = Identity::generate().unwrap();
     let fingerprint = identity.fingerprint();
     let mut store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
     let admin_key = store.first_key.take().unwrap();
-    let server = Server::bind(&config, identity, store).unwrap();
+    let mut server = Server::bind(&config, identity, store).unwrap();
+    if let Some(dir) = dir {
+        server.follow_config(dir);
+    }
     let address = server.local_addr().unwrap().to_string();
     let api = server.api_addr().unwrap();
     tokio::spawn(server.run());
@@ -50,6 +58,10 @@ fn start() -> TestServer {
         fingerprint,
         admin_key,
     }
+}
+
+fn config(more: &str) -> String {
+    format!("name = \"Test\"\nbind = \"127.0.0.1:0\"\nmax_users = 64\n{more}")
 }
 
 struct Person {
@@ -161,10 +173,15 @@ struct Program {
 
 impl Program {
     async fn open(&self, method: &str, path: &str, body: &str) -> TcpStream {
+        self.open_for("", method, path, body).await
+    }
+
+    /// `forwarded`: for whom a proxy asks.
+    async fn open_for(&self, forwarded: &str, method: &str, path: &str, body: &str) -> TcpStream {
         let mut stream = TcpStream::connect(self.api).await.unwrap();
         let request = format!(
             "{method} /api/v1{path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
-             Authorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
+             {forwarded}Authorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
             self.token,
             body.len()
         );
@@ -177,13 +194,15 @@ impl Program {
             Value::Null => String::new(),
             body => body.to_string(),
         };
-        let mut stream = self.open(method, path, &body).await;
-        let mut answer = String::new();
-        let read = stream.read_to_string(&mut answer);
-        timeout(WAIT, read).await.unwrap().unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-        (status, serde_json::from_str(body).unwrap_or(Value::Null))
+        answer(self.open(method, path, &body).await).await
+    }
+
+    /// The status for somebody behind a proxy.
+    async fn status_for(&self, address: &str) -> u16 {
+        let forwarded = format!("X-Forwarded-For: {address}\r\n");
+        answer(self.open_for(&forwarded, "GET", "/server", "").await)
+            .await
+            .0
     }
 
     async fn get(&self, path: &str) -> Value {
@@ -196,6 +215,15 @@ impl Program {
         let stream = self.open("GET", "/events", "").await;
         Events(BufReader::new(stream))
     }
+}
+
+async fn answer(mut stream: TcpStream) -> (u16, Value) {
+    let mut answer = String::new();
+    let read = stream.read_to_string(&mut answer);
+    timeout(WAIT, read).await.unwrap().unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
 }
 
 struct Events(BufReader<TcpStream>);
@@ -640,4 +668,100 @@ async fn too_many_requests_are_refused() {
         refused += u32::from(cup.call("GET", "/server", Value::Null).await.0 == 429);
     }
     assert!(refused > 0);
+}
+
+#[tokio::test]
+async fn wrong_tokens_are_slowed_down_but_never_a_valid_one() {
+    let server = start();
+    let mut admin = server.admin().await;
+    let cup = server.token(&mut admin, GUEST).await;
+    let guess = Program {
+        token: "voxden_wrong".into(),
+        ..cup.clone()
+    };
+    for i in 0..10 {
+        assert_eq!(guess.status_for("198.51.100.1").await, 401, "{i}");
+    }
+    assert_eq!(guess.status_for("198.51.100.1").await, 429);
+    // Made up by the client in front of its real address.
+    assert_eq!(guess.status_for("192.0.2.1, 198.51.100.1").await, 429);
+    assert_eq!(guess.status_for("198.51.100.2").await, 401);
+    assert_eq!(cup.status_for("198.51.100.1").await, 200);
+}
+
+#[tokio::test]
+async fn only_allowed_addresses_get_in() {
+    let server = start_with("api_allow = [\"203.0.113.7\", \"2001:db8::/64\"]", None);
+    let mut admin = server.admin().await;
+    let cup = server.token(&mut admin, GUEST).await;
+    assert_eq!(cup.status_for("203.0.113.7").await, 200);
+    assert_eq!(cup.status_for("2001:db8::5").await, 200);
+    assert_eq!(cup.status_for("198.51.100.1").await, 403);
+    assert_eq!(cup.status_for("203.0.113.7, 198.51.100.1").await, 403);
+    // The proxy does not say for whom it asks.
+    assert_eq!(cup.call("GET", "/server", Value::Null).await.0, 403);
+}
+
+#[tokio::test]
+async fn nobody_is_believed_who_is_no_proxy() {
+    let lines = "api_allow = [\"203.0.113.7\"]\napi_proxy = [\"192.0.2.1\"]";
+    let server = start_with(lines, None);
+    let mut admin = server.admin().await;
+    let cup = server.token(&mut admin, GUEST).await;
+    assert_eq!(cup.status_for("203.0.113.7").await, 403);
+}
+
+#[tokio::test]
+async fn one_address_cannot_take_all_connections() {
+    let server = start_with("api_proxy = []", None);
+    let mut open = Vec::new();
+    for _ in 0..40 {
+        open.push(TcpStream::connect(server.api).await.unwrap());
+    }
+    let mut closed = 0;
+    for mut stream in open {
+        let read = timeout(Duration::from_millis(100), stream.read_u8()).await;
+        closed += u32::from(read.is_ok());
+    }
+    assert_eq!(closed, 8);
+}
+
+#[tokio::test]
+async fn the_api_follows_the_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_with("", Some(dir.path()));
+    let mut admin = server.admin().await;
+    let mut cup = server.token(&mut admin, GUEST).await;
+    let mut events = cup.events().await;
+    events.until("snapshot").await;
+    let write = |lines: &str| std::fs::write(Config::path(dir.path()), config(lines)).unwrap();
+    let on = |api: SocketAddr| async move { TcpStream::connect(api).await.is_ok() };
+    let wait = Duration::from_secs(3);
+
+    // A mistake changes nothing.
+    write("api = \"127.0.0.1:0\"\napi_allow = [\"nonsense\"]");
+    tokio::time::sleep(wait).await;
+    assert_eq!(cup.call("GET", "/server", Value::Null).await.0, 200);
+
+    // Off: open streams end as well, and nobody leaves the server.
+    write("");
+    tokio::time::sleep(wait).await;
+    assert!(!on(cup.api).await);
+    assert!(events.next().await.is_none());
+
+    // On again, now only for one address.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    cup.api = free.local_addr().unwrap();
+    drop(free);
+    write(&format!(
+        "api = \"{}\"\napi_allow = [\"203.0.113.7\"]",
+        cup.api
+    ));
+    tokio::time::sleep(wait).await;
+    assert_eq!(cup.status_for("203.0.113.7").await, 200);
+    assert_eq!(cup.status_for("198.51.100.1").await, 403);
+    let users = 1;
+    assert_eq!(admin.room.users.len(), users);
+    admin.settle().await;
+    assert_eq!(admin.room.users.len(), users);
 }

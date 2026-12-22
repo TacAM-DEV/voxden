@@ -49,7 +49,7 @@ The server keeps everything in its data folder:
 
 | File | Holds |
 | --- | --- |
-| `voxden-server.toml` | name, address, password, user limits and the API; restart the server after a change |
+| `voxden-server.toml` | name, address, password, user limits and the API; restart the server after a change, except for the lines of the API |
 | `voxden.db` | channels, groups, rights, bans, mutes, locks, API tokens (hashes) and profile pictures; changed in the client |
 | `cert.der`, `key.der` | the server's identity; `key.der` is secret |
 
@@ -99,7 +99,8 @@ A and AAAA records to *DNS only*: its proxy does not forward UDP.
 ## Programs and bots (API)
 
 Tournament tools, bots and websites can create channels, move and mute users and follow what
-happens on the server over HTTP. It is off until you set `api` in `voxden-server.toml`:
+happens on the server over HTTP. It is off unless you want it: the server asks on its first
+start, and you can change it at any time in `voxden-server.toml`, also who may use it:
 [Control the server from outside](api.md).
 
 ## Updates

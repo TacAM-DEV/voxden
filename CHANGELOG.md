@@ -2,8 +2,14 @@
 
 ## Unreleased
 
-Only the client changed.
+The links need the new client, the changes of the API the new server.
 
+- **The API is better protected:** whoever keeps sending wrong tokens is slowed down by address,
+  while a valid token always gets through. With `api_allow` in `voxden-server.toml` only the
+  addresses you name may use it. [How it works](docs/api.md#only-for-certain-addresses)
+- **The API on and off:** a new server asks on its first start whether you want it (without a
+  terminal: `voxden-server --api`). Later changes in `voxden-server.toml` count within seconds,
+  without a restart.
 - **Links that open a server and channel** (#17): a click on `voxden://voice.example.org/12/Squad%201`
   on a website, in an e-mail or in a message opens VoxDen, or uses the one that is running,
   connects and joins the channel. *Copy link* in the menus of the server and of a channel makes

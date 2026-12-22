@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    io::{BufRead, IsTerminal, Write},
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{bail, Result};
 use tracing::{info, warn};
@@ -14,6 +18,10 @@ const USAGE: &str = "Usage: voxden-server [DATA_DIR] [COMMAND]
 Without a command the server starts. DATA_DIR (default: current folder) holds
 voxden-server.toml, voxden.db, cert.der and key.der; missing files are created.
 
+Options for the first start:
+  --api [ADDRESS]    switches on the API for programs, usually on 127.0.0.1:9991.
+                     Later this is changed in voxden-server.toml.
+
 Commands:
   admin-key          prints a one-time key that makes its user an admin
   member-key NAME    prints a new key for a member of an imported server
@@ -24,9 +32,13 @@ Commands:
                      FOLDER holds the icons of the groups, for example
                      files/virtualserver_1/internal/icons.";
 
+const API_ADDRESS: &str = "127.0.0.1:9991";
+
 #[derive(Debug, PartialEq)]
 enum Command {
-    Run,
+    Run {
+        api: Option<SocketAddr>,
+    },
     AdminKey,
     MemberKey(String),
     ImportTs3 {
@@ -46,7 +58,13 @@ fn parse(args: &[&str]) -> Option<(PathBuf, Command)> {
         _ => (".", args),
     };
     let command = match rest {
-        [] => Command::Run,
+        [] => Command::Run { api: None },
+        ["--api"] => Command::Run {
+            api: API_ADDRESS.parse().ok(),
+        },
+        ["--api", address] => Command::Run {
+            api: Some(address.parse().ok()?),
+        },
         ["--help" | "-h"] => Command::Help,
         ["admin-key"] => Command::AdminKey,
         ["member-key", name] => Command::MemberKey(name.to_string()),
@@ -82,7 +100,7 @@ async fn main() -> Result<()> {
         bail!("{USAGE}");
     };
     match command {
-        Command::Run => run(&dir).await,
+        Command::Run { api } => run(&dir, api).await,
         Command::AdminKey => print_key(&dir, None),
         Command::MemberKey(name) => print_key(&dir, Some(&name)),
         Command::ImportTs3 {
@@ -148,14 +166,54 @@ fn import(
     Ok(())
 }
 
-async fn run(dir: &Path) -> Result<()> {
+/// Writes the configuration on the first start. Whoever sits in front of it is asked about
+/// the API; in a container or as a service it stays off without `--api`.
+fn first_start(dir: &Path, api: Option<SocketAddr>) -> Result<()> {
+    if Config::path(dir).exists() {
+        if api.is_some() && Config::load(dir)?.api.is_none() {
+            warn!("--api counts only for the first start: set api in voxden-server.toml");
+        }
+        return Ok(());
+    }
+    let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
+    let asks = api.is_none() && stdin.is_terminal() && stdout.is_terminal();
+    let api = if asks && wants_api(stdin.lock(), stdout.lock())? {
+        API_ADDRESS.parse().ok()
+    } else {
+        api
+    };
+    Config::create(dir, api)
+}
+
+fn wants_api(mut answers: impl BufRead, mut out: impl Write) -> Result<bool> {
+    writeln!(
+        out,
+        "Programs such as bots and tournament tools can control the server over HTTP (API).\n\
+         You can change this at any time in voxden-server.toml."
+    )?;
+    loop {
+        write!(out, "Switch on the API? [y/N] ")?;
+        out.flush()?;
+        let mut answer = String::new();
+        let end = answers.read_line(&mut answer)? == 0;
+        match answer.trim().to_ascii_lowercase().as_str() {
+            "y" | "yes" => return Ok(true),
+            "" | "n" | "no" => return Ok(false),
+            _ if end => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+async fn run(dir: &Path, api: Option<SocketAddr>) -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::fmt()
         .with_ansi(false)
         .with_env_filter(filter)
         .init();
 
-    let config = Config::load_or_create(dir)?;
+    first_start(dir, api)?;
+    let config = Config::load(dir)?;
     let identity = Identity::load_or_create(dir)?;
     let fingerprint = identity.fingerprint();
     let store = Store::open(dir, &config.first_channels())?;
@@ -163,20 +221,13 @@ async fn run(dir: &Path) -> Result<()> {
     if first_key.is_none() && !config.channels.is_empty() {
         info!("the channels in voxden-server.toml are no longer used, change them in the client");
     }
-    let server = Server::bind(&config, identity, store)?;
+    let mut server = Server::bind(&config, identity, store)?;
+    server.follow_config(dir);
     info!(
         "{APP_NAME} server {} listening on UDP {}",
         env!("CARGO_PKG_VERSION"),
         server.local_addr()?
     );
-    if let Some(api) = server.api_addr() {
-        info!("API listening on http://{api}/api/v1");
-        if !api.ip().is_loopback() {
-            warn!(
-                "the API can be reached from other computers without encryption: see docs/api.md"
-            );
-        }
-    }
     info!("fingerprint (clients show it on the first connection): {fingerprint}");
     if let Some(key) = first_key {
         info!("one-time key for the first admin (Connection > Use a key): {key}");
@@ -216,10 +267,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_question_about_the_api() {
+        let answer = |text: &str| {
+            let mut out = Vec::new();
+            let wants = wants_api(text.as_bytes(), &mut out).unwrap();
+            let asked = String::from_utf8(out).unwrap();
+            (wants, asked.matches("[y/N]").count())
+        };
+        assert_eq!(answer("y\n"), (true, 1));
+        assert_eq!(answer("YES\r\n"), (true, 1));
+        assert_eq!(answer("\n"), (false, 1));
+        assert_eq!(answer("no\n"), (false, 1));
+        assert_eq!(answer("what?\ny\n"), (true, 2));
+        assert_eq!(answer(""), (false, 1));
+        assert_eq!(answer("what?"), (false, 2));
+    }
+
+    #[test]
+    fn the_first_start_decides_about_the_api() {
+        // Tests have no terminal, like a container or a service.
+        let dir = tempfile::tempdir().unwrap();
+        let api = || Config::load(dir.path()).unwrap().api;
+        first_start(dir.path(), None).unwrap();
+        assert_eq!(api(), None);
+        // Not for a server that is there already.
+        first_start(dir.path(), Some(API_ADDRESS.parse().unwrap())).unwrap();
+        assert_eq!(api(), None);
+        std::fs::remove_file(Config::path(dir.path())).unwrap();
+        first_start(dir.path(), Some(API_ADDRESS.parse().unwrap())).unwrap();
+        assert_eq!(api(), Some(API_ADDRESS.parse().unwrap()));
+    }
+
+    #[test]
     fn arguments() {
         let parsed = |args: &[&str]| parse(args).map(|(d, c)| (d.display().to_string(), c));
-        assert_eq!(parsed(&[]), Some((".".into(), Command::Run)));
-        assert_eq!(parsed(&["/data"]), Some(("/data".into(), Command::Run)));
+        let run = |dir: &str, api: Option<&str>| {
+            let api = api.map(|a| a.parse().unwrap());
+            Some((dir.to_string(), Command::Run { api }))
+        };
+        assert_eq!(parsed(&[]), run(".", None));
+        assert_eq!(parsed(&["/data"]), run("/data", None));
+        assert_eq!(parsed(&["--api"]), run(".", Some("127.0.0.1:9991")));
+        let docker = ["/data", "--api", "0.0.0.0:9991"];
+        assert_eq!(parsed(&docker), run("/data", Some("0.0.0.0:9991")));
+        assert_eq!(parsed(&["--api", "yes"]), None);
         let key = |dir: &str| Some((dir.to_string(), Command::AdminKey));
         assert_eq!(parsed(&["admin-key"]), key("."));
         assert_eq!(parsed(&["/data", "admin-key"]), key("/data"));

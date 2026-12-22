@@ -3,6 +3,7 @@
 [← Back to the README](../README.md)
 
 - [Switch it on](#switch-it-on)
+- [Only for certain addresses](#only-for-certain-addresses)
 - [Make a token](#make-a-token)
 - [Coaches in tournaments: heard only during a timeout](#coaches-in-tournaments-heard-only-during-a-timeout)
 - [Keep teams in their channels](#keep-teams-in-their-channels)
@@ -16,20 +17,27 @@ server and, for making tokens, a client of VoxDen 0.10 or newer.
 
 ## Switch it on
 
-The API is off by default. Add this line to `voxden-server.toml` and restart the server:
+The API is off by default. On its first start in a terminal the server asks whether you want it;
+as a service it does not ask, there `voxden-server --api` switches it on at the first start.
+
+**Change it at any time** in `voxden-server.toml`. The server notices it within seconds, without a
+restart and without anybody leaving their conversation; its log says what it did:
 
 ```toml
 api = "127.0.0.1:9991"
 ```
 
-Now programs on the same computer can use it at `http://127.0.0.1:9991/api/v1`.
+Without this line, or with a `#` in front of it, the API is off. With it, programs on the same
+computer can use it at `http://127.0.0.1:9991/api/v1`.
 
-**In Docker** the API has to listen inside the container on all addresses, `api = "0.0.0.0:9991"`,
-and `docker-compose.yml` has to pass the port on, for this computer only:
+**In Docker** `./start-server.sh` asks before the first start. To switch it on later, set
+`api = "0.0.0.0:9991"` in the configuration (inside the container it has to listen on all
+addresses) and pass the port on in a file `docker-compose.override.yml`, for this computer only:
 
 ```yaml
+services:
+  voxden:
     ports:
-      - "9990:9990/udp"
       - "127.0.0.1:9991:9991"
 ```
 
@@ -41,6 +49,29 @@ tunnel. For Caddy this is enough:
 voice-api.example.org {
     reverse_proxy 127.0.0.1:9991
 }
+```
+
+## Only for certain addresses
+
+If only your tournament tool uses the API, let nobody else in, not even with a valid token:
+
+```toml
+api_allow = ["203.0.113.7", "2001:db8::/64"]
+```
+
+Without this line everybody with a token may use it. A mistake in the list never opens the API:
+the server does not start with it, and one that is running goes on as before and says so in its
+log. As soon as there is a list, also programs on the same computer need to be on it
+(`127.0.0.1`).
+
+**Behind a reverse proxy** every request comes from the proxy, so it has to tell who is asking, in
+the header `X-Forwarded-For`. Caddy does that by itself, nginx needs
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. The server believes only proxies
+on the same computer. For another one, or for a server in Docker, name it, for example Docker's
+own networks:
+
+```toml
+api_proxy = ["172.16.0.0/12"]
 ```
 
 ## Make a token
@@ -165,10 +196,10 @@ also while they are released. `groups` is empty for those who are only in the de
 | 200, 201, 204 | done; 204 has no body |
 | 400 | the request makes no sense, for example a wrong field |
 | 401 | no token, a wrong or a revoked one |
-| 403 | the group of the token may not do that |
+| 403 | the group of the token may not do that, or `api_allow` does not name your address |
 | 404 | there is no such channel, user or mute |
 | 409 | not possible right now, for example a full channel or a locked user |
-| 429 | too many requests: 20 per second, 100 at once |
+| 429 | too many requests: 20 per second, 100 at once; without a valid token 10, then one every 6 seconds |
 
 Errors say why: `{"error": "…"}`.
 
@@ -203,6 +234,11 @@ If the connection breaks, connect again; the snapshot brings the program up to d
 
 - Whoever has a token can do on your server what its group can. Keep it out of websites, public
   code and chats. The server stores only a hash of it.
+- Without a valid token the API answers nothing but an error. Who tries again and again is slowed
+  down by address (IPv6: by /64 network); a valid token always gets through. One address can have
+  32 connections at a time, all together 256; those of a reverse proxy are not counted by address.
+- This does not stop a flood from very many addresses. If you can, name the allowed ones, best also
+  in the firewall or the reverse proxy.
 - The log of the server names the token for every change, and who made or revoked one.
 - A token keeps working when the admin who made it loses their rights: revoke it if needed.
 - When its group is deleted, a token has only the rights of the default group left.

@@ -44,11 +44,11 @@ const WRONG_PASSWORDS: u32 = 10;
 /// The time in which they count, and then the wait.
 const LOCKOUT: Duration = Duration::from_secs(10 * 60);
 /// Addresses with wrong passwords that are remembered at most; the oldest go first.
-const MAX_REMEMBERED: usize = 4096;
+pub const MAX_REMEMBERED: usize = 4096;
 
 /// Where a connection comes from, for the limits per address. An IPv6 user usually has a
 /// whole /64 network and can change the address inside it at will.
-fn network_of(ip: IpAddr) -> IpAddr {
+pub fn network_of(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => {
             let bits = u128::from(v6) & !((1u128 << 64) - 1);
@@ -540,6 +540,12 @@ impl State {
         }
         self.clients[&id].send(self.api_tokens());
         Ok(())
+    }
+
+    /// Where the API listens from now on, `None` = it is off.
+    pub fn set_api(&mut self, address: Option<String>) {
+        self.api = address;
+        self.sync();
     }
 
     /// Whether a program could read channels, for the users to know.

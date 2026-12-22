@@ -7,6 +7,7 @@
 
 use std::{
     collections::HashMap,
+    net::IpAddr,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -25,26 +26,33 @@ use axum::{
     Router,
 };
 use futures_util::{stream, Stream};
+use hyper::service::{service_fn, Service};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use tokio::sync::{broadcast::error::RecvError, Semaphore};
+use tokio::{
+    sync::{broadcast::error::RecvError, Semaphore},
+    task::JoinSet,
+};
 use tracing::{debug, info, warn};
 use voxden_proto::{
     Channel, ChannelId, ChannelSpec, ClientMsg, LeftWhy, ServerMsg, Uid, User, UserId, PROTOCOL,
 };
 
 use crate::{
+    access::{Access, Brake, Knock},
     hub::{Hub, Refusal, State, NO_RIGHT},
     store::now,
-    RateLimit,
+    Places, RateLimit,
 };
 
 /// At the same time, open event streams included.
 const MAX_CONNECTIONS: usize = 256;
+/// Of those, from one address, but not from a proxy.
+const MAX_CONNECTIONS_PER_ADDRESS: usize = 32;
 /// For a client that sends its request too slowly, or nothing after the last one.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_BODY: usize = 64 * 1024;
@@ -283,6 +291,10 @@ fn unauthorized() -> Problem {
     Problem(StatusCode::UNAUTHORIZED, why.into())
 }
 
+fn too_many() -> Response {
+    Problem(StatusCode::TOO_MANY_REQUESTS, TOO_MANY.into()).into_response()
+}
+
 fn reply(status: StatusCode, body: &Value) -> Response {
     let headers = [
         (header::CONTENT_TYPE, "application/json"),
@@ -320,13 +332,42 @@ struct Api {
     hub: Arc<Hub>,
     /// By token.
     limits: Arc<Mutex<HashMap<UserId, RateLimit>>>,
+    access: Arc<Access>,
+    brake: Arc<Mutex<Brake>>,
 }
+
+/// The other end of the connection, maybe a proxy.
+#[derive(Clone, Copy)]
+struct Peer(IpAddr);
+
+const TOO_MANY: &str = "too many requests, wait a moment";
 
 /// What a token acts as.
 #[derive(Clone, Copy)]
 struct Actor(UserId);
 
-async fn authorize(Shared(api): Shared<Api>, mut request: Request, next: Next) -> Response {
+async fn authorize(
+    Shared(api): Shared<Api>,
+    Extension(Peer(peer)): Extension<Peer>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let forwarded = request.headers().get_all("x-forwarded-for").iter();
+    // What is no text counts as nonsense, not as if it were not there.
+    let forwarded = forwarded.map(|v| v.to_str().unwrap_or("?"));
+    let ip = api.access.client(peer, forwarded);
+    if !api.access.allows(ip) {
+        return match api.brake.lock().unwrap().wrong_token(ip) {
+            Knock::Answer { first } => {
+                if first {
+                    info!(%ip, "API: refused, not in api_allow");
+                }
+                let why = format!("the server does not allow {ip} to use the API");
+                Problem(StatusCode::FORBIDDEN, why).into_response()
+            }
+            Knock::Refuse { .. } => too_many(),
+        };
+    }
     let given = request.headers().get(header::AUTHORIZATION);
     let given = given.and_then(|v| v.to_str().ok()?.split_once(' '));
     let token = given.filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"));
@@ -335,10 +376,18 @@ async fn authorize(Shared(api): Shared<Api>, mut request: Request, next: Next) -
         let token = state.store().token(token.trim())?;
         Some((token.user.id, token.user.nick.clone()))
     });
-    // Tokens are 256 random bits, so guessing needs no wait or lockout. A lockout would also
-    // hit everybody behind the same reverse proxy.
+    // Tokens are 256 random bits, so guessing is hopeless. A valid one always gets through: a
+    // lockout would also hit others behind the same router or proxy.
     let Some((id, name)) = found else {
-        return unauthorized().into_response();
+        return match api.brake.lock().unwrap().wrong_token(ip) {
+            Knock::Answer { .. } => unauthorized().into_response(),
+            Knock::Refuse { first } => {
+                if first {
+                    warn!(%ip, "API: many requests without a valid token, slowed down");
+                }
+                too_many()
+            }
+        };
     };
     let allowed = {
         let mut limits = api.limits.lock().unwrap();
@@ -346,8 +395,7 @@ async fn authorize(Shared(api): Shared<Api>, mut request: Request, next: Next) -
         limits.entry(id).or_insert_with(fresh).allow()
     };
     if !allowed {
-        let why = "too many requests, wait a moment";
-        return Problem(StatusCode::TOO_MANY_REQUESTS, why.into()).into_response();
+        return too_many();
     }
     let (method, path) = (request.method().clone(), request.uri().path().to_string());
     request.extensions_mut().insert(Actor(id));
@@ -734,10 +782,12 @@ async fn events(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-fn router(hub: Arc<Hub>) -> Router {
+fn router(hub: Arc<Hub>, access: Arc<Access>) -> Router {
     let api = Api {
         hub,
         limits: Arc::default(),
+        access,
+        brake: Arc::default(),
     };
     let v1 = Router::new()
         .route("/server", get(server))
@@ -768,10 +818,14 @@ fn router(hub: Arc<Hub>) -> Router {
     Router::new().nest("/api/v1", v1)
 }
 
-pub async fn run(hub: Arc<Hub>, listener: std::net::TcpListener) -> Result<()> {
+/// Dropping this ends all connections.
+pub async fn run(hub: Arc<Hub>, listener: std::net::TcpListener, access: Access) -> Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    let router = router(hub);
+    let access = Arc::new(access);
+    let router = router(hub, access.clone());
     let places = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let by_address = Places::default();
+    let mut connections = JoinSet::new();
     loop {
         let place = places.clone().acquire_owned().await?;
         let (connection, peer) = match listener.accept().await {
@@ -783,9 +837,24 @@ pub async fn run(hub: Arc<Hub>, listener: std::net::TcpListener) -> Result<()> {
                 continue;
             }
         };
-        let service = TowerToHyperService::new(router.clone());
-        tokio::spawn(async move {
-            let _place = place;
+        while connections.try_join_next().is_some() {}
+        let ip = peer.ip().to_canonical();
+        let each = if access.is_proxy(ip) {
+            MAX_CONNECTIONS
+        } else {
+            MAX_CONNECTIONS_PER_ADDRESS
+        };
+        let Some(mine) = by_address.take(ip, MAX_CONNECTIONS, each) else {
+            debug!(%peer, "API: too many connections from there");
+            continue;
+        };
+        let router = TowerToHyperService::new(router.clone());
+        let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+            request.extensions_mut().insert(Peer(ip));
+            router.call(request)
+        });
+        connections.spawn(async move {
+            let _places = (place, mine);
             let result = hyper::server::conn::http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(HEADER_TIMEOUT)

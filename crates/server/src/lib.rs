@@ -1,6 +1,7 @@
 //! VoxDen server: keeps the list of channels and users and relays voice packets.
 //! It never decodes audio.
 
+mod access;
 mod api;
 mod auth;
 mod config;
@@ -11,7 +12,8 @@ pub mod ts3;
 
 use std::{
     collections::HashMap,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, SocketAddr, TcpListener},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -21,12 +23,14 @@ use quinn::{
     crypto::rustls::{HandshakeData, QuicServerConfig},
     Endpoint, Incoming, VarInt,
 };
-use tracing::{debug, error, warn};
+use tokio::task::JoinSet;
+use tracing::{debug, error, info, warn};
 use voxden_proto::{
     alpn_up_to, protocol_of, read_msg, write_msg, ClientMsg, RejectReason, ServerMsg,
     MAX_CLIENT_MSG, PROTOCOL,
 };
 
+use config::ApiConfig;
 use hub::Hub;
 use store::Store;
 
@@ -36,6 +40,8 @@ pub use config::{ChannelConfig, Config, Identity};
 const PROBE_INTERVAL: Duration = Duration::from_millis(500);
 /// How often the server looks for mutes and releases that are over.
 const TICK: Duration = Duration::from_millis(250);
+/// How often the server looks for changes in its configuration.
+const CONFIG_CHECK: Duration = Duration::from_secs(1);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections that have not logged in yet.
 const MAX_PENDING: usize = 64;
@@ -62,11 +68,21 @@ impl RateLimit {
         }
     }
 
-    fn allow(&mut self) -> bool {
+    fn refill(&mut self) {
         let now = Instant::now();
         let refill = now.duration_since(self.last).as_secs_f32() * self.per_second;
         self.tokens = (self.tokens + refill).min(self.burst);
         self.last = now;
+    }
+
+    /// Nothing happened for so long that it is like new.
+    fn is_full(&mut self) -> bool {
+        self.refill();
+        self.tokens >= self.burst
+    }
+
+    fn allow(&mut self) -> bool {
+        self.refill();
         let ok = self.tokens >= 1.0;
         if ok {
             self.tokens -= 1.0;
@@ -75,36 +91,37 @@ impl RateLimit {
     }
 }
 
-/// Counts the connections that have not logged in yet.
+/// Counts connections by address, for example those that have not logged in yet.
 #[derive(Clone, Default)]
-struct Pending(Arc<Mutex<HashMap<IpAddr, usize>>>);
+struct Places(Arc<Mutex<HashMap<IpAddr, usize>>>);
 
-/// One of them; gives its place back when dropped.
-struct PendingSlot {
-    pending: Pending,
+/// One of them; given back when dropped.
+struct Place {
+    places: Places,
     ip: IpAddr,
 }
 
-impl Pending {
-    fn take(&self, ip: IpAddr) -> Option<PendingSlot> {
+impl Places {
+    /// At most `all` together and `each` from one address.
+    fn take(&self, ip: IpAddr, all: usize, each: usize) -> Option<Place> {
         let ip = ip.to_canonical();
         let mut counts = self.0.lock().unwrap();
-        let all: usize = counts.values().sum();
+        let taken: usize = counts.values().sum();
         let mine = counts.get(&ip).copied().unwrap_or(0);
-        if all >= MAX_PENDING || mine >= MAX_PENDING_PER_ADDRESS {
+        if taken >= all || mine >= each {
             return None;
         }
         *counts.entry(ip).or_default() += 1;
-        Some(PendingSlot {
-            pending: self.clone(),
+        Some(Place {
+            places: self.clone(),
             ip,
         })
     }
 }
 
-impl Drop for PendingSlot {
+impl Drop for Place {
     fn drop(&mut self) {
-        let mut counts = self.pending.0.lock().unwrap();
+        let mut counts = self.places.0.lock().unwrap();
         if let Some(count) = counts.get_mut(&self.ip) {
             *count -= 1;
             if *count == 0 {
@@ -117,7 +134,90 @@ impl Drop for PendingSlot {
 pub struct Server {
     endpoint: Endpoint,
     hub: Arc<Hub>,
-    api: Option<std::net::TcpListener>,
+    api: Option<(TcpListener, ApiConfig)>,
+    /// Where the configuration is, to follow its changes.
+    dir: Option<PathBuf>,
+}
+
+fn listen(address: SocketAddr) -> Result<TcpListener> {
+    let listener = TcpListener::bind(address)
+        .with_context(|| format!("the API cannot listen on {address}"))?;
+    listener.set_nonblocking(true)?;
+    Ok(listener)
+}
+
+/// The API, for as long as the result is kept.
+fn start_api(hub: &Arc<Hub>, listener: TcpListener, config: &ApiConfig) -> JoinSet<()> {
+    if let Ok(address) = listener.local_addr() {
+        info!("API listening on http://{address}/api/v1");
+        if !address.ip().is_loopback() {
+            warn!(
+                "the API can be reached from other computers without encryption: see docs/api.md"
+            );
+        }
+    }
+    let mut api = JoinSet::new();
+    let (hub, access) = (hub.clone(), config.access.clone());
+    api.spawn(async move {
+        if let Err(e) = api::run(hub, listener, access).await {
+            error!("the API stopped: {e:#}");
+        }
+    });
+    api
+}
+
+/// Runs the API and follows the configuration in `dir`, so that nobody has to leave their
+/// conversation because the API is switched on or off.
+async fn keep_api(hub: Arc<Hub>, api: Option<(TcpListener, ApiConfig)>, dir: Option<PathBuf>) {
+    let mut current = api.as_ref().map(|(_, config)| config.clone());
+    let mut running = api.map(|(listener, config)| start_api(&hub, listener, &config));
+    let Some(path) = dir.map(|dir| Config::path(&dir)) else {
+        return std::future::pending().await;
+    };
+    let (mut before, mut done) = (None::<String>, None);
+    loop {
+        tokio::time::sleep(CONFIG_CHECK).await;
+        let text = std::fs::read_to_string(&path).ok();
+        // Only when it stays the same for a while: an editor may be writing it right now, and
+        // half a file could leave out who is allowed.
+        let settled = text == before;
+        before = text;
+        if !settled || before == done {
+            continue;
+        }
+        done = before.clone();
+        let Some(text) = &before else {
+            continue;
+        };
+        let wanted = match Config::parse(text) {
+            Ok(config) => config.api(),
+            Err(e) => {
+                let path = path.display();
+                error!("error in {path}, the API goes on as before: {e:#}");
+                continue;
+            }
+        };
+        if wanted == current {
+            continue;
+        }
+        // All connections end, also those of programs that may still use it: they connect again.
+        if let Some(mut old) = running.take() {
+            old.shutdown().await;
+        }
+        let mut address = None;
+        match &wanted {
+            None => info!("the API is off now"),
+            Some(config) => match listen(config.address) {
+                Ok(listener) => {
+                    address = listener.local_addr().ok();
+                    running = Some(start_api(&hub, listener, config));
+                }
+                Err(e) => error!("the API is off: {e:#}"),
+            },
+        }
+        hub.state().set_api(address.map(|a| a.to_string()));
+        current = wanted;
+    }
 }
 
 impl Server {
@@ -151,19 +251,20 @@ impl Server {
 
         let endpoint = Endpoint::server(quic, config.bind)
             .with_context(|| format!("cannot listen on {}", config.bind))?;
-        let api = config.api.map(|address| {
-            let listener = std::net::TcpListener::bind(address)
-                .with_context(|| format!("the API cannot listen on {address}"))?;
-            listener.set_nonblocking(true)?;
-            anyhow::Ok(listener)
-        });
+        let api = config.api().map(|c| anyhow::Ok((listen(c.address)?, c)));
         let api = api.transpose()?;
-        let address = api.as_ref().map(|l| l.local_addr()).transpose()?;
+        let address = api.as_ref().map(|(l, _)| l.local_addr()).transpose()?;
         Ok(Self {
             endpoint,
             hub: Arc::new(Hub::new(config, store, address.map(|a| a.to_string()))),
             api,
+            dir: None,
         })
+    }
+
+    /// Follows changes of the API in the configuration in `dir`.
+    pub fn follow_config(&mut self, dir: &Path) {
+        self.dir = Some(dir.into());
     }
 
     pub fn local_addr(&self) -> Result<SocketAddr> {
@@ -172,7 +273,7 @@ impl Server {
 
     /// Where the HTTP API listens, if it is on.
     pub fn api_addr(&self) -> Option<SocketAddr> {
-        self.api.as_ref()?.local_addr().ok()
+        self.api.as_ref()?.0.local_addr().ok()
     }
 
     /// A handle that can shut the server down with `close`.
@@ -183,7 +284,7 @@ impl Server {
     pub async fn run(self) {
         // Dropping the set ends them, also when this future itself is dropped. Otherwise they
         // would keep the hub, its connections and so the port.
-        let mut helpers = tokio::task::JoinSet::new();
+        let mut helpers = JoinSet::new();
         let hub = self.hub.clone();
         helpers.spawn(async move {
             let mut tick = tokio::time::interval(TICK);
@@ -192,15 +293,8 @@ impl Server {
                 hub.tick();
             }
         });
-        if let Some(listener) = self.api {
-            let hub = self.hub.clone();
-            helpers.spawn(async move {
-                if let Err(e) = api::run(hub, listener).await {
-                    error!("the API stopped: {e:#}");
-                }
-            });
-        }
-        let pending = Pending::default();
+        helpers.spawn(keep_api(self.hub.clone(), self.api, self.dir));
+        let pending = Places::default();
         while let Some(incoming) = self.endpoint.accept().await {
             // The sender of a first packet can be forged. Until it has proved that it gets
             // what is sent to its address, it gets one small packet and nothing is kept for
@@ -214,7 +308,8 @@ impl Server {
                 }
                 continue;
             }
-            let Some(permit) = pending.take(incoming.remote_address().ip()) else {
+            let ip = incoming.remote_address().ip();
+            let Some(permit) = pending.take(ip, MAX_PENDING, MAX_PENDING_PER_ADDRESS) else {
                 incoming.refuse();
                 continue;
             };
@@ -231,7 +326,7 @@ impl Server {
     }
 }
 
-async fn serve(hub: Arc<Hub>, incoming: Incoming, pending: PendingSlot) -> Result<()> {
+async fn serve(hub: Arc<Hub>, incoming: Incoming, pending: Place) -> Result<()> {
     let peer = incoming.remote_address();
     let login = async {
         let conn = incoming.await?;
@@ -325,17 +420,18 @@ mod tests {
 
     #[test]
     fn one_address_cannot_take_all_pending_places() {
-        let pending = Pending::default();
+        let pending = Places::default();
+        let take = |ip| pending.take(ip, MAX_PENDING, MAX_PENDING_PER_ADDRESS);
         let ip = |last| IpAddr::from([192, 0, 2, last]);
-        let mine: Vec<_> = (0..10).filter_map(|_| pending.take(ip(1))).collect();
+        let mine: Vec<_> = (0..10).filter_map(|_| take(ip(1))).collect();
         assert_eq!(mine.len(), MAX_PENDING_PER_ADDRESS);
         // The same address written as IPv6 counts as the same.
         let mapped = IpAddr::from(std::net::Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped());
-        assert!(pending.take(mapped).is_none());
-        let others: Vec<_> = (0..=255).filter_map(|n| pending.take(ip(n))).collect();
+        assert!(take(mapped).is_none());
+        let others: Vec<_> = (0..=255).filter_map(|n| take(ip(n))).collect();
         assert_eq!(mine.len() + others.len(), MAX_PENDING);
         drop(mine);
-        assert!(pending.take(ip(1)).is_some());
+        assert!(take(ip(1)).is_some());
     }
 
     #[test]

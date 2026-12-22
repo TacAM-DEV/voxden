@@ -2,7 +2,7 @@
 //! client shows or hides is only for comfort.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::IpAddr,
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -10,19 +10,20 @@ use std::{
 
 use anyhow::Result;
 use quinn::{Connection, VarInt};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
 use tracing::{error, info, warn};
 use voxden_proto::{
-    clean_chat, clean_line, clean_nick, is_avatar, is_icon, rights, Ban, Channel, ChannelId,
-    ChannelSpec, ChatTo, ClientMsg, Group, GroupId, GroupKind, GroupLook, LeftWhy, Member,
-    RejectReason, RightsOf, ServerMsg, Stats, Traffic, Uid, User, UserId, Value, VoicePacket,
-    CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS, MAX_DESCRIPTION_CHARS,
-    MAX_TOPIC_CHARS, NOT_MEASURED,
+    clean_chat, clean_line, clean_nick, is_avatar, is_icon, rights, ApiToken, Ban, Channel,
+    ChannelId, ChannelSpec, ChatTo, ClientMsg, Group, GroupId, GroupKind, GroupLook, LeftWhy,
+    Member, RejectReason, RightsOf, ServerMsg, Stats, Traffic, Uid, User, UserId, Value,
+    VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS,
+    MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS, NOT_MEASURED,
 };
 
 use crate::{
+    api::{self, ApiEvent},
     rights::{On, PersonId},
-    store::{self, is_password, now, KeyFor, NewChannel, Store},
+    store::{self, is_password, now, KeyFor, Mute, NewChannel, Store},
     Config, RateLimit,
 };
 
@@ -32,6 +33,10 @@ const MAX_CHANNELS: usize = 1000;
 const MAX_GROUPS: usize = 200;
 const MAX_REASON_CHARS: usize = 200;
 const MAX_ABOUT_CHARS: usize = 32;
+const MAX_TOKENS: usize = 50;
+const MAX_MUTES: usize = 1000;
+/// Events a program may be behind before it gets a new snapshot instead.
+const EVENT_QUEUE: usize = 1024;
 
 /// Wrong server passwords from one address before it has to wait.
 const WRONG_PASSWORDS: u32 = 10;
@@ -190,7 +195,7 @@ pub struct Hub {
     state: Mutex<State>,
 }
 
-struct State {
+pub struct State {
     next_id: UserId,
     clients: HashMap<UserId, Client>,
     lockout: Lockout,
@@ -200,10 +205,18 @@ struct State {
     groups: Vec<Group>,
     looks: Vec<GroupLook>,
     icons: Vec<u32>,
+    mutes: BTreeMap<Uid, Mute>,
+    api_reads_chat: bool,
+    /// Muted people who may talk until then. Not stored: after a restart they are muted.
+    released: HashMap<Uid, Instant>,
+    /// Where the API listens.
+    api: Option<String>,
+    pub events: broadcast::Sender<ApiEvent>,
 }
 
 /// Why a request was refused, for the user. `Done` = the answer was sent already.
-enum Refusal {
+#[derive(Debug)]
+pub enum Refusal {
     Text(String),
     Done,
 }
@@ -221,9 +234,9 @@ impl From<anyhow::Error> for Refusal {
     }
 }
 
-type Answer = Result<(), Refusal>;
+pub type Answer = Result<(), Refusal>;
 
-const NO_RIGHT: &str = "you do not have the right to do that";
+pub const NO_RIGHT: &str = "you do not have the right to do that";
 
 fn allow(ok: bool) -> Answer {
     if ok {
@@ -240,13 +253,227 @@ fn beats(power: i32, needed: i32) -> Answer {
 
 impl State {
     fn broadcast(&self, msg: ServerMsg) {
+        self.tell_api(|| api::event(self, &msg));
         for client in self.clients.values() {
             client.send(msg.clone());
         }
     }
 
+    /// Nothing is put together when nobody listens.
+    fn tell_api(&self, event: impl FnOnce() -> Option<ApiEvent>) {
+        if self.events.receiver_count() > 0 {
+            if let Some(event) = event() {
+                let _ = self.events.send(event);
+            }
+        }
+    }
+
     fn person(&self, id: UserId) -> Option<PersonId> {
-        self.store.person(&self.clients.get(&id)?.user.uid)
+        self.store.person(&self.actor(id).ok()?.uid)
+    }
+
+    /// Who asks for something: a connected user or a program with a token. Never use it for
+    /// the target of a request, as there is no connection behind a token.
+    fn actor(&self, id: UserId) -> Result<&User, Refusal> {
+        let token = || self.store.tokens.iter().find(|t| t.user.id == id);
+        match self.clients.get(&id) {
+            Some(client) => Ok(&client.user),
+            None => token().map(|t| &t.user).ok_or(Refusal::Done),
+        }
+    }
+
+    /// Whether nobody may hear this person right now.
+    fn is_silenced(&self, uid: &Uid) -> bool {
+        let muted = self.store.mutes.get(uid).is_some_and(|m| !m.is_over());
+        muted && self.released_for(uid).is_none()
+    }
+
+    /// How long a muted person may still talk.
+    pub fn released_for(&self, uid: &Uid) -> Option<Duration> {
+        let until = self.released.get(uid)?;
+        let left = until.checked_duration_since(Instant::now());
+        left.filter(|d| !d.is_zero())
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn users(&self) -> impl Iterator<Item = &User> {
+        self.clients.values().map(|c| &c.user)
+    }
+
+    pub fn away(&self, id: UserId) -> Option<&String> {
+        self.clients.get(&id)?.away.as_ref()
+    }
+
+    pub fn connected_seconds(&self, id: UserId) -> u64 {
+        let client = self.clients.get(&id);
+        client.map_or(0, |c| c.since.elapsed().as_secs())
+    }
+
+    /// Whether `id` may read what is written in this channel over the API.
+    pub fn may_read(&self, id: UserId, channel: ChannelId) -> bool {
+        self.right(id, Some(channel), "b_api_channel_textmessage_read") != 0
+    }
+
+    fn may_mute(&self, id: UserId, uid: &Uid) -> Answer {
+        let person = self.store.person(uid);
+        let needed = "i_client_needed_mute_power";
+        let needed = self.store.rules.of(person, None, needed);
+        beats(self.right(id, None, "i_client_mute_power"), needed)
+    }
+
+    /// By identity, so that connecting again does not help and it can be done in advance.
+    /// `seconds` 0 = until it is lifted.
+    pub fn mute(&mut self, id: UserId, uid: &Uid, reason: &str, seconds: u32) -> Answer {
+        self.may_mute(id, uid)?;
+        // First of all, so that whoever was muted before is silent even if storing fails.
+        self.released.remove(uid);
+        let old = self.store.mutes.get(uid);
+        if old.is_none() && self.store.mutes.len() >= MAX_MUTES {
+            return Err("there are too many muted users".into());
+        }
+        let online = self.users().find(|u| u.uid == *uid).map(|u| &u.nick);
+        let known = self.store.person(uid).map(|p| &self.store.people[&p].nick);
+        let nick = online.or(known).or(old.map(|m| &m.nick));
+        let mute = Mute {
+            nick: nick.cloned().unwrap_or_default(),
+            by: self.actor(id)?.nick.clone(),
+            reason: clean_line(reason, MAX_REASON_CHARS),
+            until: match seconds {
+                0 => 0,
+                s => now() + u64::from(s),
+            },
+        };
+        if old != Some(&mute) {
+            self.store
+                .change(|tx| store::set_mute(tx, uid, Some(&mute)))?;
+            info!(by = %mute.by, nick = %mute.nick, %uid, "muted for everybody");
+        }
+        Ok(())
+    }
+
+    pub fn unmute(&mut self, id: UserId, uid: &Uid) -> Answer {
+        self.may_mute(id, uid)?;
+        self.store.change(|tx| store::set_mute(tx, uid, None))?;
+        self.released.remove(uid);
+        info!(by = %self.actor(id)?.nick, %uid, "no longer muted");
+        Ok(())
+    }
+
+    /// Lets a muted person talk for a while, `None` = end it now. The mute comes back by
+    /// itself, whatever happens to the program that asked for it.
+    pub fn release(&mut self, id: UserId, uid: &Uid, time: Option<Duration>) -> Answer {
+        self.may_mute(id, uid)?;
+        if !self.store.mutes.contains_key(uid) {
+            return Err("this user is not muted".into());
+        }
+        match time {
+            Some(time) => self.released.insert(uid.clone(), Instant::now() + time),
+            None => self.released.remove(uid),
+        };
+        info!(by = %self.actor(id)?.nick, %uid, ?time, "released");
+        Ok(())
+    }
+
+    /// Ends what was only for a while. Voice does not wait for this.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let before = self.released.len();
+        self.released.retain(|_, until| *until > now);
+        let mut changed = self.released.len() != before;
+        let over = self.store.mutes.iter().filter(|(_, m)| m.is_over());
+        let over: Vec<Uid> = over.map(|(uid, _)| uid.clone()).collect();
+        if !over.is_empty() {
+            let mut over = over.iter();
+            let result = self
+                .store
+                .change(|tx| over.try_for_each(|uid| store::set_mute(tx, uid, None)));
+            match result {
+                Ok(()) => changed = true,
+                Err(e) => error!("cannot end a mute: {e:#}"),
+            }
+        }
+        if changed {
+            self.sync();
+        }
+    }
+
+    fn api_tokens(&self) -> ServerMsg {
+        let tokens = self.store.tokens.iter().map(|t| {
+            let groups = self.store.rules.server_groups.get(&t.person);
+            ApiToken {
+                id: t.id,
+                name: t.user.nick.clone(),
+                group: groups.and_then(|g| g.first().copied()),
+                by: t.by.clone(),
+                created: t.created,
+            }
+        });
+        ServerMsg::ApiTokens {
+            address: self.api.clone(),
+            tokens: tokens.collect(),
+        }
+    }
+
+    fn create_api_token(&mut self, id: UserId, name: &str, group: GroupId) -> Answer {
+        self.has(id, None, "b_api_token_manage")?;
+        let name = clean_nick(name).ok_or("the token needs a name")?;
+        if self.store.tokens.len() >= MAX_TOKENS {
+            return Err("there are too many tokens".into());
+        }
+        let found = self.group(group)?;
+        if found.kind != GroupKind::Server {
+            return Err("tokens are for server groups only".into());
+        }
+        // Everybody has the rights of the default group anyway.
+        let group = (!found.default).then_some(group);
+        if let Some(group) = group {
+            // A token must not give more than its maker could give by hand.
+            let needed = On::Group(group);
+            let needed = self
+                .store
+                .rules
+                .needed(needed, "i_group_needed_member_add_power");
+            beats(self.right(id, None, "i_group_member_add_power"), needed)?;
+        }
+        let by = self.user(id)?.nick.clone();
+        let token = self
+            .store
+            .change(|tx| store::new_token(tx, &name, group, &by))?;
+        info!(%by, %name, "API token made");
+        self.clients[&id].send(ServerMsg::NewApiToken { name, token });
+        self.clients[&id].send(self.api_tokens());
+        Ok(())
+    }
+
+    fn delete_api_token(&mut self, id: UserId, token: u32) -> Answer {
+        self.has(id, None, "b_api_token_manage")?;
+        let found = self.store.tokens.iter().find(|t| t.id == token).cloned();
+        if let Some(found) = found {
+            self.store.change(|tx| store::delete_token(tx, &found))?;
+            let by = &self.user(id)?.nick;
+            info!(%by, name = %found.user.nick, "API token revoked");
+        }
+        self.clients[&id].send(self.api_tokens());
+        Ok(())
+    }
+
+    /// Whether a program could read channels, for the users to know.
+    fn does_api_read_chat(&self) -> bool {
+        let name = "b_api_channel_textmessage_read";
+        let rules = &self.store.rules;
+        let reads = |person| {
+            let mut channels = self.store.channels.iter();
+            channels.any(|c| rules.of(Some(person), Some(c.id), name) != 0)
+        };
+        self.api.is_some() && self.store.tokens.iter().any(|t| reads(t.person))
+    }
+
+    fn server_mute(&self, user: &User) -> ServerMsg {
+        let by = self.mutes.get(&user.uid).map(|m| m.by.clone());
+        ServerMsg::ServerMute { id: user.id, by }
     }
 
     /// The value of a right for a connected user, in a channel or on the whole server.
@@ -258,14 +485,15 @@ impl State {
         allow(self.right(id, channel, name) != 0)
     }
 
-    fn user(&self, id: UserId) -> Result<&User, Refusal> {
+    /// Somebody who is connected.
+    pub fn user(&self, id: UserId) -> Result<&User, Refusal> {
         let client = self.clients.get(&id);
         client
             .map(|c| &c.user)
             .ok_or_else(|| "this user has left".into())
     }
 
-    fn channel(&self, id: ChannelId) -> Result<&Channel, Refusal> {
+    pub fn channel(&self, id: ChannelId) -> Result<&Channel, Refusal> {
         self.store
             .channel(id)
             .ok_or_else(|| "this channel is gone".into())
@@ -324,6 +552,9 @@ impl State {
         let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
         if !client.chat_limit.allow() {
             return Err(TOO_FAST.into());
+        }
+        if to == ChatTo::Channel {
+            self.tell_api(|| Some(api::message(self.user(id).ok()?, channel, &text)));
         }
         let msg = ServerMsg::Said { from: id, to, text };
         for client in self.clients.values().filter(|c| match to {
@@ -386,7 +617,7 @@ impl State {
     }
 
     /// Tells everybody what is different since the last time. Called after every change.
-    fn sync(&mut self) {
+    pub fn sync(&mut self) {
         self.drop_empty_channels();
         if self.channels != self.store.channels {
             self.channels = self.store.channels.clone();
@@ -416,6 +647,20 @@ impl State {
             self.icons = icons;
             self.broadcast(ServerMsg::Icons(self.icons.clone()));
         }
+        let reads = self.does_api_read_chat();
+        if self.api_reads_chat != reads {
+            self.api_reads_chat = reads;
+            self.broadcast(ServerMsg::ApiReadsChat(reads));
+        }
+        if self.mutes != self.store.mutes {
+            let old = std::mem::replace(&mut self.mutes, self.store.mutes.clone());
+            for user in self.users() {
+                if old.get(&user.uid) != self.mutes.get(&user.uid) {
+                    self.broadcast(self.server_mute(user));
+                }
+            }
+            self.tell_api(|| Some(api::mutes_changed(self)));
+        }
         let ids: Vec<UserId> = self.clients.keys().copied().collect();
         for id in ids {
             let fresh = self.describe(&self.clients[&id].user);
@@ -439,7 +684,7 @@ impl State {
         let power = rules.of(person, Some(user.channel), "i_client_talk_power");
         let needed = rules.needed(On::Channel(user.channel), "i_client_needed_talk_power");
         User {
-            can_talk: power >= needed,
+            can_talk: power >= needed && !self.is_silenced(&user.uid),
             groups: person
                 .and_then(|p| rules.server_groups.get(&p).cloned())
                 .unwrap_or_default(),
@@ -535,6 +780,7 @@ impl State {
             CLOSE_REMOVED
         });
         client.conn.close(code, text.as_bytes());
+        self.tell_api(|| Some(api::left(self, &client.user, &why)));
         self.broadcast(ServerMsg::UserLeft { id, why });
         self.sync();
     }
@@ -683,7 +929,11 @@ impl State {
         Ok(())
     }
 
-    fn create_channel(&mut self, id: UserId, mut spec: ChannelSpec) -> Answer {
+    pub fn create_channel(
+        &mut self,
+        id: UserId,
+        mut spec: ChannelSpec,
+    ) -> Result<ChannelId, Refusal> {
         self.check_spec(&mut spec)?;
         if self.store.channels.len() >= MAX_CHANNELS {
             return Err("there are too many channels".into());
@@ -722,7 +972,7 @@ impl State {
         if parent_is_temporary && !spec.temporary {
             return Err("a permanent channel cannot be inside a temporary one".into());
         }
-        let user = self.user(id)?.clone();
+        let user = self.actor(id)?.clone();
         let admins = self.store.channel_admin_group;
         let channel = self.store.change(|tx| {
             let channel = store::new_channel(
@@ -755,7 +1005,15 @@ impl State {
             self.broadcast(ServerMsg::Channels(self.channels.clone()));
             self.relocate(id, channel, None, None);
         }
-        Ok(())
+        Ok(channel)
+    }
+
+    /// The channel above this one on the same level, 0 = it is the first.
+    pub fn above(&self, channel: &Channel) -> ChannelId {
+        let siblings = self.store.channels.iter();
+        let siblings = siblings.filter(|c| c.parent == channel.parent);
+        let above = siblings.map(|c| c.id).take_while(|c| *c != channel.id);
+        above.last().unwrap_or(0)
     }
 
     fn edit_channel(&mut self, id: UserId, channel: ChannelId, mut spec: ChannelSpec) -> Answer {
@@ -768,13 +1026,8 @@ impl State {
             .rules
             .needed(needed, "i_channel_needed_modify_power");
         allow(self.right(id, at, "i_channel_modify_power") >= needed)?;
-        let siblings = |parent| {
-            let all = self.store.channels.iter();
-            all.filter(move |c| c.parent == parent).map(|c| c.id)
-        };
-        let above = siblings(old.parent).take_while(|c| *c != channel).last();
         let is_moved = spec.parent != old.parent;
-        let is_sorted = is_moved || spec.after != above.unwrap_or(0);
+        let is_sorted = is_moved || spec.after != self.above(&old);
         let password = spec.password.clone();
         for (wanted, name) in [
             (spec.name != old.name, "b_channel_modify_name"),
@@ -1215,11 +1468,10 @@ impl State {
         }
     }
 
-    fn act(&mut self, id: UserId, msg: ClientMsg, password_ok: bool) -> Answer {
-        if !self.clients.contains_key(&id) {
-            // Removed while this was on its way.
-            return Err(Refusal::Done);
-        }
+    /// The API passes on only what does not answer to a connection.
+    pub fn act(&mut self, id: UserId, msg: ClientMsg, password_ok: bool) -> Answer {
+        // Removed while this was on its way?
+        self.actor(id)?;
         match msg {
             ClientMsg::Hello { .. } => {}
             ClientMsg::Join { channel, .. } => {
@@ -1367,6 +1619,24 @@ impl State {
                 self.has(id, None, "b_icon_manage")?;
                 self.store.delete_icon(icon)?;
             }
+            ClientMsg::MuteUser(user) => {
+                if user == id {
+                    return Err("that is you".into());
+                }
+                let uid = self.user(user)?.uid.clone();
+                self.mute(id, &uid, "", 0)?;
+            }
+            ClientMsg::UnmuteUser(user) => {
+                let uid = self.user(user)?.uid.clone();
+                self.unmute(id, &uid)?;
+            }
+            ClientMsg::GetApiTokens => {
+                self.has(id, None, "b_api_token_manage")?;
+                self.clients[&id].send(self.api_tokens());
+                return Err(Refusal::Done);
+            }
+            ClientMsg::CreateApiToken { name, group } => self.create_api_token(id, &name, group)?,
+            ClientMsg::DeleteApiToken(token) => self.delete_api_token(id, token)?,
             ClientMsg::GetStats(user) => self.stats(id, user)?,
             ClientMsg::GetMembers => {
                 self.send_members(id)?;
@@ -1405,7 +1675,7 @@ impl State {
                 if self.user(user)?.channel == start {
                     return Err("this user is in the first channel already".into());
                 }
-                let by = Some(self.user(id)?.nick.clone());
+                let by = Some(self.actor(id)?.nick.clone());
                 let reason = clean_line(&reason, MAX_REASON_CHARS);
                 self.relocate(user, start, by, Some(reason));
             }
@@ -1416,7 +1686,7 @@ impl State {
                     "i_client_kick_from_server_power",
                     "i_client_needed_kick_from_server_power",
                 )?;
-                let by = self.user(id)?.nick.clone();
+                let by = self.actor(id)?.nick.clone();
                 let reason = clean_line(&reason, MAX_REASON_CHARS);
                 self.remove(user, LeftWhy::Kicked { by, reason });
             }
@@ -1451,10 +1721,12 @@ impl State {
                 )?;
                 // Nobody can be brought to a place the mover could not go to.
                 self.may_enter(id, &target)?;
-                let by = Some(self.user(id)?.nick.clone());
+                let by = Some(self.actor(id)?.nick.clone());
                 self.relocate(user, channel, by, None);
             }
-            ClientMsg::CreateChannel(spec) => self.create_channel(id, spec)?,
+            ClientMsg::CreateChannel(spec) => {
+                self.create_channel(id, spec)?;
+            }
             ClientMsg::EditChannel(channel, spec) => self.edit_channel(id, channel, spec)?,
             ClientMsg::DeleteChannel(channel) => self.delete_channel(id, channel)?,
             ClientMsg::SetMember {
@@ -1520,6 +1792,7 @@ impl State {
             .store
             .people
             .iter()
+            .filter(|(_, p)| !p.uid.as_deref().is_some_and(store::is_api_uid))
             .map(|(person, p)| Member {
                 person: *person,
                 nick: p.nick.clone(),
@@ -1546,6 +1819,7 @@ impl State {
             .store
             .people
             .get(&person)
+            .filter(|p| !p.uid.as_deref().is_some_and(store::is_api_uid))
             .ok_or_else(|| Refusal::from("this member is gone"))?
             .clone();
         let online = self
@@ -1626,7 +1900,16 @@ fn because(reason: &str) -> String {
 }
 
 impl Hub {
-    pub fn new(config: &Config, store: Store) -> Self {
+    /// `api`: where the API listens.
+    pub fn new(config: &Config, store: Store, api: Option<String>) -> Self {
+        let hub = Self::silent(config, store, api);
+        let mut state = hub.state();
+        state.api_reads_chat = state.does_api_read_chat();
+        drop(state);
+        hub
+    }
+
+    fn silent(config: &Config, store: Store, api: Option<String>) -> Self {
         Self {
             name: config.name.clone(),
             password: config.password.clone(),
@@ -1640,13 +1923,22 @@ impl Hub {
                 groups: store.groups.clone(),
                 looks: store.looks(),
                 icons: store.icons.iter().copied().collect(),
+                mutes: store.mutes.clone(),
+                api_reads_chat: false,
+                released: HashMap::new(),
+                api,
+                events: broadcast::channel(EVENT_QUEUE).0,
                 store,
             }),
         }
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
+    pub fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
+    }
+
+    pub fn tick(&self) {
+        self.state().tick();
     }
 
     pub fn join(
@@ -1721,6 +2013,10 @@ impl Hub {
             channel_group: None,
         });
         state.broadcast(ServerMsg::UserJoined(user.clone()));
+        let muted = state.mutes.contains_key(uid);
+        if muted {
+            state.broadcast(state.server_mute(&user));
+        }
         if protocol < 3 {
             state.broadcast(ServerMsg::CannotChat(id));
         }
@@ -1772,7 +2068,13 @@ impl Hub {
         let client = &state.clients[&id];
         client.send(ServerMsg::GroupLooks(state.looks.clone()));
         client.send(ServerMsg::Icons(state.icons.clone()));
+        if state.api_reads_chat {
+            client.send(ServerMsg::ApiReadsChat(true));
+        }
         for (other, c) in &state.clients {
+            if state.mutes.contains_key(&c.user.uid) {
+                client.send(state.server_mute(&c.user));
+            }
             if let Some(text) = &c.away {
                 let (id, text) = (*other, Some(text.clone()));
                 client.send(ServerMsg::Away { id, text });
@@ -1850,7 +2152,8 @@ impl Hub {
         from.voice.packet(seq);
         from.active = Instant::now();
         let (state, from) = (&*state, &state.clients[&sender]);
-        if from.user.muted || !from.user.can_talk {
+        // Asked anew for every packet, so a release ends on time.
+        if from.user.muted || !from.user.can_talk || state.is_silenced(&from.user.uid) {
             return;
         }
         let channel = from.user.channel;

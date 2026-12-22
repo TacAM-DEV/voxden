@@ -7,6 +7,7 @@
 - [Configuration](#configuration)
 - [A name for your server](#a-name-for-your-server)
 - [Before you open the port](#before-you-open-the-port)
+- [Programs and bots (API)](#programs-and-bots-api)
 - [Updates](#updates)
 
 ## Download or Docker
@@ -48,8 +49,8 @@ The server keeps everything in its data folder:
 
 | File | Holds |
 | --- | --- |
-| `voxden-server.toml` | name, address, password and user limits; restart the server after a change |
-| `voxden.db` | channels, groups, rights, bans and profile pictures; changed in the client |
+| `voxden-server.toml` | name, address, password, user limits and the API; restart the server after a change |
+| `voxden.db` | channels, groups, rights, bans, mutes, API tokens (hashes) and profile pictures; changed in the client |
 | `cert.der`, `key.der` | the server's identity; `key.der` is secret |
 
 Keep `cert.der` and `key.der`: with new ones every client warns that the server has changed.
@@ -94,6 +95,12 @@ A and AAAA records to *DNS only*: its proxy does not forward UDP.
   The client shows the fingerprint on the first connection, so they can check it.
 
 <img src="images/trust.png" alt="The first connection to a server: the client shows the server's fingerprint and asks whether to trust it" width="820">
+
+## Programs and bots (API)
+
+Tournament tools, bots and websites can create channels, move and mute users and follow what
+happens on the server over HTTP. It is off until you set `api` in `voxden-server.toml`:
+[Control the server from outside](api.md).
 
 ## Updates
 

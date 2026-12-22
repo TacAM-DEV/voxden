@@ -925,7 +925,12 @@ impl App {
                     let names: Vec<&str> = names.map(|g| g.name.as_str()).collect();
                     names.join(", ")
                 };
-                let microphone = if user.can_talk {
+                let microphone = if let Some(by) = room.server_mutes.get(&id) {
+                    match user.can_talk {
+                        true => format!("muted for everybody by {by}, may talk for now"),
+                        false => format!("muted for everybody by {by}"),
+                    }
+                } else if user.can_talk {
                     on_off(user.muted)
                 } else {
                     "may not talk in this channel".into()
@@ -1115,7 +1120,11 @@ impl App {
                 };
                 ui.label(RichText::new(hint).color(colors.dim));
                 if room.me().is_some_and(|me| !me.can_talk) {
-                    ui.colored_label(colors.warning, "You may not talk in this channel");
+                    let text = match room.server_mutes.contains_key(&room.my_id) {
+                        true => "You are muted for everybody",
+                        false => "You may not talk in this channel",
+                    };
+                    ui.colored_label(colors.warning, text);
                 }
             });
         });

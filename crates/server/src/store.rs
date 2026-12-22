@@ -3,7 +3,7 @@
 //! it is read again after every change, so the two cannot drift apart.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::File,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -14,8 +14,8 @@ use aws_lc_rs::{digest, pbkdf2, rand};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use tracing::info;
 use voxden_proto::{
-    icon_id, rights, Channel, ChannelId, Group, GroupId, GroupKind, GroupLook, Uid, Value,
-    MAX_ICON_BYTES,
+    icon_id, rights, Channel, ChannelId, Group, GroupId, GroupKind, GroupLook, Uid, User, UserId,
+    Value, MAX_ICON_BYTES,
 };
 
 use crate::{
@@ -26,8 +26,8 @@ use crate::{
 pub const DB_FILE: &str = "voxden.db";
 const LOCK_FILE: &str = "voxden.lock";
 /// 2: the same tables, but with rights for messages and pokes. 3: profile pictures.
-/// 4: icons for groups.
-const SCHEMA_VERSION: i64 = 4;
+/// 4: icons for groups. 5: tokens for the API and users muted for everybody.
+const SCHEMA_VERSION: i64 = 5;
 const SCHEMA: &str = "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
 CREATE TABLE channels (
@@ -74,6 +74,24 @@ CREATE TABLE icons (id INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT;
 ";
 pub const MAX_ICONS: usize = 100;
 
+const API: &str = "
+-- Each token is a person of its own (uid api:ID), so the rights work as for everybody else.
+-- Only the hash is kept. AUTOINCREMENT: the number of a revoked token never comes back.
+CREATE TABLE api_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, person INTEGER NOT NULL, hash BLOB NOT NULL UNIQUE,
+    by TEXT NOT NULL, created INTEGER NOT NULL
+) STRICT;
+-- until 0: until somebody lifts it.
+CREATE TABLE mutes (
+    uid TEXT PRIMARY KEY, nick TEXT NOT NULL, by TEXT NOT NULL, reason TEXT NOT NULL,
+    until INTEGER NOT NULL
+) STRICT;
+";
+/// Real identities are hexadecimal, so nobody can connect as one of these.
+const API_UID: &str = "api:";
+/// Tokens act like users with a number from here on, which no connection ever gets.
+pub const FIRST_API_USER: UserId = 1 << 31;
+
 #[derive(Debug, Clone)]
 pub struct Person {
     pub uid: Option<Uid>,
@@ -97,6 +115,33 @@ impl BanRow {
     }
 }
 
+/// Somebody nobody hears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mute {
+    pub nick: String,
+    pub by: String,
+    pub reason: String,
+    /// 0 = until somebody lifts it.
+    pub until: u64,
+}
+
+impl Mute {
+    pub fn is_over(&self) -> bool {
+        self.until != 0 && self.until <= now()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TokenRow {
+    pub id: u32,
+    pub person: PersonId,
+    pub hash: Vec<u8>,
+    pub by: String,
+    pub created: u64,
+    /// What it acts as.
+    pub user: User,
+}
+
 #[derive(Debug, Default)]
 pub struct Data {
     /// Parents before their children, then in the order to show.
@@ -114,6 +159,8 @@ pub struct Data {
     pub avatars: HashMap<Uid, String>,
     /// The icons for groups; the files stay in the file.
     pub icons: BTreeSet<u32>,
+    pub tokens: Vec<TokenRow>,
+    pub mutes: BTreeMap<Uid, Mute>,
 }
 
 impl Data {
@@ -194,6 +241,7 @@ impl Store {
             tx.execute_batch(SCHEMA)?;
             tx.execute_batch(AVATARS)?;
             tx.execute_batch(ICONS)?;
+            tx.execute_batch(API)?;
             let admins = fill(&tx, channels)?;
             first_key = Some(new_key(&tx, KeyFor::Group(admins))?);
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -216,8 +264,12 @@ impl Store {
                 add_rights(&tx, PROFILE, profile_rights)?;
                 tx.execute_batch(AVATARS)?;
             }
-            add_rights(&tx, ICON_RIGHTS, icon_rights)?;
-            tx.execute_batch(ICONS)?;
+            if version <= 3 {
+                add_rights(&tx, ICON_RIGHTS, icon_rights)?;
+                tx.execute_batch(ICONS)?;
+            }
+            add_rights(&tx, &rights::OWN, own_rights)?;
+            tx.execute_batch(API)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -225,6 +277,8 @@ impl Store {
             "DELETE FROM bans WHERE until != 0 AND until <= ?1",
             [now() as i64],
         )?;
+        let sql = "DELETE FROM mutes WHERE until != 0 AND until <= ?1";
+        db.execute(sql, [now() as i64])?;
         let mut store = Self {
             db,
             data: Data::default(),
@@ -312,6 +366,12 @@ impl Store {
             tx.execute("DELETE FROM icons WHERE id = ?1", [id])?;
             Ok(())
         })
+    }
+
+    /// The token that belongs to this text, if it still counts.
+    pub fn token(&self, token: &str) -> Option<&TokenRow> {
+        let hash = digest::digest(&digest::SHA256, token.as_bytes());
+        self.tokens.iter().find(|t| t.hash == hash.as_ref())
     }
 
     pub fn icon(&self, id: u32) -> Result<Option<Vec<u8>>> {
@@ -525,6 +585,43 @@ fn load(db: &Connection) -> Result<Data> {
         }
         data.people.insert(r.get(0)?, person);
     }
+
+    // A token without its person does not count.
+    data.tokens = db
+        .prepare(
+            "SELECT t.id, t.person, t.hash, t.by, t.created, p.uid, p.nick
+             FROM api_tokens t JOIN people p ON p.id = t.person ORDER BY t.id",
+        )?
+        .query_map([], |r| {
+            let id: u32 = r.get(0)?;
+            Ok(TokenRow {
+                id,
+                person: r.get(1)?,
+                hash: r.get(2)?,
+                by: r.get(3)?,
+                created: r.get::<_, i64>(4)? as u64,
+                user: User {
+                    id: FIRST_API_USER | id,
+                    uid: r.get(5)?,
+                    nick: r.get(6)?,
+                    ..User::default()
+                },
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    data.mutes = db
+        .prepare("SELECT uid, nick, by, reason, until FROM mutes")?
+        .query_map([], |r| {
+            let mute = Mute {
+                nick: r.get(1)?,
+                by: r.get(2)?,
+                reason: r.get(3)?,
+                until: r.get::<_, i64>(4)? as u64,
+            };
+            Ok((r.get(0)?, mute))
+        })?
+        .collect::<Result<_, _>>()?;
 
     let mut query =
         db.prepare("SELECT id, uid, ip, nick, reason, by, until FROM bans ORDER BY id")?;
@@ -820,6 +917,53 @@ pub fn new_key(tx: &Transaction, what: KeyFor) -> Result<String> {
     Ok(key)
 }
 
+pub fn is_api_uid(uid: &str) -> bool {
+    uid.starts_with(API_UID)
+}
+
+/// Makes a token for a program with the rights of `group`, `None` = the default group.
+pub fn new_token(tx: &Transaction, name: &str, group: Option<GroupId>, by: &str) -> Result<String> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    let mut random = [0u8; 32];
+    rand::fill(&mut random).ok().context("no random numbers")?;
+    let token = format!("voxden_{}", URL_SAFE_NO_PAD.encode(random));
+    let hash = digest::digest(&digest::SHA256, token.as_bytes());
+    tx.execute(
+        "INSERT INTO api_tokens (person, hash, by, created) VALUES (0, ?1, ?2, ?3)",
+        params![hash.as_ref(), by, now() as i64],
+    )?;
+    let id = tx.last_insert_rowid();
+    let person = person_for(tx, &format!("{API_UID}{id}"), name)?;
+    let sql = "UPDATE api_tokens SET person = ?2 WHERE id = ?1";
+    tx.execute(sql, [id, person])?;
+    if let Some(group) = group {
+        set_member(tx, person, group, 0, true)?;
+    }
+    Ok(token)
+}
+
+pub fn delete_token(tx: &Transaction, token: &TokenRow) -> Result<()> {
+    let person = token.person;
+    tx.execute("DELETE FROM api_tokens WHERE id = ?1", [token.id])?;
+    tx.execute("DELETE FROM members WHERE person = ?1", [person])?;
+    let sql = "DELETE FROM rights WHERE layer IN (2, 3) AND a = ?1";
+    tx.execute(sql, [person])?;
+    tx.execute("DELETE FROM people WHERE id = ?1", [person])?;
+    Ok(())
+}
+
+pub fn set_mute(tx: &Transaction, uid: &str, mute: Option<&Mute>) -> Result<()> {
+    match mute {
+        Some(m) => tx.execute(
+            "INSERT OR REPLACE INTO mutes (uid, nick, by, reason, until)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![uid, m.nick, m.by, m.reason, m.until as i64],
+        )?,
+        None => tx.execute("DELETE FROM mutes WHERE uid = ?1", [uid])?,
+    };
+    Ok(())
+}
+
 /// Upper and lower case, spaces and dashes do not matter when typing a key.
 fn key_hash(key: &str) -> Vec<u8> {
     let key: String = key
@@ -928,6 +1072,19 @@ fn icon_rights(power: i32) -> Vec<(&'static str, i32)> {
             ("b_icon_manage", 1),
             ("i_max_icon_filesize", MAX_ICON_BYTES as i32),
             ("i_icon_id", 100),
+        ],
+        false => vec![],
+    }
+}
+
+/// The admins mute users for everybody and manage the API.
+fn own_rights(power: i32) -> Vec<(&'static str, i32)> {
+    match power > 0 {
+        true => vec![
+            ("i_client_mute_power", power),
+            ("i_client_needed_mute_power", power),
+            ("b_api_token_manage", 1),
+            ("b_api_channel_textmessage_read", 1),
         ],
         false => vec![],
     }
@@ -1198,6 +1355,8 @@ mod tests {
         assert!(store.use_key(&key, "ben", "Ben").unwrap().is_some());
     }
 
+    const NO_API: &str = "DROP TABLE api_tokens; DROP TABLE mutes; DELETE FROM rights
+        WHERE name LIKE '%mute_power' OR name LIKE '%_api_%';";
     const NO_ICONS: &str = "DROP TABLE icons; DELETE FROM rights
         WHERE name LIKE '%icon%' OR name LIKE '%group_sort_id' OR name LIKE '%show_name_in_tree';";
     const NO_PROFILES: &str = "DROP TABLE avatars; DROP TABLE icons; DELETE FROM rights
@@ -1210,9 +1369,50 @@ mod tests {
         let db = Connection::open(dir.join(DB_FILE)).unwrap();
         db.execute_batch(&format!(
             "DELETE FROM rights WHERE name LIKE '%textmessage%' OR name LIKE '%poke%';
-             {NO_PROFILES} {extra} PRAGMA user_version = 1;"
+             {NO_API} {NO_PROFILES} {extra} PRAGMA user_version = 1;"
         ))
         .unwrap();
+    }
+
+    #[test]
+    fn a_file_from_0_9_gets_the_api() {
+        let new = Store::in_memory(&channels()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path(), &channels()).unwrap());
+        let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        db.execute_batch(&format!("{NO_API} PRAGMA user_version = 4;"))
+            .unwrap();
+        drop(db);
+        let store = Store::open(dir.path(), &channels()).unwrap();
+        assert_eq!(store.rules.values, new.rules.values, "like a new server");
+        assert!(store.tokens.is_empty() && store.mutes.is_empty());
+    }
+
+    #[test]
+    fn tokens_have_the_rights_of_their_group_until_they_are_revoked() {
+        let mut store = Store::in_memory(&channels()).unwrap();
+        let make = |store: &mut Store, group| {
+            store
+                .change(|tx| new_token(tx, "Cup", group, "Ann"))
+                .unwrap()
+        };
+        let token = make(&mut store, Some(3));
+        let row = store.token(&token).unwrap().clone();
+        assert_eq!((row.user.nick.as_str(), row.by.as_str()), ("Cup", "Ann"));
+        let power =
+            |store: &Store, person| store.rules.of(Some(person), None, "i_client_mute_power");
+        assert_eq!(power(&store, row.person), 75);
+        assert!(store.token(&token[1..]).is_none() && store.token("").is_none());
+
+        // Without its group it can do no more than a guest.
+        store.change(|tx| delete_group(tx, 3)).unwrap();
+        assert_eq!(power(&store, row.person), 0);
+
+        store.change(|tx| delete_token(tx, &row)).unwrap();
+        assert!(store.token(&token).is_none());
+        assert!(!store.people.contains_key(&row.person));
+        let next = make(&mut store, None);
+        assert_ne!(store.token(&next).unwrap().id, row.id, "never used again");
     }
 
     #[test]
@@ -1239,8 +1439,10 @@ mod tests {
         let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
         // An admin took this one away, which is not ours to undo.
         let poke = "DELETE FROM rights WHERE a = 1 AND name = 'i_client_poke_power';";
-        db.execute_batch(&format!("{NO_PROFILES} {poke} PRAGMA user_version = 2;"))
-            .unwrap();
+        db.execute_batch(&format!(
+            "{NO_API} {NO_PROFILES} {poke} PRAGMA user_version = 2;"
+        ))
+        .unwrap();
         drop(db);
         let mut store = Store::open(dir.path(), &channels()).unwrap();
         let mut want = new.rules.values.clone();
@@ -1296,7 +1498,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         drop(Store::open(dir.path(), &channels()).unwrap());
         let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
-        db.execute_batch(&format!("{NO_ICONS} PRAGMA user_version = 3;"))
+        db.execute_batch(&format!("{NO_API} {NO_ICONS} PRAGMA user_version = 3;"))
             .unwrap();
         drop(db);
         let store = Store::open(dir.path(), &channels()).unwrap();

@@ -36,6 +36,7 @@
 **Run your server**
 - Takes over a TeamSpeak 3 server: channels, groups, members, rights and bans
 - Groups and rights like in TeamSpeak 3; kick, ban and move users, manage channels
+- [HTTP API](docs/api.md) for tournament tools, bots and websites
 - Optional server password; Windows, Linux or Docker
 
 **Chat**
@@ -92,6 +93,7 @@ back. **[The whole move, step by step](docs/teamspeak-import.md)**
 | --- | --- |
 | [Using the client](docs/client.md) | messages, profile pictures, hotkeys, Stream Deck, tray icon, identity, updates, files |
 | [Run a server](docs/server.md) | download or Docker, the first admin, configuration, before you open the port |
+| [Control the server from outside (API)](docs/api.md) | tokens, tournaments, requests, events |
 | [Groups and rights](docs/rights.md) | server and channel groups, how a right is worked out |
 | [Move from TeamSpeak 3](docs/teamspeak-import.md) | the import step by step, what is taken over |
 | [How the protocol works](docs/protocol.md) | connecting, voice, messages, versions, protection against misuse, with diagrams |

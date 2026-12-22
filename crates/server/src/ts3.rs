@@ -700,7 +700,16 @@ impl Ts3 {
                 .query_map([], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
             drop(query);
-            for table in ["channels", "groups", "people", "members", "rights", "keys"] {
+            for table in [
+                "channels",
+                "groups",
+                "people",
+                "members",
+                "rights",
+                "keys",
+                // They belong to groups that are gone.
+                "api_tokens",
+            ] {
                 tx.execute(&format!("DELETE FROM {table}"), [])?;
             }
 

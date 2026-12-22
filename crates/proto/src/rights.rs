@@ -148,6 +148,11 @@ pub const KNOWN: &[(&str, &str)] = &[
         "i_client_needed_kick_from_server_power",
         "Power needed to kick this user from the server",
     ),
+    ("i_client_mute_power", "Power to mute users for everybody"),
+    (
+        "i_client_needed_mute_power",
+        "Power needed to mute this user for everybody",
+    ),
     ("b_client_ban_create", "Ban users"),
     ("i_client_ban_power", "Power to ban users"),
     ("i_client_needed_ban_power", "Power needed to ban this user"),
@@ -246,6 +251,19 @@ pub const KNOWN: &[(&str, &str)] = &[
         "b_channel_group_inheritance_end",
         "Channel groups of the channels above do not count here",
     ),
+    ("b_api_token_manage", "Create and revoke tokens for the API"),
+    (
+        "b_api_channel_textmessage_read",
+        "Read messages in channels over the API",
+    ),
+];
+
+/// Rights of VoxDen itself, which TeamSpeak 3 does not have.
+pub const OWN: [&str; 4] = [
+    "i_client_mute_power",
+    "i_client_needed_mute_power",
+    "b_api_token_manage",
+    "b_api_channel_textmessage_read",
 ];
 
 const GRANT: &str = "i_needed_modify_power_";

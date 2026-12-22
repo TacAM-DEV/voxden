@@ -65,5 +65,12 @@ newer.
 - **Messages and pokes:** switches for writing to the channel (everybody) and to the whole
   server (*Admin*), and a power for writing to single users and for poking them. Equal power
   is enough there, so without any numbers everybody reaches everybody; -1 takes it away.
+- **Mute for everybody:** right-click a user. The server passes their voice on to nobody until
+  somebody lifts it, also after they connect again. It needs `i_client_mute_power`, at least as
+  high as the `i_client_needed_mute_power` of that user; new and updated servers give it to
+  *Admin*. Programs can do it too, and let a muted user talk for a set time: [API](api.md).
+- **Programs:** `b_api_token_manage` is for making and revoking API tokens. With
+  `b_api_channel_textmessage_read` the tokens of a group can read messages in channels. These
+  rights and the two for muting are VoxDen's own, TeamSpeak 3 does not have them.
 - **Bans** hold the identity and, if wanted, the IP address. Anybody can make a new identity,
   so against strangers set a server password as well.

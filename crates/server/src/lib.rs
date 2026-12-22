@@ -1,6 +1,7 @@
 //! VoxDen server: keeps the list of channels and users and relays voice packets.
 //! It never decodes audio.
 
+mod api;
 mod auth;
 mod config;
 mod hub;
@@ -20,7 +21,7 @@ use quinn::{
     crypto::rustls::{HandshakeData, QuicServerConfig},
     Endpoint, Incoming, VarInt,
 };
-use tracing::{debug, warn};
+use tracing::{debug, error, warn};
 use voxden_proto::{
     alpn_up_to, protocol_of, read_msg, write_msg, ClientMsg, RejectReason, ServerMsg,
     MAX_CLIENT_MSG, PROTOCOL,
@@ -33,6 +34,8 @@ pub use config::{ChannelConfig, Config, Identity};
 
 /// How often the server makes the client answer, so its measured ping stays current.
 const PROBE_INTERVAL: Duration = Duration::from_millis(500);
+/// How often the server looks for mutes and releases that are over.
+const TICK: Duration = Duration::from_millis(250);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connections that have not logged in yet.
 const MAX_PENDING: usize = 64;
@@ -114,6 +117,7 @@ impl Drop for PendingSlot {
 pub struct Server {
     endpoint: Endpoint,
     hub: Arc<Hub>,
+    api: Option<std::net::TcpListener>,
 }
 
 impl Server {
@@ -147,14 +151,28 @@ impl Server {
 
         let endpoint = Endpoint::server(quic, config.bind)
             .with_context(|| format!("cannot listen on {}", config.bind))?;
+        let api = config.api.map(|address| {
+            let listener = std::net::TcpListener::bind(address)
+                .with_context(|| format!("the API cannot listen on {address}"))?;
+            listener.set_nonblocking(true)?;
+            anyhow::Ok(listener)
+        });
+        let api = api.transpose()?;
+        let address = api.as_ref().map(|l| l.local_addr()).transpose()?;
         Ok(Self {
             endpoint,
-            hub: Arc::new(Hub::new(config, store)),
+            hub: Arc::new(Hub::new(config, store, address.map(|a| a.to_string()))),
+            api,
         })
     }
 
     pub fn local_addr(&self) -> Result<SocketAddr> {
         Ok(self.endpoint.local_addr()?)
+    }
+
+    /// Where the HTTP API listens, if it is on.
+    pub fn api_addr(&self) -> Option<SocketAddr> {
+        self.api.as_ref()?.local_addr().ok()
     }
 
     /// A handle that can shut the server down with `close`.
@@ -163,6 +181,25 @@ impl Server {
     }
 
     pub async fn run(self) {
+        // Dropping the set ends them, also when this future itself is dropped. Otherwise they
+        // would keep the hub, its connections and so the port.
+        let mut helpers = tokio::task::JoinSet::new();
+        let hub = self.hub.clone();
+        helpers.spawn(async move {
+            let mut tick = tokio::time::interval(TICK);
+            loop {
+                tick.tick().await;
+                hub.tick();
+            }
+        });
+        if let Some(listener) = self.api {
+            let hub = self.hub.clone();
+            helpers.spawn(async move {
+                if let Err(e) = api::run(hub, listener).await {
+                    error!("the API stopped: {e:#}");
+                }
+            });
+        }
         let pending = Pending::default();
         while let Some(incoming) = self.endpoint.accept().await {
             // The sender of a first packet can be forged. Until it has proved that it gets
@@ -189,6 +226,7 @@ impl Server {
                 }
             });
         }
+        drop(helpers);
         self.endpoint.wait_idle().await;
     }
 }

@@ -29,6 +29,10 @@ pub struct Room {
     pub looks: HashMap<GroupId, GroupLook>,
     /// The icon files the server keeps.
     pub icons: Vec<u32>,
+    /// Who is muted for everybody, and by whom.
+    pub server_mutes: HashMap<UserId, String>,
+    /// Whether programs can read what is written in channels.
+    pub api_reads_chat: bool,
 }
 
 impl Room {
@@ -55,6 +59,11 @@ impl Room {
     /// Groups and bans of members who are away.
     pub fn has_member_changes(&self) -> bool {
         self.protocol >= 7
+    }
+
+    /// Whether the server can mute users for everybody and has tokens for programs.
+    pub fn has_api(&self) -> bool {
+        self.protocol >= 9
     }
 
     pub fn me(&self) -> Option<&User> {
@@ -179,7 +188,15 @@ impl Room {
                 self.cannot_chat.remove(&id);
                 self.about.remove(&id);
                 self.avatars.remove(&id);
+                self.server_mutes.remove(&id);
             }
+            ServerMsg::ServerMute { id, by } => {
+                match by {
+                    Some(by) => self.server_mutes.insert(id, by),
+                    None => self.server_mutes.remove(&id),
+                };
+            }
+            ServerMsg::ApiReadsChat(reads) => self.api_reads_chat = reads,
             ServerMsg::Away { id, text } => {
                 match text {
                     Some(text) => self.away.insert(id, text),
@@ -243,7 +260,9 @@ impl Room {
             | ServerMsg::Stats(..)
             | ServerMsg::Members(_)
             | ServerMsg::MemberKey { .. }
-            | ServerMsg::Icon { .. } => {}
+            | ServerMsg::Icon { .. }
+            | ServerMsg::ApiTokens { .. }
+            | ServerMsg::NewApiToken { .. } => {}
         }
         self.users.sort_by_key(|u| u.nick.to_lowercase());
     }

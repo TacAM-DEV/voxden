@@ -10,9 +10,9 @@ use std::{
 use eframe::egui::{self, Button, RichText, TextEdit, Ui, Vec2};
 use voxden_core::room::{spacer, Room};
 use voxden_proto::{
-    icon_id, is_icon, rights, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group, GroupId,
-    GroupKind, Member, RightsOf, ServerMsg, User, UserId, Value, MAX_AWAY_CHARS,
-    MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS,
+    icon_id, is_icon, rights, ApiToken, Ban, Channel, ChannelId, ChannelSpec, ClientMsg, Group,
+    GroupId, GroupKind, Member, RightsOf, ServerMsg, User, UserId, Value, MAX_AWAY_CHARS,
+    MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_NICK_CHARS, MAX_TOPIC_CHARS,
 };
 
 use crate::{
@@ -110,6 +110,20 @@ struct RightsWindow {
     problem: Option<String>,
 }
 
+/// The programs that may use the API.
+#[derive(Default)]
+struct TokensWindow {
+    /// Where the API listens, `None` = it is off.
+    address: Option<String>,
+    tokens: Vec<ApiToken>,
+    /// The new one.
+    name: String,
+    group: Option<GroupId>,
+    /// Name and token of the one just made. In this window, as the main one may be behind it
+    /// and the token is never shown again.
+    fresh: Option<(String, String)>,
+}
+
 /// An icon file being chosen in its own thread, for the group it is meant for.
 type IconFile = Arc<Mutex<Option<(RightsOf, Result<Vec<u8>, String>)>>>;
 
@@ -118,6 +132,7 @@ pub struct Admin {
     dialog: Option<Dialog>,
     bans: Option<Vec<Ban>>,
     members: Option<Vec<Member>>,
+    tokens: Option<TokensWindow>,
     /// The widest the groups of *Members* have been since it opened. The column never gets
     /// narrower, so the buttons do not move away from an open group menu.
     groups_width: f32,
@@ -237,6 +252,7 @@ const SWITCHES: &[(&str, &[Switch])] = &[
                 &["b_client_info_view"],
             ),
             switch("Move users", &["i_client_move_power"], &[]),
+            switch("Mute users for everybody", &["i_client_mute_power"], &[]),
             switch(
                 "Kick out of the channel",
                 &["i_client_kick_from_channel_power"],
@@ -290,6 +306,21 @@ const SWITCHES: &[(&str, &[Switch])] = &[
                     "i_channel_permission_modify_power",
                 ],
                 &["i_group_modify_power", "i_client_permission_modify_power"],
+            ),
+        ],
+    ),
+    (
+        "Programs (API)",
+        &[
+            switch(
+                "Create and revoke tokens",
+                &["b_api_token_manage"],
+                &["i_group_member_add_power"],
+            ),
+            switch(
+                "Tokens of this group read messages in channels",
+                &["b_api_channel_textmessage_read"],
+                &[],
             ),
         ],
     ),
@@ -373,6 +404,12 @@ impl Admin {
             .clicked()
         {
             shared.send(ClientMsg::GetBans);
+            ui.close_menu();
+        }
+        let button = Button::new("API tokens…");
+        let may = room.has_api() && room.can("b_api_token_manage");
+        if ui.add_enabled(may, button).clicked() {
+            shared.send(ClientMsg::GetApiTokens);
             ui.close_menu();
         }
     }
@@ -559,6 +596,14 @@ impl Admin {
         if item(may_remove, "Remove the profile picture") {
             shared.send(ClientMsg::DeleteAvatar(user.id));
         }
+        let may_mute = !me && room.has_api() && room.can("i_client_mute_power");
+        let is_muted = room.server_mutes.contains_key(&user.id);
+        if item(may_mute && !is_muted, "Mute for everybody") {
+            shared.send(ClientMsg::MuteUser(user.id));
+        }
+        if item(may_mute && is_muted, "Lift the mute for everybody") {
+            shared.send(ClientMsg::UnmuteUser(user.id));
+        }
         let kick = |from_server| Dialog::Kick {
             user: user.id,
             nick: user.nick.clone(),
@@ -633,6 +678,7 @@ impl Admin {
     pub fn close_windows(&mut self) {
         self.bans = None;
         self.members = None;
+        self.tokens = None;
         self.rights = None;
     }
 
@@ -680,6 +726,14 @@ impl Admin {
                 ServerMsg::MemberKey { nick, key } => {
                     self.dialog = Some(Dialog::MemberKey { nick, key })
                 }
+                ServerMsg::ApiTokens { address, tokens } => {
+                    let window = self.tokens.get_or_insert_default();
+                    window.address = address;
+                    window.tokens = tokens;
+                }
+                ServerMsg::NewApiToken { name, token } => {
+                    self.tokens.get_or_insert_default().fresh = Some((name, token));
+                }
                 ServerMsg::Rights(target, values) => {
                     if let Some(window) = self.rights.as_mut().filter(|w| w.target == target) {
                         // Not while the user is changing a number in there.
@@ -693,6 +747,7 @@ impl Admin {
         }
         self.bans_window(ctx, shared, room);
         self.members_window(ctx, shared, room);
+        self.tokens_window(ctx, shared, room);
         self.rights_window(ctx, shared, room, badges);
         self.show_dialog(ctx, shared, room);
     }
@@ -996,6 +1051,115 @@ impl Admin {
         });
         if !open {
             self.bans = None;
+        }
+    }
+
+    fn tokens_window(&mut self, ctx: &egui::Context, shared: &Shared, room: &Room) {
+        let Some(window) = &mut self.tokens else {
+            return;
+        };
+        let mut open = true;
+        let size = Vec2::new(600.0, 420.0);
+        crate::window::show(ctx, "API tokens", size, &mut open, |ui| {
+            let colors = palette(ui);
+            ui.label(
+                "Programs such as bots, websites and tournament tools control the server with \
+                 a token. It may do what its group may do.",
+            );
+            match &window.address {
+                Some(address) => {
+                    let text = format!("The API listens on http://{address}/api/v1");
+                    ui.label(RichText::new(text).color(colors.dim));
+                }
+                None => {
+                    let text = "The API is off: set api in voxden-server.toml and restart the \
+                                server.";
+                    ui.colored_label(colors.warning, text);
+                }
+            }
+            ui.add_space(6.0);
+            let default = groups(room, GroupKind::Server).find(|g| g.default);
+            let name_of = |id: Option<GroupId>| {
+                let group = id.map_or(default, |id| room.group(id));
+                group.map_or("?", |g| g.name.as_str())
+            };
+            ui.horizontal(|ui| {
+                let field = TextEdit::singleline(&mut window.name)
+                    .hint_text("Name of the program")
+                    .char_limit(MAX_NICK_CHARS)
+                    .desired_width(200.0);
+                ui.add(field);
+                egui::ComboBox::from_id_salt("group of the token")
+                    .selected_text(window.group.map_or("Group", |g| name_of(Some(g))))
+                    .show_ui(ui, |ui| {
+                        for group in groups(room, GroupKind::Server) {
+                            let id = Some(group.id);
+                            ui.selectable_value(&mut window.group, id, &group.name);
+                        }
+                    });
+                let group = window.group.filter(|g| room.group(*g).is_some());
+                let ready = group.filter(|_| !window.name.trim().is_empty());
+                let button = theme::primary("Create token");
+                if ui.add_enabled(ready.is_some(), button).clicked() {
+                    if let Some(group) = ready {
+                        let name = std::mem::take(&mut window.name);
+                        shared.send(ClientMsg::CreateApiToken { name, group });
+                    }
+                }
+            });
+            let mut seen = false;
+            if let Some((name, token)) = &window.fresh {
+                ui.add_space(6.0);
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    heading(ui, &format!("Token for \"{name}\""));
+                    ui.label(RichText::new(token).monospace());
+                    ui.label(
+                        "Copy it now, it is not shown again. Whoever has it can do on this \
+                         server what its group may do, until you revoke it.",
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Copy").clicked() {
+                            ui.ctx().copy_text(token.clone());
+                        }
+                        seen = ui.button("Done").clicked();
+                    });
+                });
+            }
+            if seen {
+                window.fresh = None;
+            }
+            ui.add_space(6.0);
+            if window.tokens.is_empty() {
+                ui.label("There are no tokens yet.");
+                return;
+            }
+            egui::ScrollArea::both().show(ui, |ui| {
+                egui::Grid::new("tokens")
+                    .num_columns(5)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for title in ["Name", "Group", "Made by", "Made on", ""] {
+                            ui.label(RichText::new(title).color(colors.dim));
+                        }
+                        ui.end_row();
+                        for token in &window.tokens {
+                            ui.label(&token.name);
+                            ui.label(name_of(token.group));
+                            ui.label(&token.by);
+                            ui.label(until(token.created));
+                            let revoke = ui.button("Revoke");
+                            let hint = "The program loses its access at once";
+                            if revoke.on_hover_text(hint).clicked() {
+                                shared.send(ClientMsg::DeleteApiToken(token.id));
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+        });
+        if !open {
+            self.tokens = None;
         }
     }
 

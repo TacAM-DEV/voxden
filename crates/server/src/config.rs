@@ -24,6 +24,10 @@ max_users = 64
 # example several people behind one router. Members do not count. 0 = no limit.
 max_users_per_address = 8
 
+# Lets programs on this computer control the server over HTTP (TCP), see docs/api.md.
+# They need a token, made in the client under Server > API tokens. Off without this line.
+# api = "127.0.0.1:9991"
+
 # Channels, groups and rights are changed in the client and stored in voxden.db.
 "#;
 
@@ -38,6 +42,9 @@ pub struct Config {
     /// Missing in configurations from before 0.6.
     #[serde(default = "default_max_users_per_address")]
     pub max_users_per_address: usize,
+    /// Where the HTTP API listens, `None` = nowhere.
+    #[serde(default)]
+    pub api: Option<SocketAddr>,
     /// From 0.1.0: only used to fill a new database.
     #[serde(default)]
     pub channels: Vec<ChannelConfig>,

@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+Protocol 9. Works with servers and clients of 0.2 to 0.9. The API and muting for everybody need
+the new server; making tokens and muting by hand also need the new client.
+
+- **API to control the server from outside** (#16): tournament tools, bots and websites read
+  channels, groups and users, create, change and delete channels, move, kick and mute users over
+  HTTP, and follow events and messages in channels as they happen. Admins make and revoke the
+  tokens in the client (*Server > API tokens…*); a token may do what its server group may. Off
+  until `api` is set in `voxden-server.toml`. [How it works](docs/api.md)
+- **Mute a user for everybody:** in the menu of a user and over the API. The server drops their
+  voice, also after they connect again, until it is lifted. Over the API a muted user can be
+  released for a set time, for example a coach during a timeout; the server ends it by itself.
+
 ## 0.9.1 – 2026-12-21
 
 Protocol 8. Works with servers and clients of 0.2 to 0.9; only the client changed.

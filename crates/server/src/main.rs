@@ -169,6 +169,14 @@ async fn run(dir: &Path) -> Result<()> {
         env!("CARGO_PKG_VERSION"),
         server.local_addr()?
     );
+    if let Some(api) = server.api_addr() {
+        info!("API listening on http://{api}/api/v1");
+        if !api.ip().is_loopback() {
+            warn!(
+                "the API can be reached from other computers without encryption: see docs/api.md"
+            );
+        }
+    }
     info!("fingerprint (clients show it on the first connection): {fingerprint}");
     if let Some(key) = first_key {
         info!("one-time key for the first admin (Connection > Use a key): {key}");

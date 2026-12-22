@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 8;
+pub const PROTOCOL: u8 = 9;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -210,6 +210,19 @@ pub struct Member {
     pub online: bool,
 }
 
+/// A program that may use the API of the server. The token itself is shown only once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApiToken {
+    pub id: u32,
+    pub name: String,
+    /// Its rights are those of this group. `None` = the default group.
+    pub group: Option<GroupId>,
+    /// Who made it.
+    pub by: String,
+    /// Seconds since 1970.
+    pub created: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClientMsg {
     Hello {
@@ -317,6 +330,17 @@ pub enum ClientMsg {
     /// A PNG file for groups, see [`is_icon`]. The server answers with the new list.
     AddIcon(Vec<u8>),
     DeleteIcon(u32),
+    // Since protocol 9.
+    /// Nobody hears this person any more, also after they connect again, until it is lifted.
+    MuteUser(UserId),
+    UnmuteUser(UserId),
+    GetApiTokens,
+    /// The server answers with the token and the new list.
+    CreateApiToken {
+        name: String,
+        group: GroupId,
+    },
+    DeleteApiToken(u32),
 }
 
 impl ClientMsg {
@@ -332,6 +356,11 @@ impl ClientMsg {
             Self::GetMembers | Self::CreateMemberKey(_) => 5,
             Self::SetMemberGroup { .. } | Self::BanMember { .. } => 7,
             Self::GetIcon(_) | Self::AddIcon(_) | Self::DeleteIcon(_) => 8,
+            Self::MuteUser(_)
+            | Self::UnmuteUser(_)
+            | Self::GetApiTokens
+            | Self::CreateApiToken { .. }
+            | Self::DeleteApiToken(_) => 9,
             _ => 2,
         }
     }
@@ -448,6 +477,24 @@ pub enum ServerMsg {
         id: u32,
         data: Vec<u8>,
     },
+    // Since protocol 9.
+    /// Who muted this user for everybody, `None` = nobody any more. Whether they can be heard
+    /// right now is `User::can_talk`, which older clients understand as well.
+    ServerMute {
+        id: UserId,
+        by: Option<String>,
+    },
+    /// Whether programs can read what is written in channels, so that users know it.
+    ApiReadsChat(bool),
+    ApiTokens {
+        /// Where the API listens, `None` = it is off.
+        address: Option<String>,
+        tokens: Vec<ApiToken>,
+    },
+    NewApiToken {
+        name: String,
+        token: String,
+    },
 }
 
 impl ServerMsg {
@@ -464,6 +511,10 @@ impl ServerMsg {
             }
             Self::Members(_) | Self::MemberKey { .. } => 5,
             Self::GroupLooks(_) | Self::Icons(_) | Self::Icon { .. } => 8,
+            Self::ServerMute { .. }
+            | Self::ApiReadsChat(_)
+            | Self::ApiTokens { .. }
+            | Self::NewApiToken { .. } => 9,
             _ => 2,
         }
     }

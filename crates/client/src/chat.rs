@@ -113,6 +113,15 @@ impl Chats {
         }
     }
 
+    /// In the tab of the channel too: it is about what is written there.
+    pub fn api_reads(&mut self, reads: bool) {
+        let text = match reads {
+            true => "A program of this server can read messages in channels",
+            false => "Programs can no longer read messages in channels",
+        };
+        self.channel.add(Content::Event(LogKind::Info), text.into());
+    }
+
     fn lines(&mut self, tab: &Tab) -> Option<&mut Lines> {
         match tab {
             Tab::Server => Some(&mut self.server),

@@ -214,6 +214,8 @@ impl Shared {
             | ServerMsg::NewKey { .. }
             | ServerMsg::Members(_)
             | ServerMsg::MemberKey { .. }
+            | ServerMsg::ApiTokens { .. }
+            | ServerMsg::NewApiToken { .. }
             | ServerMsg::NeedPassword { .. } => {
                 self.answers.lock().unwrap().push_back(msg);
                 return;
@@ -227,6 +229,9 @@ impl Shared {
         };
         if let Some(text) = describe(&room, &msg) {
             self.log(LogKind::Info, text);
+        }
+        if let ServerMsg::ApiReadsChat(reads) = msg {
+            self.chats.lock().unwrap().api_reads(reads);
         }
         let sound = Sound::for_message(&room, &msg);
         self.remember_last_channel(&room, &msg);
@@ -589,6 +594,12 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
                 channel(*to)
             ))
         }
+        // Of the others only the mark in the tree tells, as this also comes for each of them
+        // when connecting.
+        ServerMsg::ServerMute { id, by } if *id == room.my_id => Some(match by {
+            Some(by) => format!("You were muted for everybody by \"{by}\""),
+            None => "You are no longer muted for everybody".into(),
+        }),
         _ => None,
     }
 }

@@ -194,6 +194,11 @@ fn sound_pack() -> Option<PathBuf> {
     chosen.or_else(|| soundpack::of_ts3("default"))
 }
 
+/// How much quieter VoxDen makes the sounds of TeamSpeak 3 when it brings all packs to the same
+/// loudness: measured with the 79 files of its default pack. Without it, sounds taken over from
+/// TeamSpeak would be turned down twice.
+const EVENED_OUT_DB: f32 = 13.0;
+
 /// From dB to the factor VoxDen's sliders use (0 to 200 %).
 fn factor(db: f32) -> f32 {
     (10f32.powf(db / 20.0) * 100.0).round() / 100.0
@@ -253,7 +258,7 @@ fn apply_sounds(found: &Ts3Settings, settings: &mut Settings) -> Option<Taken> {
         return Some(taken("sounds", tr("off")));
     }
     settings.sounds = true;
-    settings.sound_volume = factor(found.sounds_db?).clamp(0.05, 2.0);
+    settings.sound_volume = factor(found.sounds_db? + EVENED_OUT_DB).clamp(0.05, 2.0);
     Some(taken("sound volume", percent(settings.sound_volume)))
 }
 
@@ -580,8 +585,8 @@ mod tests {
         assert!(taken.iter().all(|t| !t.value.contains("secret")));
         assert_eq!(taken.len(), 5);
         let sounds = apply_sounds(&found, &mut settings).unwrap();
-        assert_eq!(settings.sound_volume, 0.14);
-        assert_eq!(sounds.value, "14 %");
+        assert_eq!(settings.sound_volume, 0.63);
+        assert_eq!(sounds.value, "63 %");
     }
 
     #[test]

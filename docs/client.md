@@ -60,7 +60,8 @@ to take over, and its last page says what it took:
 - **Name, devices and voice:** nickname, microphone, speakers, push to talk or voice activation,
   noise suppression and volume. Only from TeamSpeak 3.
 - **Hotkeys**, from TeamSpeak 3 or 6.
-- **Sounds:** the sound pack and its volume, see [Sounds](#sounds).
+- **Sounds:** the sound pack and its volume, see [Sounds](#sounds). The number differs from the
+  one in TeamSpeak, because VoxDen brings all packs to the same loudness; it sounds as loud.
 
 It never changes TeamSpeak. Installed for everyone, VoxDen takes over the same parts for each user at
 their own first start. TeamSpeak bookmarks, identities and the level of the voice activation are not

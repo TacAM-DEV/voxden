@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Sounds taken over from TeamSpeak are as loud as there:** VoxDen set their volume far too low,
+  for example to 14 % instead of 63 %. If you took it over already, take over the sounds again or
+  set the volume in *Settings > Sounds*.
+
 ## 0.12.0 – 2026-12-22
 
 Protocol 11. Works with servers and clients of 0.2 to 0.11. Only the reason of a mute needs the

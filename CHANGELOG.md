@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.12.1 – 2026-12-22
+
+Protocol 11, as 0.12.0. Only the client has changed; servers can stay at 0.12.0.
 
 - **Sounds taken over from TeamSpeak are as loud as there:** VoxDen set their volume far too low,
   for example to 14 % instead of 63 %. If you took it over already, take over the sounds again or

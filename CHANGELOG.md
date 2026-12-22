@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.11.1 – 2026-12-22
+
+Protocol 10. Works with servers and clients of 0.2 to 0.11. The sounds and hints need the new
+client; that only programs can mute for everybody needs the new server.
 
 - **The sounds of TeamSpeak from the start:** if TeamSpeak 3 is installed on the same PC, VoxDen
   uses the sound pack chosen there, unless you have chosen a pack yourself. At the first start it

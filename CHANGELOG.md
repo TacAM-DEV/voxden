@@ -8,6 +8,8 @@
   TeamSpeak 6 on the PC, it takes the sounds of that one.
 - **Quieter on full servers:** users who connect or disconnect in other channels make no sound any
   more. *Settings > Sounds* switches it on again; your own channel is heard as before.
+- **You hear it when you are muted for everybody,** and when that ends: with the sounds for
+  muting and unmuting your own microphone.
 
 ## 0.11.0 – 2026-12-22
 

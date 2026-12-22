@@ -219,6 +219,15 @@ impl Sound {
                 return Some(Self::UserDisconnectedHere)
             }
             ServerMsg::UserLeft { .. } => return Some(Self::UserDisconnected),
+            ServerMsg::ServerMute { id, by } if *id == room.my_id => {
+                let was_muted = room.server_mutes.contains_key(id);
+                return match by {
+                    Some(_) if !was_muted => Some(Self::MicrophoneMuted),
+                    // Still silent if the user is muted here too.
+                    None if was_muted && !room.me()?.muted => Some(Self::MicrophoneOn),
+                    _ => None,
+                };
+            }
             _ => return None,
         };
         match (from == Some(mine), to == Some(mine)) {
@@ -358,6 +367,35 @@ mod tests {
             };
             assert_eq!(sound(left), Some(want));
         }
+    }
+
+    #[test]
+    fn muted_for_everybody_sounds_like_muting() {
+        let me = |muted| User {
+            id: 1,
+            muted,
+            ..User::default()
+        };
+        let mut room = Room {
+            my_id: 1,
+            users: vec![me(false)],
+            ..Room::default()
+        };
+        let mute = |id, by: Option<&str>| ServerMsg::ServerMute {
+            id,
+            by: by.map(Into::into),
+        };
+        let sound = |room: &Room, msg| Sound::for_message(room, &msg);
+        assert_eq!(sound(&room, mute(2, Some("Ann"))), None);
+        assert_eq!(sound(&room, mute(1, None)), None);
+        let muted = Some(Sound::MicrophoneMuted);
+        assert_eq!(sound(&room, mute(1, Some("Ann"))), muted);
+        room.apply(mute(1, Some("Ann")));
+        // Only for longer.
+        assert_eq!(sound(&room, mute(1, Some("Ben"))), None);
+        assert_eq!(sound(&room, mute(1, None)), Some(Sound::MicrophoneOn));
+        room.users = vec![me(true)];
+        assert_eq!(sound(&room, mute(1, None)), None);
     }
 
     #[test]

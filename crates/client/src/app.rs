@@ -31,9 +31,10 @@ use crate::{
     icons::{self, Icon},
     identity::{identity_file, read_small, IdentityUi},
     keys::Keyboard,
+    link::{self, Link, Step, Target},
     profile::{self, Profiles},
-    remote,
-    settings::{Appearance, Bookmark, Settings, TalkMode},
+    remote, scheme,
+    settings::{server_key, Appearance, Bookmark, Settings, TalkMode},
     sounds::Sound,
     theme::{self, bold, palette},
     tray::Tray,
@@ -75,6 +76,19 @@ enum SettingsTab {
     Identity,
 }
 
+/// A clicked link that waits for the user.
+enum LinkQuestion {
+    /// Connect to a new server, or leave another one for it?
+    Go {
+        link: Link,
+        nick: String,
+        new: bool,
+        leaves: bool,
+    },
+    /// It cannot be read, and why.
+    Bad(&'static str),
+}
+
 pub struct App {
     controller: Controller,
     shared: Arc<Shared>,
@@ -103,6 +117,14 @@ pub struct App {
     order: Vec<UserId>,
     dragging: Option<Dragged>,
     show_connect: bool,
+    link_question: Option<LinkQuestion>,
+    /// Connect to this one, with this nickname, as soon as the old connection has ended.
+    link_next: Option<(Link, String)>,
+    /// The channel of a link, to join once connected to the server with this address.
+    link_channel: Option<(String, Target)>,
+    /// Whether the system opens links with this program, for the settings.
+    link_opens: scheme::Opens,
+    link_error: Option<String>,
     show_settings: bool,
     settings_tab: SettingsTab,
     /// The hotkey that is being chosen right now.
@@ -139,8 +161,9 @@ fn double_click_seconds() -> f64 {
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context) -> anyhow::Result<Self> {
-        let settings = Settings::load();
+    /// `link` is the one VoxDen was started with.
+    pub fn new(ctx: &egui::Context, link: Option<String>) -> anyhow::Result<Self> {
+        let mut settings = Settings::load();
         theme::install(ctx);
         theme::set_appearance(ctx, settings.appearance);
         theme::ask_desktop(ctx);
@@ -150,7 +173,12 @@ impl App {
         let image = egui::ColorImage::from_rgba_unmultiplied(size, &logo.rgba);
         let options =
             egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+        let saved = settings.clone();
+        if !settings.links_decided {
+            settings.links_decided = scheme::set_up_if_installed();
+        }
         let shared = Shared::new(settings.clone());
+        *shared.link.lock().unwrap() = link;
         audio::spawn(shared.clone())?;
         hotkey::spawn(shared.clone(), ctx.clone())?;
         if let Err(e) = remote::spawn(shared.clone(), ctx.clone()) {
@@ -172,7 +200,7 @@ impl App {
         Ok(Self {
             controller: Controller::new(shared.clone(), ctx.clone())?,
             shared,
-            saved: settings.clone(),
+            saved,
             settings,
             save_error: None,
             password: String::new(),
@@ -192,6 +220,11 @@ impl App {
             order: Vec::new(),
             dragging: None,
             show_connect: true,
+            link_question: None,
+            link_next: None,
+            link_channel: None,
+            link_opens: scheme::Opens::No,
+            link_error: None,
             show_settings: false,
             settings_tab: SettingsTab::Voice,
             recording: None,
@@ -233,6 +266,8 @@ impl App {
         self.show_settings = true;
         self.inputs = audio::device_names(Direction::Input);
         self.outputs = audio::device_names(Direction::Output);
+        self.link_opens = scheme::opens();
+        self.link_error = None;
     }
 
     fn join(&self, channel: ChannelId) {
@@ -284,7 +319,9 @@ impl App {
             });
             ui.add_enabled_ui(online, |ui| {
                 ui.menu_button("Server", |ui| {
-                    self.admin.server_menu(ui, &self.shared, room)
+                    self.admin.server_menu(ui, &self.shared, room);
+                    ui.separator();
+                    self.copy_link(ui, None);
                 });
                 ui.menu_button("Permissions", |ui| {
                     self.admin.permissions_menu(ui, &self.shared, room)
@@ -513,10 +550,12 @@ impl App {
             note: "",
         };
         let paint = |p: &egui::Painter, r| icons::paint(p, r, Icon::Server, colors.icon, None);
-        if tree_row(ui, row, paint).clicked() {
+        let response = tree_row(ui, row, paint);
+        if response.clicked() || response.secondary_clicked() {
             self.selection = Selection::Server;
             self.picked.clear();
         }
+        response.context_menu(|ui| self.copy_link(ui, None));
         self.picked.retain(|id| room.user(*id).is_some());
         let mine = room.me().map(|u| u.channel);
         let mut rows = Vec::new();
@@ -712,6 +751,9 @@ impl App {
             if ui.add_enabled(!mine, button).clicked() {
                 self.join(channel.id);
                 ui.close_menu();
+            }
+            if spacer.is_none() {
+                self.copy_link(ui, Some(channel));
             }
             self.admin.channel_menu(ui, &self.shared, room, channel);
         });
@@ -1345,8 +1387,12 @@ impl App {
     /// Connects with the address and nickname of `bookmark`, showing the connect dialog,
     /// which asks for a password if the server needs one.
     fn connect_to(&mut self, bookmark: &Bookmark) {
-        self.settings.address = bookmark.address.clone();
-        self.settings.nick = bookmark.nick.clone();
+        self.connect_as(&bookmark.address, &bookmark.nick);
+    }
+
+    fn connect_as(&mut self, address: &str, nick: &str) {
+        self.settings.address = address.to_string();
+        self.settings.nick = nick.to_string();
         self.password.clear();
         self.show_connect = true;
         let identity = match &self.identity {
@@ -1370,9 +1416,180 @@ impl App {
     /// Also forgets the error, so it is not shown again the next time.
     fn close_connect(&mut self) {
         self.show_connect = false;
+        self.link_channel = None;
         let mut phase = self.shared.phase.lock().unwrap();
         if let Phase::Offline { error } = &mut *phase {
             *error = None;
+        }
+    }
+
+    /// Copies the link to the server or to one of its channels.
+    fn copy_link(&self, ui: &mut egui::Ui, channel: Option<&Channel>) {
+        let link = link::to(&self.settings.address, channel);
+        let button = ui.add_enabled(link.is_some(), egui::Button::new("Copy link"));
+        let button = button.on_disabled_hover_text("The address of this server fits into no link");
+        if let Some(link) = link {
+            if button.on_hover_text(&link).clicked() {
+                ui.ctx().copy_text(link);
+                ui.close_menu();
+            }
+        }
+    }
+
+    /// Follows a link that was clicked, now or once the old connection has ended.
+    fn poll_links(&mut self, phase: &Phase, room: &Room) {
+        // The user gave up connecting: a later connection has nothing to do with the link.
+        if matches!(phase, Phase::Offline { error: None }) && !self.show_connect {
+            self.link_channel = None;
+        }
+        // An update ends the program in a moment.
+        if self.updater.is_busy() {
+            return;
+        }
+        let clicked = self.shared.link.lock().unwrap().take();
+        if let Some(text) = clicked {
+            match link::parse(&text) {
+                Ok(link) => self.open_link(link, phase, room),
+                Err(why) => self.link_question = Some(LinkQuestion::Bad(why)),
+            }
+        }
+        let is_free = matches!(phase, Phase::Offline { .. } | Phase::AskTrust { .. });
+        if is_free {
+            if let Some((link, nick)) = self.link_next.take() {
+                self.connect_as(&link.address, &nick);
+                self.link_channel = link.channel.map(|c| (link.address, c));
+            }
+        }
+        if matches!(phase, Phase::Online) && self.link_next.is_none() {
+            if let Some((address, target)) = self.link_channel.take() {
+                if server_key(&address) == server_key(&self.settings.address) {
+                    self.join_target(&target, room);
+                }
+            }
+        }
+    }
+
+    fn open_link(&mut self, link: Link, phase: &Phase, room: &Room) {
+        // The newest click counts.
+        self.link_question = None;
+        self.link_next = None;
+        self.link_channel = None;
+        let known = self.settings.trusted(&link.address).is_some();
+        let nick = self.settings.nick_for(&link.address).to_string();
+        match link::step(&link, phase, &self.settings.address, known) {
+            Step::Join => {
+                if let Some(target) = &link.channel {
+                    self.join_target(target, room);
+                }
+            }
+            Step::JoinLater => self.link_channel = link.channel.map(|c| (link.address, c)),
+            Step::Connect if !nick.trim().is_empty() => self.link_next = Some((link, nick)),
+            Step::Connect => {
+                self.link_question = Some(LinkQuestion::Go {
+                    link,
+                    nick,
+                    new: false,
+                    leaves: false,
+                })
+            }
+            Step::Ask { new, leaves } => {
+                self.link_question = Some(LinkQuestion::Go {
+                    link,
+                    nick,
+                    new,
+                    leaves,
+                })
+            }
+        }
+    }
+
+    fn join_target(&self, target: &Target, room: &Room) {
+        match target.find(room) {
+            Some(channel) if room.me().is_some_and(|me| me.channel == channel.id) => {}
+            Some(channel) => self.join(channel.id),
+            None => {
+                let text = format!("The channel \"{}\" of the link is not here", target.name);
+                self.shared.log(LogKind::Error, text);
+            }
+        }
+    }
+
+    fn link_dialog(&mut self, ctx: &egui::Context, phase: &Phase, room: &Room) {
+        let Some(mut question) = self.link_question.take() else {
+            return;
+        };
+        let (mut go, mut close) = (false, false);
+        let modal = dialog(ctx, "link").show(ctx, |ui| {
+            ui.set_width(360.0);
+            let (link, nick, new, leaves) = match &mut question {
+                LinkQuestion::Bad(why) => {
+                    ui.label(RichText::new("This link does not work").font(bold(18.0)));
+                    ui.label(*why);
+                    ui.add_space(6.0);
+                    close = ui.button("OK").clicked();
+                    return;
+                }
+                LinkQuestion::Go {
+                    link,
+                    nick,
+                    new,
+                    leaves,
+                } => (link, nick, *new, *leaves),
+            };
+            ui.label(RichText::new("Open this link?").font(bold(18.0)));
+            let mut list = vec![("Server", link.address.clone())];
+            if let Some(channel) = &link.channel {
+                list.push(("Channel", channel.name.clone()));
+            }
+            facts(ui, &list);
+            ui.add_space(4.0);
+            if new {
+                ui.label(
+                    "You have not been on this server yet. Connect only if you trust whoever \
+                     gave you the link: the server sees your IP address and your nickname.",
+                );
+            }
+            if leaves {
+                let from = match phase {
+                    Phase::Online => room.server_name.trim(),
+                    _ => "",
+                };
+                let from = match from {
+                    "" => self.settings.address.trim(),
+                    name => name,
+                };
+                let text = format!("It ends your connection to \"{from}\".");
+                ui.colored_label(palette(ui).warning, text);
+            }
+            ui.add_space(4.0);
+            ui.label("Nickname");
+            let edit = egui::TextEdit::singleline(nick)
+                .hint_text("your name")
+                .char_limit(MAX_NICK_CHARS)
+                .desired_width(f32::INFINITY)
+                .margin(Vec2::new(6.0, 5.0));
+            ui.add(edit);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let ready = !nick.trim().is_empty() && !self.updater.is_busy();
+                let button = theme::primary("Connect").min_size(Vec2::new(110.0, 28.0));
+                go = ui.add_enabled(ready, button).clicked();
+                let button = egui::Button::new("Cancel").min_size(Vec2::new(80.0, 28.0));
+                close = ui.add(button).clicked();
+            });
+        });
+        if close || modal.should_close() {
+            return;
+        }
+        match question {
+            LinkQuestion::Go { link, nick, .. } if go => {
+                // `poll_links` goes on when the old connection has ended.
+                self.controller.disconnect();
+                self.link_channel = None;
+                self.link_next = Some((link, nick));
+                ctx.request_repaint();
+            }
+            question => self.link_question = Some(question),
         }
     }
 
@@ -1414,6 +1631,7 @@ impl App {
                     });
                 }
                 if ui.button("Cancel").clicked() {
+                    self.link_channel = None;
                     *self.shared.phase.lock().unwrap() = Phase::Offline { error: None };
                 }
             });
@@ -1480,6 +1698,8 @@ impl App {
                     }
                 });
                 ui.separator();
+                self.link_setting(ui);
+                ui.separator();
                 self.blocked_list(ui);
                 // Let the user hear the choice.
                 if response.inner.drag_stopped() || response.inner.lost_focus() {
@@ -1491,6 +1711,22 @@ impl App {
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),
             SettingsTab::Identity => self.identity_settings(ui),
+        }
+    }
+
+    fn link_setting(&mut self, ui: &mut egui::Ui) {
+        let mut on = self.link_opens != scheme::Opens::No;
+        let changeable = self.link_opens != scheme::Opens::ForEveryone;
+        let checkbox = egui::Checkbox::new(&mut on, "Open voxden:// links with this VoxDen");
+        let response = ui.add_enabled(changeable, checkbox);
+        let hint = "Set up for everyone on this PC by the installer";
+        if response.on_disabled_hover_text(hint).changed() {
+            self.link_error = scheme::set(on).err().map(|e| format!("{e:#}"));
+            self.link_opens = scheme::opens();
+            self.settings.links_decided = true;
+        }
+        if let Some(error) = &self.link_error {
+            ui.colored_label(palette(ui).error, format!("That did not work: {error}"));
         }
     }
 
@@ -1727,6 +1963,7 @@ impl eframe::App for App {
         let typing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
         self.shared.typing.store(typing, Relaxed);
         let room = self.shared.room.lock().unwrap().clone();
+        self.poll_links(&phase, &room);
 
         egui::TopBottomPanel::top("menu").show(ctx, |ui| self.menu_bar(ui, idle, online, &room));
         egui::TopBottomPanel::top("tools")
@@ -1793,6 +2030,8 @@ impl eframe::App for App {
             });
 
         match &phase {
+            // One question at a time.
+            _ if self.link_question.is_some() => self.link_dialog(ctx, &phase, &room),
             Phase::AskTrust {
                 options,
                 fingerprint,

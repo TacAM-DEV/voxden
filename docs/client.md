@@ -4,6 +4,7 @@
 
 - [Install](#install)
 - [Bookmarks](#bookmarks)
+- [Links to a server or channel](#links-to-a-server-or-channel)
 - [Messages, pokes and away](#messages-pokes-and-away)
 - [Icons of groups](#icons-of-groups)
 - [Profile pictures and connection details](#profile-pictures-and-connection-details)
@@ -76,6 +77,39 @@ The server password is never stored. If a server has one, VoxDen asks for it whe
 connect, as before. Passwords of channels are a different thing: VoxDen remembers those
 until it is closed, also on a bookmarked server.
 
+## Links to a server or channel
+
+A click on a link such as `voxden://voice.example.org/12/Squad%201` opens VoxDen, connects to the
+server and joins the channel. If VoxDen is already running, it uses that one, and if you are on
+that server, it only switches the channel. Links work on websites, in e-mails and in messages in
+VoxDen.
+
+**Make a link:** right-click a channel or the server at the top of the tree and choose *Copy
+link*; for the server it is also in the menu *Server*. By hand:
+
+| Link | Opens |
+| --- | --- |
+| `voxden://voice.example.org` | the server |
+| `voxden://voice.example.org:9991` | the server on another port |
+| `voxden://voice.example.org/Lobby` | the channel with this name |
+| `voxden://voice.example.org/12/Squad%201` | channel number 12, also after it was renamed; by its name only if there is no number 12 |
+
+In the name, `%20` stands for a space. *Copy link* writes other special characters for you.
+
+**What a link cannot do**, as any website can offer one:
+
+- VoxDen asks before it connects to a server you have not trusted yet, and before it ends another
+  connection. The fingerprint of a new server is checked as always.
+- A link gives no rights: a full, locked or protected channel stays that way. It never contains a
+  password; VoxDen asks for it if one is needed.
+- It can only connect and join. VoxDen refuses links that contain anything else.
+
+<img src="images/link.png" alt="VoxDen asks before it opens a link: server, channel, a note that the server is new, the nickname, Connect and Cancel" width="820">
+
+**Which program opens them:** the Windows setup takes care of it, and removing VoxDen undoes it.
+For the AppImage on Linux and for programs that run without installing, switch on *Settings >
+General > Open voxden:// links with this VoxDen*, and again if you move the file.
+
 ## Messages, pokes and away
 
 The lower part of the window has tabs: *Server* with what happens there, the channel you are
@@ -86,7 +120,7 @@ tab has something new.
   what was written before, and the tabs are empty after a restart.
 - They are encrypted on their way, also those to a single user, but like voice they pass
   through the server in readable form.
-- Addresses with `http://` or `https://` can be clicked. VoxDen never loads anything from them
+- Addresses with `http://`, `https://` or `voxden://` can be clicked. VoxDen never loads anything from them
   by itself.
 
 Right-click a user to **poke** them: they hear a sound, see your text in a small window inside

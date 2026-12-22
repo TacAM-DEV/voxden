@@ -26,7 +26,8 @@
 - Mute, deafen, noise suppression, volume for each user
 - Block a user just for yourself: no voice, messages or pokes from them
 - Reconnects by itself and returns to the same channel
-- Bookmarks to connect with one click
+- Bookmarks to connect with one click, [links](docs/client.md#links-to-a-server-or-channel) for
+  websites and messages that open a channel
 
 **Play**
 - Hotkeys that work while a game has the focus
@@ -91,7 +92,7 @@ back. **[The whole move, step by step](docs/teamspeak-import.md)**
 
 | Page | What is in it |
 | --- | --- |
-| [Using the client](docs/client.md) | messages, profile pictures, hotkeys, Stream Deck, tray icon, identity, updates, files |
+| [Using the client](docs/client.md) | links, messages, profile pictures, hotkeys, Stream Deck, tray icon, identity, updates, files |
 | [Run a server](docs/server.md) | download or Docker, the first admin, configuration, before you open the port |
 | [Control the server from outside (API)](docs/api.md) | tokens, tournaments, requests, events |
 | [Groups and rights](docs/rights.md) | server and channel groups, how a right is worked out |

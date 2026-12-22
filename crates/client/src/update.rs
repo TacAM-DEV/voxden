@@ -90,7 +90,7 @@ pub struct Updater {
 
 impl Updater {
     pub fn new(ctx: egui::Context) -> Self {
-        let program = appimage().or_else(|| std::env::current_exe().ok());
+        let program = program();
         if let Some(program) = program.clone() {
             std::thread::spawn(move || {
                 clean_up(&program);
@@ -263,6 +263,11 @@ fn offer(manifest: &Manifest, current: &str, platform: &str) -> Result<Option<Of
         file: file.clone(),
         setup: setup.cloned(),
     }))
+}
+
+/// The file to start for this VoxDen: the AppImage, or the program itself.
+pub fn program() -> Option<PathBuf> {
+    appimage().or_else(|| std::env::current_exe().ok())
 }
 
 /// The AppImage file this VoxDen runs from, if it was started from one. Its runtime says so in
@@ -498,42 +503,56 @@ fn refresh_icons() {}
 #[cfg(windows)]
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\VoxDen";
 
+/// A value of that entry.
+#[cfg(windows)]
+fn read_entry(name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (key, name) = (wide(UNINSTALL_KEY), wide(name));
+    let mut buffer = [0u16; 1024];
+    let mut size = size_of_val(&buffer) as u32;
+    // SAFETY: the strings end with zeros; the buffer and its size in bytes match.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    (status == 0).then(|| {
+        let text = &buffer[..size as usize / 2];
+        String::from_utf16_lossy(text)
+            .trim_end_matches('\0')
+            .to_string()
+    })
+}
+
+/// Whether this program is the one that the setup installed only for this user.
+#[cfg(windows)]
+pub fn installed_for_me() -> bool {
+    let program = std::env::current_exe().ok();
+    let folder = program.as_deref().and_then(Path::parent);
+    let (Some(location), Some(folder)) = (read_entry("InstallLocation"), folder) else {
+        return false;
+    };
+    is_same_folder(&location, &folder.to_string_lossy())
+}
+
 /// A VoxDen installed only for this user replaces itself on an update, so Windows would
 /// still show the version the setup wrote under *Settings > Apps*: renew it there.
 #[cfg(windows)]
 fn show_version_in_apps(program: &Path) {
-    use windows_sys::Win32::System::Registry::{
-        RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
-    };
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
     let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
     let key = wide(UNINSTALL_KEY);
-    let read = |name: &str| -> Option<String> {
-        let name = wide(name);
-        let mut buffer = [0u16; 1024];
-        let mut size = size_of_val(&buffer) as u32;
-        // SAFETY: the strings end with zeros; the buffer and its size in bytes match.
-        let status = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                key.as_ptr(),
-                name.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buffer.as_mut_ptr().cast(),
-                &mut size,
-            )
-        };
-        (status == 0).then(|| {
-            let text = &buffer[..size as usize / 2];
-            String::from_utf16_lossy(text)
-                .trim_end_matches('\0')
-                .to_string()
-        })
-    };
-    let (Some(location), Some(folder)) = (read("InstallLocation"), program.parent()) else {
+    let (Some(location), Some(folder)) = (read_entry("InstallLocation"), program.parent()) else {
         return;
     };
-    let shown = read("DisplayVersion");
+    let shown = read_entry("DisplayVersion");
     if !needs_version_in_apps(&location, &folder.to_string_lossy(), shown.as_deref()) {
         return;
     }
@@ -563,8 +582,13 @@ fn show_version_in_apps(_program: &Path) {}
 /// version. Windows paths: case and a closing backslash do not count.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn needs_version_in_apps(location: &str, folder: &str, shown: Option<&str>) -> bool {
+    is_same_folder(location, folder) && shown != Some(VERSION)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_same_folder(location: &str, folder: &str) -> bool {
     let plain = |path: &str| path.trim_end_matches(['\\', '/']).to_lowercase();
-    !location.is_empty() && plain(location) == plain(folder) && shown != Some(VERSION)
+    !location.is_empty() && plain(location) == plain(folder)
 }
 
 #[cfg(test)]

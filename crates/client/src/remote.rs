@@ -85,6 +85,10 @@ fn serve(
                 Request::Release(Action::Talk) => reader_shared.talk_remote.store(false, Relaxed),
                 Request::Press(action) => actions::perform(&action, &reader_shared),
                 Request::Release(_) => {}
+                Request::Open(link) => {
+                    *reader_shared.link.lock().unwrap() = Some(link);
+                    crate::tray::show_window(&ctx);
+                }
             }
             ctx.request_repaint();
         }
@@ -205,6 +209,22 @@ mod tests {
         assert!(talks(true));
         client.stream.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(talks(false), "the microphone must not stay open");
+    }
+
+    #[test]
+    fn takes_links_of_a_second_start() {
+        let shared = Shared::new(Settings::default());
+        let endpoint = listen(shared.clone(), egui::Context::default()).unwrap();
+        let link = "voxden://tac.am/12/Squad%201";
+        crate::link::send(&endpoint, link).unwrap();
+        assert_eq!(shared.link.lock().unwrap().take().as_deref(), Some(link));
+
+        let wrong = Endpoint {
+            token: "wrong".into(),
+            ..endpoint
+        };
+        assert!(crate::link::send(&wrong, link).is_err());
+        assert_eq!(*shared.link.lock().unwrap(), None);
     }
 
     #[test]

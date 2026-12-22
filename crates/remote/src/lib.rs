@@ -31,6 +31,8 @@ pub enum Request {
     Press(Action),
     /// Only `Talk` needs it. Closing the connection releases as well.
     Release(Action),
+    /// A `voxden://` link that was clicked. Not known to clients up to 0.10.
+    Open(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

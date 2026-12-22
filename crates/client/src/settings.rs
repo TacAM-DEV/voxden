@@ -72,6 +72,8 @@ pub struct Settings {
     pub minimize_to_tray: bool,
     /// The rights of groups as TeamSpeak 3 shows them.
     pub ts3_rights: bool,
+    /// Whether links open VoxDen was set up or decided once, so never again without asking.
+    pub links_decided: bool,
 }
 
 impl Default for Settings {
@@ -103,6 +105,7 @@ impl Default for Settings {
             close_to_tray: false,
             minimize_to_tray: false,
             ts3_rights: false,
+            links_decided: false,
         }
     }
 }
@@ -185,6 +188,14 @@ impl Settings {
         }
     }
 
+    /// The nickname to use on this server: that of its bookmark, or the last one.
+    pub fn nick_for(&self, address: &str) -> &str {
+        let key = server_key(address);
+        let mut here = self.bookmarks.iter();
+        let found = here.find(|b| server_key(b.address.trim()) == key);
+        found.map_or(&self.nick, |b| &b.nick)
+    }
+
     pub fn trusted(&self, address: &str) -> Option<String> {
         self.known_servers.get(&server_key(address)).cloned()
     }
@@ -194,7 +205,8 @@ impl Settings {
     }
 }
 
-fn server_key(address: &str) -> String {
+/// The same for all ways to write the address of a server.
+pub fn server_key(address: &str) -> String {
     with_default_port(address).to_lowercase()
 }
 
@@ -238,6 +250,9 @@ mod tests {
         assert_eq!(settings.bookmarks[0].name, "Owls");
         assert!(settings.has_bookmark(" tac.am ", "Ben"));
         assert!(!settings.has_bookmark("tac.am", "Cid"));
+        settings.nick = "Dan".into();
+        assert_eq!(settings.nick_for("tac.am:9990"), "Ann");
+        assert_eq!(settings.nick_for("example.org"), "Dan");
         // Settings from before have none.
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(old.bookmarks.is_empty());

@@ -22,6 +22,16 @@ ${StrStr}
 !define APP "VoxDen"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VoxDen"
 
+!define LINK_KEY "Software\Classes\voxden"
+
+; Removes the entry for links under ROOT, unless it belongs to a VoxDen in another folder.
+!macro RemoveLinks ROOT FOLDER
+  ReadRegStr $R9 ${ROOT} "${LINK_KEY}\shell\open\command" ""
+  ${If} $R9 == '"${FOLDER}\voxden.exe" "%1"'
+    DeleteRegKey ${ROOT} "${LINK_KEY}"
+  ${EndIf}
+!macroend
+
 Name "${APP}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP}"
@@ -118,6 +128,12 @@ Section "${APP}" SecApp
   ${EndIf}
   WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD SHCTX "${UNINSTALL_KEY}" "NoRepair" 1
+
+  ; voxden:// links open VoxDen. The client writes the same in crates/client/src/scheme.rs.
+  WriteRegStr SHCTX "${LINK_KEY}" "" "URL:${APP}"
+  WriteRegStr SHCTX "${LINK_KEY}" "URL Protocol" ""
+  WriteRegStr SHCTX "${LINK_KEY}\DefaultIcon" "" '"$INSTDIR\voxden.exe",0'
+  WriteRegStr SHCTX "${LINK_KEY}\shell\open\command" "" '"$INSTDIR\voxden.exe" "%1"'
 SectionEnd
 
 Section "Desktop shortcut" SecDesktop
@@ -352,6 +368,8 @@ Function InstallForEveryone
     ExecWait '"$0\uninstall.exe" /S _?=$0'
     Delete "$0\uninstall.exe"
     RMDir "$0"
+    ; An uninstaller from before 0.11 leaves it, and it would win over the one for everyone.
+    !insertmacro RemoveLinks HKCU "$0"
   ${EndIf}
 FunctionEnd
 
@@ -431,6 +449,7 @@ Section "Uninstall"
     SetShellVarContext all
   ${EndIf}
   DeleteRegKey SHCTX "${UNINSTALL_KEY}"
+  !insertmacro RemoveLinks SHCTX "$INSTDIR"
   ; Settings and the identity stay in %APPDATA%\VoxDen: without the identity the user
   ; would lose their rights on every server.
 SectionEnd

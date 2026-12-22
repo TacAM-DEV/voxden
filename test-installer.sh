@@ -15,6 +15,8 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   me=$(ls -d $c/users/*/AppData/Local | grep -v Public | head -1)
   key="Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VoxDen"
   value() { wine reg query "$1\\$key" /v "$2" /reg:64 2>/dev/null | tr -d "\r" | awk -v n="$2" "\$1==n {sub(/.*REG_SZ +/, \"\"); print}"; }
+  link="Software\\Classes\\voxden"
+  opens() { wine reg query "$1\\$link\\shell\\open\\command" /ve /reg:64 2>/dev/null | tr -d "\r" | sed -n "s/.*REG_SZ *//p"; }
   check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi; }
   failed=0
 
@@ -23,6 +25,7 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   check "program in AppData" "[ -f \"$me/Programs/VoxDen/voxden.exe\" ]"
   check "key in HKCU" "[ -n \"\$(value HKCU InstallLocation)\" ]"
   check "uninstall without /ALLUSERS" "value HKCU UninstallString | grep -vq ALLUSERS"
+  check "links open it" "opens HKCU | grep -q \"Programs.VoxDen.voxden.exe. .%1\""
 
   echo "== update for me, as the client replaces itself"
   # The client renews the version under Apps at its start; a copy elsewhere leaves it alone.
@@ -42,12 +45,18 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   mkdir -p "$c/Portable"
   cp "$me/Programs/VoxDen/voxden.exe" "$c/Portable/voxden.exe"
   wine reg add "HKCU\\$key" /v DisplayVersion /d 0.1.0 /f /reg:64 >/dev/null 2>&1
+  # As after an update from a version without links.
+  wine reg delete "HKCU\\$link" /f >/dev/null 2>&1
   start "C:\\Portable\\voxden.exe"
   check "a copy elsewhere changes nothing" "[ \"\$(value HKCU DisplayVersion)\" = 0.1.0 ]"
+  check "and takes no links" "[ -z \"\$(opens HKCU)\" ]"
   start "$me/Programs/VoxDen/voxden.exe"
   check "version $version under Apps" "[ \"\$(value HKCU DisplayVersion)\" = \"$version\" ]"
 
+  check "links open it after the update" "opens HKCU | grep -q \"Programs.VoxDen.voxden.exe. .%1\""
+
   run "$me/Programs/VoxDen/uninstall.exe" /S
+  check "links gone" "[ -z \"\$(opens HKCU)\" ]"
   check "removed" "[ ! -e \"$me/Programs/VoxDen/voxden.exe\" ] && [ -z \"\$(value HKCU InstallLocation)\" ]"
 
   echo "== for everyone"
@@ -57,6 +66,7 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   check "program in Program Files" "[ -f \"$all/voxden.exe\" ]"
   check "key in HKLM, 64 bit" "[ \"\$(value HKLM InstallLocation)\" = \"C:\\Program Files\\VoxDen\" ]"
   check "uninstall with /ALLUSERS" "value HKLM UninstallString | grep -q ALLUSERS"
+  check "links open it for everyone" "opens HKLM | grep -q \"Program Files.VoxDen.voxden.exe. .%1\" && [ -z \"\$(opens HKCU)\" ]"
   check "nothing in HKCU" "[ -z \"\$(value HKCU InstallLocation)\" ]"
   check "shortcut for everyone" "ls $c/ProgramData/Microsoft/Windows/Start\ Menu/Programs/VoxDen.lnk >/dev/null"
   check "TeamSpeak marker" "[ -f \"$all/take-over-ts3\" ]"
@@ -82,6 +92,7 @@ docker run --rm -v "$PWD/dist/windows:/setup:ro" voxden-wine bash -euc '
   run "$all/uninstall.exe" /ALLUSERS /S
   check "files gone" "[ ! -e \"$all/voxden.exe\" ] && [ ! -e \"$all/voxden.exe.old\" ] && [ ! -e \"$all/take-over-ts3\" ]"
   check "key gone" "[ -z \"\$(value HKLM InstallLocation)\" ]"
+  check "links gone" "[ -z \"\$(opens HKLM)\" ]"
   check "shortcut gone" "[ ! -e $c/ProgramData/Microsoft/Windows/Start\ Menu/Programs/VoxDen.lnk ]"
   check "desktop shortcuts gone" "[ ! -e $c/users/Public/Desktop/VoxDen.lnk ] && [ ! -e \"$mydesk/VoxDen.lnk\" ]"
   exit $failed'

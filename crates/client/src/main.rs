@@ -15,10 +15,12 @@ mod icons;
 mod identity;
 mod keys;
 mod licenses;
+mod link;
 mod logfile;
 mod permissions;
 mod profile;
 mod remote;
+mod scheme;
 mod settings;
 mod sounds;
 mod theme;
@@ -33,12 +35,19 @@ use eframe::egui;
 use voxden_proto::APP_NAME;
 
 fn main() -> ExitCode {
-    if std::env::args().nth(1).as_deref() == Some("--list-audio") {
+    let first = std::env::args_os().nth(1);
+    let first = first.map(|a| a.to_string_lossy().into_owned());
+    if first.as_deref() == Some("--list-audio") {
         print!("{}", audio::describe_devices());
         return ExitCode::SUCCESS;
     }
-    if std::env::args().nth(1).as_deref() == Some("--take-over-ts3") {
+    if first.as_deref() == Some("--take-over-ts3") {
         return ts3::run();
+    }
+    // Everything behind the link is ignored: a link must not be able to add options.
+    let link = first.filter(|a| link::is_link(a));
+    if link.as_deref().is_some_and(link::hand_over) {
+        return ExitCode::SUCCESS;
     }
     log_panics();
     logfile::open();
@@ -57,7 +66,7 @@ fn main() -> ExitCode {
         options,
         Box::new(|cc| {
             files::set_owner(cc);
-            Ok(Box::new(app::App::new(&cc.egui_ctx)?))
+            Ok(Box::new(app::App::new(&cc.egui_ctx, link)?))
         }),
     );
     if let Err(e) = result {

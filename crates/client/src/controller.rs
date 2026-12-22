@@ -74,6 +74,8 @@ pub struct Shared {
     pub inbox: Mutex<Inbox>,
     /// Somebody poked the user: the window has to show it in the task bar.
     pub attention: AtomicBool,
+    /// A `voxden://` link that was clicked, as it came: the window reads it.
+    pub link: Mutex<Option<String>>,
     /// `Some` = away, with a reason or without.
     pub away: Mutex<Option<String>>,
     pub mixer: Mutex<Mixer>,
@@ -117,6 +119,7 @@ impl Shared {
             chats: Mutex::default(),
             inbox: Mutex::default(),
             attention: AtomicBool::new(false),
+            link: Mutex::default(),
             away: Mutex::default(),
             mixer: Mutex::default(),
             settings: Mutex::new(settings),

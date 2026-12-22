@@ -275,7 +275,7 @@ impl Chats {
             self.input(ui, shared, receiver);
             ui.add_space(2.0);
             let layout = Layout::top_down(Align::Min);
-            ui.with_layout(layout, |ui| self.show_lines(ui));
+            ui.with_layout(layout, |ui| self.show_lines(ui, shared));
         });
     }
 
@@ -357,7 +357,7 @@ impl Chats {
         }
     }
 
-    fn show_lines(&mut self, ui: &mut Ui) {
+    fn show_lines(&mut self, ui: &mut Ui, shared: &Shared) {
         let colors = palette(ui);
         let open = self.open.clone();
         let Some(lines) = self.lines(&open) else {
@@ -385,7 +385,7 @@ impl Chats {
                             Content::Message { nick, mine } => {
                                 let color = if *mine { colors.dim } else { colors.icon };
                                 ui.label(RichText::new(format!("{nick}:")).strong().color(color));
-                                message(ui, &line.text);
+                                message(ui, shared, &line.text);
                             }
                         }
                     });
@@ -397,13 +397,18 @@ impl Chats {
 pub const TOO_OLD: &str = "The server is too old for this";
 pub const OLD_CLIENT: &str = "This user has an old version that cannot show messages";
 
-fn message(ui: &mut Ui, text: &str) {
+fn message(ui: &mut Ui, shared: &Shared, text: &str) {
     ui.spacing_mut().item_spacing.x = 0.0;
     for (part, is_link) in parts(text) {
         if !is_link {
             ui.label(part);
         } else if ui.link(part).clicked() {
-            open_link(part);
+            if crate::link::is_link(part) {
+                *shared.link.lock().unwrap() = Some(part.to_string());
+                ui.ctx().request_repaint();
+            } else {
+                open_link(part);
+            }
         }
     }
 }
@@ -419,7 +424,7 @@ fn parts(text: &str) -> Vec<(&str, bool)> {
         let word = word.trim_end();
         let skipped = word.len() - word.trim_start_matches(['(', '<', '"', '\'']).len();
         let link = word[skipped..].trim_end_matches(|c| ".,;:!?)>\"'".contains(c));
-        if is_web(link) {
+        if is_web(link) || crate::link::is_link(link) {
             let start = start + skipped;
             if plain < start {
                 parts.push((&text[plain..start], false));
@@ -493,6 +498,7 @@ mod tests {
             ]
         );
         assert_eq!(links("https://a.example"), ["https://a.example"]);
+        assert_eq!(links("Join voxden://a/1/B%20c."), ["voxden://a/1/B%20c"]);
         for text in [
             "",
             " ",

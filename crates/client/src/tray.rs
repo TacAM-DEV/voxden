@@ -245,7 +245,7 @@ fn pixels(look: Look, size: u32) -> image::RgbaImage {
 }
 
 #[cfg(windows)]
-fn show_window(_ctx: &egui::Context) {
+pub fn show_window(_ctx: &egui::Context) {
     platform::show_main_window();
 }
 
@@ -255,7 +255,7 @@ fn hide_window(_ctx: &egui::Context) {
 }
 
 #[cfg(not(windows))]
-fn show_window(ctx: &egui::Context) {
+pub fn show_window(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

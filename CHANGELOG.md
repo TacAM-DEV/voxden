@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+Only the client changed.
+
+- **Links that open a server and channel** (#17): a click on `voxden://voice.example.org/12/Squad%201`
+  on a website, in an e-mail or in a message opens VoxDen, or uses the one that is running,
+  connects and joins the channel. *Copy link* in the menus of the server and of a channel makes
+  them. VoxDen asks before it connects to a server you do not know and before it leaves
+  another one; a link contains no password and gives no rights. The Windows setup registers the
+  links; for the AppImage and the programs without setup there is a switch in *Settings >
+  General*. [How it works](docs/client.md#links-to-a-server-or-channel)
+
 ## 0.10.0 – 2026-12-22
 
 Protocol 9. Works with servers and clients of 0.2 to 0.10. The API, muting for everybody and

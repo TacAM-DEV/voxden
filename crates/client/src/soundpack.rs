@@ -42,6 +42,35 @@ const INFO: &str = "pack.ini";
 /// The file of a pack made for TeamSpeak 3, which also says what to play when.
 const TS3: &str = "settings.ini";
 
+/// The folder of the copy of TeamSpeak 6's sounds.
+const TS6: &str = "TeamSpeak 6";
+/// TeamSpeak 6 has nearly the files of TeamSpeak 3, but nothing that says what to play when.
+/// Clicks for talking are missing there.
+const TS6_EVENTS: &str = r#"name = TeamSpeak 6
+author = TeamSpeak Systems GmbH
+CONNECTION_CONNECTED = play("connected.wav")
+CONNECTION_DISCONNECTED = play("disconnected.wav")
+CONNECTION_LOST_CONNECTION = play("connection_lost.wav")
+SERVER_ERROR = play("error.wav")
+CLIENT_CONNECTION_CONNECTED_CURRENT_CHANNEL = play("neutral_connection_connected_currentchannel.wav")
+CLIENT_CONNECTION_DISCONNECTED_CURRENT_CHANNEL = play("neutral_connection_disconnected_currentchannel.wav")
+CLIENT_SWITCHED_TO_CURRENT_CHANNEL_STAYS = play("neutral_switched_tocurrentchannel.wav")
+CLIENT_SWITCHED_FROM_CURRENT_CHANNEL_STAYS = play("neutral_switched_awayfromcurrentchannel.wav")
+YOU_SWITCHED_CHANNEL = play("channel_switched.wav")
+YOU_WERE_MOVED_TO_DIFFERENT_CHANNEL = play("you_were_moved.wav")
+YOU_WERE_KICKED_FROM_SERVER = play("you_kicked_server.wav")
+YOU_WERE_KICKED_FROM_CHANNEL = play("you_kicked_channel.wav")
+CHAT_RECEIVED_MESSAGE_CLIENT = play("chat_message_inbound.wav")
+CHAT_RECEIVED_MESSAGE_CHANNEL = play("chat_message_inbound.wav")
+CHAT_RECEIVED_MESSAGE_SERVER = play("chat_message_inbound.wav")
+OTHER_RECEIVED_POKE = play("you_were_poked.wav")
+SOUND_CAPTURE_MUTED = play("mic_muted.wav")
+SOUND_CAPTURE_UNMUTED = play("mic_activated.wav")
+SOUND_PLAYBACK_MUTED = play("sound_muted.wav")
+SOUND_PLAYBACK_UNMUTED = play("sound_resumed.wav")
+SPECIAL_TALKING_WHILE_MUTED = play("stop_talking.wav")
+"#;
+
 /// A pack as the settings list it, without its sounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Info {
@@ -123,13 +152,41 @@ fn copy_packs(places: &[PathBuf], to: &Path) {
         let packs = fs::read_dir(place).into_iter().flatten().flatten();
         for pack in packs.filter(|p| is_for_ts3(&p.path())) {
             // One that cannot be copied is still played from where it is.
-            let _ = copy_pack(&pack.path(), &to.join(pack.file_name()));
+            let _ = copy_pack(&pack.path(), &to.join(pack.file_name()), None);
         }
     }
 }
 
-/// Only its sounds and the file that describes them. Never over a folder that is there.
-fn copy_pack(from: &Path, to: &Path) -> Result<()> {
+/// For a PC with TeamSpeak 6 only: copies its sounds the same way and returns the copy.
+pub fn copy_from_ts6() -> Option<PathBuf> {
+    copy_ts6(&ts6_folders(), &folder())
+}
+
+fn copy_ts6(places: &[PathBuf], to: &Path) -> Option<PathBuf> {
+    let from = places.iter().find(|p| p.is_dir())?;
+    let copy = to.join(TS6);
+    // It is there already if the settings were lost.
+    let _ = copy_pack(from, &copy, Some(TS6_EVENTS));
+    is_for_ts3(&copy).then_some(copy)
+}
+
+fn ts6_folders() -> Vec<PathBuf> {
+    const SOUNDS: &str = "html/client_ui/sound/default";
+    if !cfg!(windows) {
+        return vec![Path::new("/opt/teamspeak").join(SOUNDS)];
+    }
+    let places = [
+        ("ProgramFiles", "TeamSpeak"),
+        ("LOCALAPPDATA", "Programs/TeamSpeak"),
+    ];
+    let base = |(base, rest)| Some(PathBuf::from(std::env::var_os(base)?).join(rest));
+    let folders = places.into_iter().filter_map(base);
+    folders.map(|f| f.join(SOUNDS)).collect()
+}
+
+/// Only its sounds and the file that describes them, or `events` as that file. Never over a
+/// folder that is there.
+fn copy_pack(from: &Path, to: &Path, events: Option<&str>) -> Result<()> {
     ensure!(!to.exists(), "there is a pack already");
     // Under another name first, so that half a pack never looks like a whole one.
     let mut part = to.as_os_str().to_owned();
@@ -138,7 +195,14 @@ fn copy_pack(from: &Path, to: &Path) -> Result<()> {
     if part.exists() {
         fs::remove_dir_all(&part)?;
     }
-    let copied = copy_files(from, &part).and_then(|()| Ok(fs::rename(&part, to)?));
+    let copy = || {
+        copy_files(from, &part)?;
+        if let Some(events) = events {
+            fs::write(part.join(TS3), events)?;
+        }
+        Ok(fs::rename(&part, to)?)
+    };
+    let copied = copy();
     if copied.is_err() {
         let _ = fs::remove_dir_all(&part);
     }
@@ -766,6 +830,30 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
         for none in ["nosounds", "missing", "", "..", "../b/default"] {
             assert_eq!(found(none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn copies_the_sounds_of_teamspeak_6() {
+        let dir = tempfile::tempdir().unwrap();
+        let tone = wav(48_000, 1, 0.2, 0.5);
+        let files: &[(&str, &[u8])] = &[
+            ("ts6/connected.wav", &tone),
+            ("ts6/neutral_switched_tocurrentchannel.wav", &tone),
+            ("ts6/client_joined.wav", &tone),
+        ];
+        write(dir.path(), files);
+        let (ts6, own) = (dir.path().join("ts6"), dir.path().join("own"));
+        assert_eq!(copy_ts6(&[dir.path().join("missing")], &own), None);
+        let places = [dir.path().join("missing"), ts6.clone()];
+        let copy = copy_ts6(&places, &own).unwrap();
+        fs::remove_file(ts6.join("connected.wav")).unwrap();
+        assert_eq!(copy_ts6(&places, &own), Some(copy.clone()));
+        assert_eq!(info(&copy).unwrap().name, "TeamSpeak 6");
+        let pack = load(&copy).unwrap();
+        assert!(pack.samples(Sound::Connected).is_some());
+        assert!(pack.samples(Sound::Joined).is_some());
+        assert!(pack.samples(Sound::Left).is_none());
+        assert!(pack.problems.is_empty());
     }
 
     #[test]

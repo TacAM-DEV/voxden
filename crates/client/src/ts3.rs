@@ -102,12 +102,15 @@ pub fn read(path: &Path) -> Result<Ts3Settings> {
 }
 
 /// Copies the sound packs of TeamSpeak 3 to VoxDen and returns the one to use: `chosen`, or
-/// else the one TeamSpeak uses, each as its copy.
+/// else the one TeamSpeak uses, each as its copy. Without TeamSpeak 3 the same for version 6.
 pub fn take_sound_packs(chosen: Option<PathBuf>) -> Option<PathBuf> {
     soundpack::copy_from_ts3();
+    let has_ts3 = soundpack::of_ts3("default").is_some();
+    let ts6 = (!has_ts3).then(soundpack::copy_from_ts6).flatten();
     chosen
         .or_else(sound_pack)
         .map(|pack| soundpack::copy_of(&pack))
+        .or(ts6)
 }
 
 /// The sound pack that TeamSpeak 3 uses on this PC, or the one it comes with. `None` if there is

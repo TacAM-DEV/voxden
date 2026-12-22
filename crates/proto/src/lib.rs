@@ -338,7 +338,7 @@ pub enum ClientMsg {
     AddIcon(Vec<u8>),
     DeleteIcon(u32),
     // Since protocol 9.
-    /// Nobody hears this person any more, also after they connect again, until it is lifted.
+    /// Mutes this person for everybody. Servers since 0.11.1 refuse it: only the API does that.
     MuteUser(UserId),
     UnmuteUser(UserId),
     /// Keeps this person in the channel they are in, also after they connect again.

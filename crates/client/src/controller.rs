@@ -94,6 +94,8 @@ pub struct Shared {
     /// What the audio threads use; the window replaces it on every change.
     pub settings: Mutex<Settings>,
     pub muted: AtomicBool,
+    /// Muted for everybody, but a program lets us talk for a while.
+    released: AtomicBool,
     pub deafened: AtomicBool,
     /// The talk button in the window is held down.
     pub talk_button: AtomicBool,
@@ -141,6 +143,7 @@ impl Shared {
             last_server: Mutex::default(),
             settings: Mutex::new(settings),
             muted: AtomicBool::new(false),
+            released: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
             talk_button: AtomicBool::new(false),
             talk_key: AtomicBool::new(false),
@@ -260,6 +263,9 @@ impl Shared {
         if let Some(text) = describe(&room, &msg) {
             self.log(LogKind::Info, text);
         }
+        if let Some(text) = self.describe_release(&room, &msg) {
+            self.log(LogKind::Info, text);
+        }
         if let ServerMsg::ApiReadsChat(reads) = msg {
             self.chats.lock().unwrap().api_reads(reads);
         }
@@ -280,6 +286,34 @@ impl Shared {
         }
         if let Some(sound) = sound {
             self.play_about(sound, words);
+        }
+    }
+
+    /// Whether the server passes our voice on. Also `true` while not connected.
+    pub fn may_talk(&self) -> bool {
+        let online = self.session.lock().unwrap().is_some();
+        !online || self.room.lock().unwrap().me().is_none_or(|me| me.can_talk)
+    }
+
+    /// A program lets somebody it muted talk for a while. Before `msg` is applied to `room`.
+    fn describe_release(&self, room: &Room, msg: &ServerMsg) -> Option<&'static str> {
+        match msg {
+            ServerMsg::ServerMute { id, .. } if *id == room.my_id => {
+                self.released.store(false, Relaxed);
+                None
+            }
+            ServerMsg::UserChanged(user) if user.id == room.my_id => {
+                let by = room.server_mutes.contains_key(&user.id);
+                if !by || user.can_talk == room.me()?.can_talk {
+                    return None;
+                }
+                let was_released = self.released.swap(user.can_talk, Relaxed);
+                match user.can_talk {
+                    true => Some("You may talk for now, you are muted again afterwards"),
+                    false => was_released.then_some("You are muted for everybody again"),
+                }
+            }
+            _ => None,
         }
     }
 

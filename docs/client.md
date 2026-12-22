@@ -232,11 +232,11 @@ like, for example `connected.wav` and `poked.ogg`:
 | `channel-message` | New message in your channel; without it `message` |
 | `server-message` | New message to the whole server; without it `message` |
 | `poked` | Somebody poked you |
-| `microphone-muted` | Microphone muted, also if somebody mutes you for everybody |
+| `microphone-muted` | Microphone muted, also if a program mutes you for everybody |
 | `microphone-on` | Microphone on, also if you are no longer muted for everybody |
 | `speakers-muted` | Speakers muted |
 | `speakers-on` | Speakers on |
-| `talking-while-muted` | You talk while muted |
+| `talking-while-muted` | You talk while muted, or where you may not talk |
 | `talk-start` | Somebody starts talking |
 | `talk-end` | Somebody stops talking |
 

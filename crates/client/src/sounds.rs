@@ -219,13 +219,27 @@ impl Sound {
                 return Some(Self::UserDisconnectedHere)
             }
             ServerMsg::UserLeft { .. } => return Some(Self::UserDisconnected),
+            // Who muted us comes first, then `UserChanged` with whether we can be heard, which
+            // also changes when a program lets us talk for a while.
             ServerMsg::ServerMute { id, by } if *id == room.my_id => {
                 let was_muted = room.server_mutes.contains_key(id);
+                let me = room.me()?;
                 return match by {
-                    Some(_) if !was_muted => Some(Self::MicrophoneMuted),
+                    // When connecting: there is no change to come.
+                    Some(_) if !was_muted && !me.can_talk => Some(Self::MicrophoneMuted),
                     // Still silent if the user is muted here too.
-                    None if was_muted && !room.me()?.muted => Some(Self::MicrophoneOn),
+                    None if was_muted && !me.can_talk && !me.muted => Some(Self::MicrophoneOn),
                     _ => None,
+                };
+            }
+            ServerMsg::UserChanged(user) if user.id == room.my_id => {
+                let changed = user.can_talk != room.me()?.can_talk;
+                if !changed || !room.server_mutes.contains_key(&user.id) {
+                    return None;
+                }
+                return match user.can_talk {
+                    false => Some(Self::MicrophoneMuted),
+                    true => (!user.muted).then_some(Self::MicrophoneOn),
                 };
             }
             _ => return None,
@@ -371,31 +385,51 @@ mod tests {
 
     #[test]
     fn muted_for_everybody_sounds_like_muting() {
-        let me = |muted| User {
+        let me = |can_talk, muted| User {
             id: 1,
+            can_talk,
             muted,
             ..User::default()
         };
-        let mut room = Room {
-            my_id: 1,
-            users: vec![me(false)],
-            ..Room::default()
-        };
-        let mute = |id, by: Option<&str>| ServerMsg::ServerMute {
-            id,
+        let mute = |by: Option<&str>| ServerMsg::ServerMute {
+            id: 1,
             by: by.map(Into::into),
         };
-        let sound = |room: &Room, msg| Sound::for_message(room, &msg);
-        assert_eq!(sound(&room, mute(2, Some("Ann"))), None);
-        assert_eq!(sound(&room, mute(1, None)), None);
-        let muted = Some(Sound::MicrophoneMuted);
-        assert_eq!(sound(&room, mute(1, Some("Ann"))), muted);
-        room.apply(mute(1, Some("Ann")));
-        // Only for longer.
-        assert_eq!(sound(&room, mute(1, Some("Ben"))), None);
-        assert_eq!(sound(&room, mute(1, None)), Some(Sound::MicrophoneOn));
-        room.users = vec![me(true)];
-        assert_eq!(sound(&room, mute(1, None)), None);
+        let talk = |can_talk| ServerMsg::UserChanged(me(can_talk, false));
+        let mut room = Room {
+            my_id: 1,
+            users: vec![me(true, false)],
+            ..Room::default()
+        };
+        let sounds = |room: &mut Room, messages: Vec<ServerMsg>| {
+            let mut heard = Vec::new();
+            for msg in messages {
+                heard.extend(Sound::for_message(room, &msg));
+                room.apply(msg);
+            }
+            heard
+        };
+        let (off, on) = (Sound::MicrophoneMuted, Sound::MicrophoneOn);
+        assert_eq!(sounds(&mut room, vec![mute(None)]), []);
+        // Muted, once more for longer, released for a while, which ends, and lifted.
+        let muting = vec![mute(Some("Cup")), talk(false)];
+        assert_eq!(sounds(&mut room, muting), [off]);
+        assert_eq!(sounds(&mut room, vec![mute(Some("Ben"))]), []);
+        assert_eq!(sounds(&mut room, vec![talk(true)]), [on]);
+        assert_eq!(sounds(&mut room, vec![talk(false)]), [off]);
+        assert_eq!(sounds(&mut room, vec![mute(None), talk(true)]), [on]);
+        // Lifted during a release: nothing changes.
+        let released = vec![mute(Some("Cup")), talk(false), talk(true)];
+        assert_eq!(sounds(&mut room, released), [off, on]);
+        assert_eq!(sounds(&mut room, vec![mute(None)]), []);
+        // A channel where only some may talk.
+        assert_eq!(sounds(&mut room, vec![talk(false), talk(true)]), []);
+
+        // Muted since before connecting, and the own microphone is off too.
+        room.users = vec![me(false, true)];
+        assert_eq!(sounds(&mut room, vec![mute(Some("Cup"))]), [off]);
+        let changed = ServerMsg::UserChanged(me(true, true));
+        assert_eq!(sounds(&mut room, vec![mute(None), changed]), []);
     }
 
     #[test]

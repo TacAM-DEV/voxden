@@ -1765,12 +1765,9 @@ impl State {
                 self.has(id, None, "b_icon_manage")?;
                 self.store.delete_icon(icon)?;
             }
-            ClientMsg::MuteUser(user) => {
-                if user == id {
-                    return Err("that is you".into());
-                }
-                let uid = self.user(user)?.uid.clone();
-                self.mute(id, &uid, "", 0)?;
+            // Clients of 0.10 and 0.11 have it in their menu.
+            ClientMsg::MuteUser(_) => {
+                return Err("only programs can mute users for everybody, over the API".into());
             }
             ClientMsg::UnmuteUser(user) => {
                 let uid = self.user(user)?.uid.clone();

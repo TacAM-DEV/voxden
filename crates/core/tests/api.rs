@@ -544,6 +544,29 @@ async fn channels_and_users() {
 }
 
 #[tokio::test]
+async fn only_programs_mute_for_everybody() {
+    let server = start();
+    let mut admin = server.admin().await;
+    let cup = server.token(&mut admin, ADMIN).await;
+    let ann = server.join("Ann").await;
+    let id = ann.room.my_id;
+    admin.session.send(ClientMsg::MuteUser(id));
+    let refused = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Notice { .. });
+    admin.until("the refusal", refused).await;
+    assert_eq!(cup.get("/mutes").await, json!([]));
+
+    // But an admin can help if a program left somebody muted.
+    let mute = format!("/mutes/{}", ann.uid());
+    assert_eq!(cup.call("PUT", &mute, json!({})).await.0, 200);
+    let muted = move |r: &Room, _: &ServerMsg| r.server_mutes.contains_key(&id);
+    admin.until("the mute", muted).await;
+    admin.session.send(ClientMsg::UnmuteUser(id));
+    let lifted = move |r: &Room, _: &ServerMsg| !r.server_mutes.contains_key(&id);
+    admin.until("the end", lifted).await;
+    assert_eq!(cup.get("/mutes").await, json!([]));
+}
+
+#[tokio::test]
 async fn a_token_can_do_what_its_group_can_until_it_is_revoked() {
     let server = start();
     let mut admin = server.admin().await;

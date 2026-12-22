@@ -65,10 +65,11 @@ newer.
 - **Messages and pokes:** switches for writing to the channel (everybody) and to the whole
   server (*Admin*), and a power for writing to single users and for poking them. Equal power
   is enough there, so without any numbers everybody reaches everybody; -1 takes it away.
-- **Mute for everybody:** right-click a user. The server passes their voice on to nobody until
-  somebody lifts it, also after they connect again. It needs `i_client_mute_power`, at least as
-  high as the `i_client_needed_mute_power` of that user; new and updated servers give it to
-  *Admin*. Programs can do it too, and let a muted user talk for a set time: [API](api.md).
+- **Mute for everybody:** only programs can do it, over the [API](api.md), for example for coaches
+  in tournaments. The server passes the voice of that user on to nobody until the mute is lifted,
+  also after they connect again. The token needs `i_client_mute_power`, at least as high as the
+  `i_client_needed_mute_power` of the user; new and updated servers give it to *Admin*. If a program
+  left somebody muted, whoever has this right can lift it: right-click the user.
 - **Lock in a channel:** right-click a user. They cannot leave the channel, and connecting again
   leads back into it, until somebody lifts the lock. It needs the power to move that user.
 - **Programs:** `b_api_token_manage` is for making and revoking API tokens. With

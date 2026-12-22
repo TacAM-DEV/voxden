@@ -307,7 +307,11 @@ const SWITCHES: &[(&str, &[Switch])] = &[
                 &["b_client_info_view"],
             ),
             switch("Move users", &["i_client_move_power"], &[]),
-            switch("Mute users for everybody", &["i_client_mute_power"], &[]),
+            switch(
+                "Mute users for everybody (API)",
+                &["i_client_mute_power"],
+                &[],
+            ),
             switch(
                 "Kick out of the channel",
                 &["i_client_kick_from_channel_power"],
@@ -661,9 +665,7 @@ impl Admin {
         }
         let may_mute = !me && room.has_api() && room.can("i_client_mute_power");
         let is_muted = room.server_mutes.contains_key(&user.id);
-        if item(may_mute && !is_muted, "Mute for everybody") {
-            shared.send(ClientMsg::MuteUser(user.id));
-        }
+        // Only programs mute, over the API. This is for when one has left somebody muted.
         if item(may_mute && is_muted, "Lift the mute for everybody") {
             shared.send(ClientMsg::UnmuteUser(user.id));
         }

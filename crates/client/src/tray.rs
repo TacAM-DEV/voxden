@@ -79,7 +79,7 @@ impl Status {
             Look::Offline
         } else if shared.deafened.load(Relaxed) {
             Look::Deafened
-        } else if shared.muted.load(Relaxed) {
+        } else if shared.muted.load(Relaxed) || !shared.may_talk() {
             Look::Muted
         } else if shared.sending.load(Relaxed) {
             Look::Talking

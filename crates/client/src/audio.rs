@@ -289,7 +289,7 @@ where
     )?)
 }
 
-/// Notices when the user talks although the microphone is muted.
+/// Notices when the user talks although nobody can hear it.
 #[derive(Default)]
 struct MutedWarning {
     talked: f32,
@@ -318,6 +318,7 @@ fn capture_loop(receiver: Receiver<Vec<f32>>, shared: &Shared, capture: &Mutex<C
     let mut warning = MutedWarning::default();
     let mut was_sending = false;
     while let Ok(samples) = receiver.recv() {
+        let may_talk = shared.may_talk();
         let (gate, open_gate, denoise) = {
             let s = shared.settings.lock().unwrap();
             let open_gate = match s.talk_mode {
@@ -331,7 +332,9 @@ fn capture_loop(receiver: Receiver<Vec<f32>>, shared: &Shared, capture: &Mutex<C
                 },
             };
             let muted = shared.muted.load(Relaxed) || shared.deafened.load(Relaxed);
-            let gate = if muted { Gate::Closed } else { open_gate };
+            // The server would drop it: then nothing here may look like talking.
+            let closed = muted || !may_talk;
+            let gate = if closed { Gate::Closed } else { open_gate };
             (gate, open_gate, s.noise_suppression)
         };
         let session = shared.session.lock().unwrap().clone();

@@ -8,8 +8,13 @@
   TeamSpeak 6 on the PC, it takes the sounds of that one.
 - **Quieter on full servers:** users who connect or disconnect in other channels make no sound any
   more. *Settings > Sounds* switches it on again; your own channel is heard as before.
-- **You hear it when you are muted for everybody,** and when that ends: with the sounds for
-  muting and unmuting your own microphone.
+- **You notice when a program mutes you for everybody:** with the sounds for muting and unmuting
+  your own microphone, also when it lets you talk for a while and when that time is over. Talking
+  while muted gives the same warning as with your own microphone off, and the tray icon no longer
+  shows that you are talking.
+- **Muting others for everybody is only for programs now,** over the [API](docs/api.md). It is gone
+  from the menu of a user, and the server refuses it from older clients. Admins can still lift a
+  mute that a program left behind.
 
 ## 0.11.0 – 2026-12-22
 

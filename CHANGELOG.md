@@ -10,8 +10,8 @@
   more. *Settings > Sounds* switches it on again; your own channel is heard as before.
 - **You notice when a program mutes you for everybody:** with the sounds for muting and unmuting
   your own microphone, also when it lets you talk for a while and when that time is over. Talking
-  while muted gives the same warning as with your own microphone off, and the tray icon no longer
-  shows that you are talking.
+  while muted gives the same warning as with your own microphone off, the microphone button and
+  *Hold to talk* are greyed out, and the tray icon no longer shows that you are talking.
 - **Muting others for everybody is only for programs now,** over the [API](docs/api.md). It is gone
   from the menu of a user, and the server refuses it from older clients. Admins can still lift a
   mute that a program left behind.

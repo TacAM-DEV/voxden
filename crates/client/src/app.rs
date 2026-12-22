@@ -341,7 +341,12 @@ impl App {
                 self.admin.permissions_menu(ui, &self.shared, room)
             });
             ui.menu_button("Self", |ui| {
-                if ui.selectable_label(muted, "Mute microphone").clicked() {
+                let silenced = silenced(room).filter(|_| online);
+                let label =
+                    egui::SelectableLabel::new(muted || silenced.is_some(), "Mute microphone");
+                let button = ui.add_enabled(silenced.is_none(), label);
+                let button = button.on_disabled_hover_text(silenced.unwrap_or_default());
+                if button.clicked() {
                     actions::perform(&Action::ToggleMicrophone, &self.shared);
                     ui.close_menu();
                 }
@@ -522,7 +527,11 @@ impl App {
             } else {
                 "Mute microphone"
             };
-            if tool(ui, Icon::Microphone, true, muted, text).clicked() {
+            // Grey and crossed out while the server lets nobody hear us.
+            let silenced = silenced(room).filter(|_| online);
+            let (enabled, off) = (silenced.is_none(), muted || silenced.is_some());
+            let text = silenced.unwrap_or(text);
+            if tool(ui, Icon::Microphone, enabled, off, text).clicked() {
                 actions::perform(&Action::ToggleMicrophone, &self.shared);
             }
             let text = if deafened {
@@ -1180,10 +1189,12 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 level_meter(ui, &self.shared, &mut self.settings.threshold_db, false);
+                let silenced = silenced(room);
                 let hint = match self.settings.talk_mode {
                     TalkMode::PushToTalk => {
                         let button = egui::Button::new("Hold to talk").sense(Sense::drag());
-                        talking = ui.add(button).is_pointer_button_down_on();
+                        let button = ui.add_enabled(silenced.is_none(), button);
+                        talking = button.is_pointer_button_down_on();
                         match self.settings.keys(&Action::Talk) {
                             Some(keys) if self.keyboard.is_some() => {
                                 format!("Push to talk: {}", hotkey::names(keys))
@@ -1194,11 +1205,7 @@ impl App {
                     TalkMode::VoiceActivation => "Voice activation".into(),
                 };
                 ui.label(RichText::new(hint).color(colors.dim));
-                if room.me().is_some_and(|me| !me.can_talk) {
-                    let text = match room.server_mutes.contains_key(&room.my_id) {
-                        true => "You are muted for everybody",
-                        false => "You may not talk in this channel",
-                    };
+                if let Some(text) = silenced {
                     ui.colored_label(colors.warning, text);
                 }
             });
@@ -2269,6 +2276,15 @@ pub fn open_folder(path: &Path) -> std::io::Result<()> {
 pub fn dialog(ctx: &egui::Context, id: &'static str) -> egui::Modal {
     let frame = Frame::window(&ctx.style());
     egui::Modal::new(id.into()).frame(frame)
+}
+
+/// Why the server lets nobody hear us now, whatever our own microphone does.
+fn silenced(room: &Room) -> Option<&'static str> {
+    let me = room.me().filter(|me| !me.can_talk)?;
+    Some(match room.server_mutes.contains_key(&me.id) {
+        true => "You are muted for everybody",
+        false => "You may not talk in this channel",
+    })
 }
 
 /// A button of the tool bar. `off` keeps the button pressed and crosses sounds out.

@@ -67,6 +67,11 @@ their own first start. TeamSpeak bookmarks, identities and the level of the voic
 taken over. What it took is in `%APPDATA%\VoxDen\ts3-settings.txt`; `voxden --take-over-ts3` does the
 same by hand, with a list such as `hotkeys,sounds` behind it only those parts.
 
+**Later, in a VoxDen you use already:** *Settings > General > Take over from TeamSpeak…* shows what
+each part would change, and takes over the parts you check.
+
+<img src="images/take-over.png" alt="The choice in the settings: each part with what would change and what it is now" width="442">
+
 The **hotkeys** it takes are those for push to talk, muting the microphone, muting the speakers and
 the next channel, from the profile in use and only on Windows. VoxDen has one hotkey per action:
 with several it takes the first one that acts when the key goes down. Mouse buttons 4 and 5 work,

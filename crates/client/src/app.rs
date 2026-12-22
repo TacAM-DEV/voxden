@@ -143,6 +143,11 @@ pub struct App {
     /// The folder the user is choosing in a dialog of the system.
     sound_folder: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     sound_error: Option<String>,
+    /// Whether there is a TeamSpeak on this PC, read when the settings open.
+    teamspeak: bool,
+    /// What to take over from it, while the user chooses.
+    take_over: Option<Result<ts3::Offer, String>>,
+    taken_over: bool,
 }
 
 /// Where the source code, the documentation and the issues are.
@@ -246,6 +251,9 @@ impl App {
             sound_packs: Vec::new(),
             sound_folder: Arc::default(),
             sound_error: None,
+            teamspeak: false,
+            take_over: None,
+            taken_over: false,
         })
     }
 
@@ -283,6 +291,9 @@ impl App {
         self.link_error = None;
         self.sound_packs = soundpack::find();
         self.sound_error = None;
+        self.teamspeak = ts3::source().is_some();
+        self.take_over = None;
+        self.taken_over = false;
     }
 
     fn join(&self, channel: ChannelId) {
@@ -1687,6 +1698,7 @@ impl App {
         });
         ui.separator();
         match self.settings_tab {
+            SettingsTab::General if self.take_over.is_some() => self.take_over_choice(ui),
             SettingsTab::General => {
                 ui.label("Appearance");
                 self.appearance_choice(ui);
@@ -1711,12 +1723,93 @@ impl App {
                 ui.separator();
                 self.link_setting(ui);
                 ui.separator();
+                if self.teamspeak {
+                    self.take_over_button(ui);
+                    ui.separator();
+                }
                 self.blocked_list(ui);
             }
             SettingsTab::Sounds => self.sound_settings(ui),
             SettingsTab::Voice => self.voice_settings(ui),
             SettingsTab::Hotkeys => self.hotkey_settings(ui),
             SettingsTab::Identity => self.identity_settings(ui),
+        }
+    }
+
+    fn take_over_button(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let hint = "Shows first what would change";
+            let button = ui.button("Take over from TeamSpeak…").on_hover_text(hint);
+            if button.clicked() {
+                let offer = ts3::Offer::look(&self.settings, &self.inputs, &self.outputs);
+                self.take_over = Some(offer.map_err(|e| format!("{e:#}")));
+                self.taken_over = false;
+            }
+            if self.taken_over {
+                ui.colored_label(palette(ui).good, "Done");
+            }
+        });
+    }
+
+    /// In place of the page *General*: what to take over from TeamSpeak.
+    fn take_over_choice(&mut self, ui: &mut egui::Ui) {
+        let colors = palette(ui);
+        let mut close = false;
+        match &mut self.take_over {
+            Some(Ok(offer)) => {
+                ui.label(
+                    RichText::new(format!("From TeamSpeak {}", offer.version)).font(bold(15.0)),
+                );
+                ui.label(
+                    "TeamSpeak stays as it is. What you do not check stays as it is in VoxDen.",
+                );
+                ui.add_space(4.0);
+                let ts3::Parts {
+                    settings,
+                    hotkeys,
+                    sounds,
+                } = &mut offer.chosen;
+                let parts = [
+                    ("Name, devices and voice", settings, &offer.settings),
+                    ("Hotkeys", hotkeys, &offer.hotkeys),
+                    ("Sounds", sounds, &offer.sounds),
+                ];
+                for (name, chosen, changes) in parts {
+                    let Some(changes) = changes else { continue };
+                    ui.add_enabled(!changes.is_empty(), egui::Checkbox::new(chosen, name));
+                    ui.indent(name, |ui| {
+                        if changes.is_empty() {
+                            ui.label(RichText::new("Nothing new").small().color(colors.dim));
+                        }
+                        for change in changes {
+                            ui.label(RichText::new(change).small().color(colors.dim));
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let chosen = offer.chosen;
+                    let any = chosen.settings || chosen.hotkeys || chosen.sounds;
+                    let button = egui::Button::new("Take over");
+                    if ui.add_enabled(any, button).clicked() {
+                        offer.take(&mut self.settings);
+                        self.sound_packs = soundpack::find();
+                        let pack = self.settings.sound_pack.clone();
+                        self.shared.use_sound_pack(pack, ui.ctx());
+                        self.taken_over = true;
+                        close = true;
+                    }
+                    close |= ui.button("Cancel").clicked();
+                });
+            }
+            Some(Err(error)) => {
+                ui.colored_label(colors.error, format!("That did not work: {error}"));
+                close = ui.button("Back").clicked();
+            }
+            None => {}
+        }
+        if close {
+            self.take_over = None;
         }
     }
 

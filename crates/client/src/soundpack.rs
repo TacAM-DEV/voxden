@@ -162,6 +162,12 @@ pub fn copy_from_ts6() -> Option<PathBuf> {
     copy_ts6(&ts6_folders(), &folder())
 }
 
+/// Where that copy is or will be, if there are sounds to copy.
+pub fn of_ts6() -> Option<PathBuf> {
+    let there = ts6_folders().iter().any(|p| p.is_dir());
+    there.then(|| folder().join(TS6))
+}
+
 fn copy_ts6(places: &[PathBuf], to: &Path) -> Option<PathBuf> {
     let from = places.iter().find(|p| p.is_dir())?;
     let copy = to.join(TS6);

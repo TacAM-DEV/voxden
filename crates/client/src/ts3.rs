@@ -8,7 +8,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use voxden_remote::config_dir;
 
 use crate::{
+    actions,
     audio::{device_names, Direction},
+    hotkey::names,
     settings::{Settings, TalkMode},
     soundpack, ts3_hotkeys,
 };
@@ -36,10 +38,10 @@ pub struct Ts3Settings {
 
 /// What the user wants to take over, as the setup asks.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Parts {
-    settings: bool,
-    hotkeys: bool,
-    sounds: bool,
+pub struct Parts {
+    pub settings: bool,
+    pub hotkeys: bool,
+    pub sounds: bool,
 }
 
 impl Parts {
@@ -100,6 +102,12 @@ fn ts6_database() -> Option<PathBuf> {
     let folder = PathBuf::from(base).join("TeamSpeak").join("Default");
     let path = folder.join("settings.db");
     path.is_file().then_some(path)
+}
+
+/// The TeamSpeak to take over from: its version and its settings.
+pub fn source() -> Option<(u8, PathBuf)> {
+    let ts3 = ts3_database().map(|path| (3, path));
+    ts3.or_else(|| ts6_database().map(|path| (6, path)))
 }
 
 /// TeamSpeak keeps a profile as lines of `key=value`.
@@ -240,6 +248,7 @@ fn apply_sounds(found: &Ts3Settings, settings: &mut Settings) -> Option<Taken> {
         settings.sounds = false;
         return Some(taken("sounds", "off"));
     }
+    settings.sounds = true;
     settings.sound_volume = factor(found.sounds_db?).clamp(0.05, 2.0);
     Some(taken("sound volume", percent(settings.sound_volume)))
 }
@@ -311,10 +320,7 @@ fn take_over(parts: Parts) -> Result<String> {
     if config_dir().join("settings.json").exists() {
         return Ok("VoxDen has settings already; they stay as they are.\n".into());
     }
-    let ts3 = ts3_database();
-    let version = if ts3.is_some() { 3 } else { 6 };
-    let path = ts3.or_else(ts6_database);
-    let path = path.context("no TeamSpeak settings found")?;
+    let (version, path) = source().context("no TeamSpeak settings found")?;
     let found = read(&path).with_context(|| format!("cannot read {}", path.display()))?;
     let mut settings = Settings::default();
     let mut log = Vec::new();
@@ -354,6 +360,136 @@ fn take_over(parts: Parts) -> Result<String> {
         "Hotkeys, bookmarks and identities are not taken over.\n"
     };
     Ok(text)
+}
+
+/// What a VoxDen that has settings can take over, for the user to choose from.
+pub struct Offer {
+    pub version: u8,
+    pub chosen: Parts,
+    /// What each part would change; `None` if this TeamSpeak has nothing of that kind.
+    pub settings: Option<Vec<String>>,
+    pub hotkeys: Option<Vec<String>>,
+    pub sounds: Option<Vec<String>>,
+    found: Ts3Settings,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+}
+
+impl Offer {
+    pub fn look(now: &Settings, inputs: &[String], outputs: &[String]) -> Result<Self> {
+        let (version, path) = source().context("no TeamSpeak settings found")?;
+        let found = read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        let mut new = now.clone();
+        apply(&found, &mut new, inputs, outputs);
+        let settings = (version == 3).then(|| changes(now, &new));
+
+        let mut new = now.clone();
+        let others = ts3_hotkeys::apply(&found.hotkeys, &mut new).1;
+        let mut lines = changes(now, &new);
+        if others > 0 && !lines.is_empty() {
+            lines.push(format!("Left out: {others} more"));
+        }
+        let hotkeys = cfg!(windows).then_some(lines);
+
+        let mut new = now.clone();
+        apply_sounds(&found, &mut new);
+        // Nothing is copied yet.
+        let pack = match version {
+            3 => sound_pack().map(|pack| soundpack::copy_of(&pack)),
+            _ => soundpack::of_ts6(),
+        };
+        new.sound_pack = pack.or(new.sound_pack);
+        let there = version == 3 || soundpack::of_ts6().is_some();
+        let sounds = there.then(|| changes(now, &new));
+
+        let any = |lines: &Option<Vec<String>>| lines.as_ref().is_some_and(|l| !l.is_empty());
+        Ok(Self {
+            version,
+            chosen: Parts {
+                settings: any(&settings),
+                hotkeys: any(&hotkeys),
+                sounds: any(&sounds),
+            },
+            settings,
+            hotkeys,
+            sounds,
+            found,
+            inputs: inputs.to_vec(),
+            outputs: outputs.to_vec(),
+        })
+    }
+
+    /// Takes over the chosen parts. Copies the sounds of TeamSpeak.
+    pub fn take(&self, settings: &mut Settings) {
+        if self.chosen.settings {
+            apply(&self.found, settings, &self.inputs, &self.outputs);
+        }
+        if self.chosen.hotkeys {
+            ts3_hotkeys::apply(&self.found.hotkeys, settings);
+        }
+        if self.chosen.sounds {
+            apply_sounds(&self.found, settings);
+            settings.sound_pack = take_sound_packs(None).or(settings.sound_pack.take());
+        }
+    }
+}
+
+/// What is different in `new`, one line each with what it is now.
+fn changes(now: &Settings, new: &Settings) -> Vec<String> {
+    let device = |d: &Option<String>| d.clone().unwrap_or("system default".into());
+    let switch = |on: bool| if on { "on" } else { "off" }.to_string();
+    let mode = |s: &Settings| match s.talk_mode {
+        TalkMode::VoiceActivation => "voice activation".to_string(),
+        TalkMode::PushToTalk => "push to talk".to_string(),
+    };
+    let pack = |s: &Settings| match &s.sound_pack {
+        None => "own tones".to_string(),
+        Some(folder) => soundpack::info(folder).map_or_else(
+            |_| {
+                let name = folder.file_name().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            },
+            |pack| pack.name,
+        ),
+    };
+    let mut lines = Vec::new();
+    let mut compare = |what: &str, now: String, new: String| {
+        if now != new {
+            let now = if now.is_empty() { "none" } else { &now };
+            let new = if new.is_empty() { "none" } else { &new };
+            lines.push(format!("{what}: {new} (now {now})"));
+        }
+    };
+    compare("Nickname", now.nick.clone(), new.nick.clone());
+    compare(
+        "Microphone",
+        device(&now.input_device),
+        device(&new.input_device),
+    );
+    compare(
+        "Speakers",
+        device(&now.output_device),
+        device(&new.output_device),
+    );
+    compare("Talk mode", mode(now), mode(new));
+    compare(
+        "Noise suppression",
+        switch(now.noise_suppression),
+        switch(new.noise_suppression),
+    );
+    compare("Volume", percent(now.volume), percent(new.volume));
+    for action in &actions::FIXED {
+        let keys = |s: &Settings| s.keys(action).map(names).unwrap_or_default();
+        compare(&actions::name(action), keys(now), keys(new));
+    }
+    compare("Sounds", switch(now.sounds), switch(new.sounds));
+    compare("Sound pack", pack(now), pack(new));
+    compare(
+        "Volume of the sounds",
+        percent(now.sound_volume),
+        percent(new.sound_volume),
+    );
+    lines
 }
 
 #[cfg(test)]
@@ -490,6 +626,34 @@ mod tests {
         assert_eq!(Parts::from_list("none\r\n"), parts(false, false, false));
         let some = Parts::from_list("settings,sounds\r\n");
         assert_eq!(some, parts(true, false, true));
+    }
+
+    #[test]
+    fn says_what_would_change() {
+        let file = database(&[("Application", "HotkeyProfile", "mine")]);
+        ts3_hotkeys::tests::insert(&Connection::open(file.path()).unwrap());
+        let found = read(file.path()).unwrap();
+        let mut now = Settings {
+            sounds: false,
+            ..Settings::default()
+        };
+        // Of the user, and TeamSpeak has the same for the next channel.
+        now.set_keys(
+            voxden_remote::Action::LastChannel,
+            [crate::keys::CTRL, 121].into(),
+        );
+        let mut new = now.clone();
+        ts3_hotkeys::apply(&found.hotkeys, &mut new);
+        let lines = changes(&now, &new);
+        assert_eq!(lines.len(), 5, "{lines:?}");
+        assert_eq!(lines[0], "Push to talk: Mouse 5 (now Mouse 4)");
+        assert_eq!(lines[1], "Mute microphone: Ctrl + Shift + F9 (now none)");
+        assert_eq!(lines[4], "Back to the last channel: none (now Ctrl + F10)");
+
+        let mut new = now.clone();
+        apply_sounds(&found, &mut new);
+        assert_eq!(changes(&now, &new), ["Sounds: on (now off)"]);
+        assert!(changes(&now, &now).is_empty());
     }
 
     #[test]

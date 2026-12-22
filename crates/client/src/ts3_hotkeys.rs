@@ -9,7 +9,7 @@ use voxden_remote::Action;
 
 use crate::{
     actions,
-    hotkey::{names, simplify, Hotkey, DEFAULT_TALK_KEY},
+    hotkey::{names, simplify, Hotkey},
     keys::ESCAPE,
     settings::Settings,
 };
@@ -198,11 +198,13 @@ pub fn apply(found: &Found, settings: &mut Settings) -> (Vec<String>, usize) {
         log.push(format!("{action} = {}", names(&hotkey.keys)));
         taken.push(hotkey);
     }
-    // The key VoxDen starts with must not do two things at once.
-    let default = BTreeSet::from([DEFAULT_TALK_KEY]);
-    let used = taken.iter().any(|h| h.keys == default);
-    if used && !taken.iter().any(|h| h.action == Action::Talk) {
-        settings.set_keys(Action::Talk, BTreeSet::new());
+    // A key must not do two things at once, such as the one VoxDen starts with for talking.
+    let is_new = |h: &Hotkey| taken.iter().any(|t| t.action == h.action);
+    let used = |h: &Hotkey| taken.iter().any(|t| t.keys == h.keys);
+    for hotkey in &mut settings.hotkeys {
+        if !is_new(hotkey) && used(hotkey) {
+            hotkey.keys.clear();
+        }
     }
     (log, others)
 }
@@ -210,7 +212,10 @@ pub fn apply(found: &Found, settings: &mut Settings) -> (Vec<String>, usize) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::keys::{CTRL, SHIFT};
+    use crate::{
+        hotkey::DEFAULT_TALK_KEY,
+        keys::{CTRL, SHIFT},
+    };
 
     fn bytes(id: u64, value: &[u8]) -> Vec<u8> {
         let mut out = vec![(id << 3 | 2) as u8];

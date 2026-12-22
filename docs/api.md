@@ -21,7 +21,7 @@ The API is off by default. On its first start in a terminal the server asks whet
 as a service it does not ask, there `voxden-server --api` switches it on at the first start.
 
 **Change it at any time** in `voxden-server.toml`. The server notices it within seconds, without a
-restart and without anybody leaving their conversation; its log says what it did (0.10.0 still needs a restart):
+restart and without anybody leaving their conversation; its log says what it did (before 0.11 a restart is needed):
 
 ```toml
 api = "127.0.0.1:9991"
@@ -61,7 +61,7 @@ If only your tournament tool uses the API, let nobody else in, not even with a v
 api_allow = ["203.0.113.7", "2001:db8::/64"]
 ```
 
-This needs a server newer than 0.10.0; that one does not start with a line it does not know.
+This needs a server of 0.11 or newer; an older one does not start with a line it does not know.
 Without this line everybody with a token may use it. A mistake in the list never opens the API:
 the server does not start with it, and one that is running goes on as before and says so in its
 log. As soon as there is a list, also programs on the same computer need to be on it
@@ -85,7 +85,7 @@ token*. The token is shown **once**. *Revoke* ends the access at once.
 A token has no end unless you choose one: 1, 7 or 30 days, or until the end of a day, written like
 `2026-12-31`. After that it is like a revoked one: requests get a 401 and its event streams end.
 The list still shows it as *ended* until you revoke it. An end cannot be moved; make a new token
-instead. This needs a server and a client newer than 0.10.0. What a token has set, such as mutes
+instead. This needs a server and a client of 0.11 or newer. What a token has set, such as mutes
 and locks, stays when it ends.
 
 <img src="images/api-tokens.png" alt="The window API tokens: name, group and end for a new token, the token just made, shown only once, and the list of tokens with their end, one of them ended, and a button to revoke each" width="600">

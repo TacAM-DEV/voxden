@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 – 2026-12-22
 
-Protocol 10. Works with servers and clients of 0.2 to 0.10. The links and the sound packs need the
+Protocol 10. Works with servers and clients of 0.2 to 0.11. The links and the sound packs need the
 new client, the changes of the API the new server, tokens with an end both.
 
 - **Sound packs** (#2): choose other sounds or a voice under *Settings > Sounds*, and listen to each

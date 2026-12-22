@@ -4,6 +4,8 @@
 
 **Lock a user in a channel.** Also in the menu of a user and over the API: they cannot leave the channel, and connecting again leads back into it. Made for keeping two teams apart during a match.
 
+**Graphs you can read.** Ping and packet loss in the connection details have a scale now. Loss is shown for every 5 seconds and direction in green, orange or red, so you see when it was bad and how bad.
+
 **Works with servers and clients of 0.2 to 0.10.** Everything new here needs the new server; the API tokens and the new entries in the menu also need the new client. Clients of 0.2 to 0.9.1 offer this update by themselves. The server makes a copy of its database before it changes it.
 
 All changes are in the [changelog](https://github.com/TacAM-DEV/voxden/blob/main/CHANGELOG.md).

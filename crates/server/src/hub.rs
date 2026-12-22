@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc};
 use tracing::{error, info, warn};
 use voxden_proto::{
     clean_chat, clean_line, clean_nick, is_avatar, is_icon, rights, ApiToken, Ban, Channel,
-    ChannelId, ChannelSpec, ChatTo, ClientMsg, Group, GroupId, GroupKind, GroupLook, LeftWhy,
+    ChannelId, ChannelSpec, ChatTo, ClientMsg, Group, GroupId, GroupKind, GroupLook, LeftWhy, Lost,
     Member, RejectReason, RightsOf, ServerMsg, Stats, Traffic, Uid, User, UserId, Value,
     VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS,
     MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS, NOT_MEASURED,
@@ -679,6 +679,18 @@ impl State {
             },
             address: may("b_client_remoteaddress_view").then(|| client.ip.to_string()),
         };
+        let lost = ServerMsg::LostPackets {
+            id: target,
+            from_user: Lost {
+                lost: voice.lost,
+                all: voice.received + voice.lost,
+            },
+            to_user: Lost {
+                lost: conn.path.lost_packets,
+                all: conn.path.sent_packets,
+            },
+        };
+        self.clients[&id].send(lost);
         self.clients[&id].send(ServerMsg::Stats(target, stats));
         Err(Refusal::Done)
     }

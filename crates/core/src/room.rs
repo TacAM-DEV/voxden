@@ -271,7 +271,8 @@ impl Room {
             | ServerMsg::MemberKey { .. }
             | ServerMsg::Icon { .. }
             | ServerMsg::ApiTokens { .. }
-            | ServerMsg::NewApiToken { .. } => {}
+            | ServerMsg::NewApiToken { .. }
+            | ServerMsg::LostPackets { .. } => {}
         }
         self.users.sort_by_key(|u| u.nick.to_lowercase());
     }

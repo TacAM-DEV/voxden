@@ -15,7 +15,7 @@ use image::{
     ImageReader, Limits, Rgba, RgbaImage,
 };
 use voxden_core::room::Room;
-use voxden_proto::{ClientMsg, ServerMsg, Stats, UserId, MAX_AVATAR_BYTES, NOT_MEASURED};
+use voxden_proto::{ClientMsg, Lost, ServerMsg, Stats, UserId, MAX_AVATAR_BYTES, NOT_MEASURED};
 
 use crate::{chat::TOO_OLD, controller::Shared, graph::History, theme::palette};
 
@@ -116,6 +116,8 @@ enum Choice {
 /// Numbers of one user, asked for while somebody looks at them.
 struct Watched {
     asked: Instant,
+    /// From and to the user; older servers do not say it.
+    lost: Option<[Lost; 2]>,
     latest: Option<(Instant, Stats)>,
     /// The answer before, for the speed.
     before: Option<(Instant, Stats)>,
@@ -138,10 +140,20 @@ impl Inbox {
         match msg {
             ServerMsg::Avatar { hash, data } => self.pictures.push((hash, data)),
             ServerMsg::Icon { id, data } => self.icons.push((id, data)),
+            ServerMsg::LostPackets {
+                id,
+                from_user,
+                to_user,
+            } => {
+                if let Some(watched) = self.stats.get_mut(&id) {
+                    watched.lost = Some([from_user, to_user]);
+                }
+            }
             ServerMsg::Stats(id, stats) => {
                 if let Some(watched) = self.stats.get_mut(&id) {
                     let now = Instant::now();
-                    self.history.entry(id).or_default().add(now, &stats);
+                    let history = self.history.entry(id).or_default();
+                    history.add(stats.ping_ms, watched.lost);
                     watched.before = watched.latest.take();
                     watched.latest = Some((now, stats));
                 }
@@ -168,6 +180,7 @@ fn watch(shared: &Shared, id: UserId) -> Option<(Stats, Option<[u64; 2]>)> {
         .is_none_or(|w| w.asked.elapsed() >= EVERY);
     let watched = inbox.stats.entry(id).or_insert_with(|| Watched {
         asked: Instant::now(),
+        lost: None,
         latest: None,
         before: None,
     });
@@ -360,9 +373,9 @@ impl Profiles {
         };
         let mut open = true;
         // The same window for everybody, so it stays where the user put it.
-        let size = Vec2::new(380.0, 470.0);
+        let size = Vec2::new(400.0, 740.0);
         crate::window::show(ctx, "Connection details", size, &mut open, |ui| {
-            ui.set_width(340.0);
+            ui.set_width(ui.available_width().max(340.0));
             ui.label(RichText::new(&user.nick).strong());
             let Some((stats, speed)) = watch(shared, user.id) else {
                 ui.label("Waiting for the server…");
@@ -389,6 +402,12 @@ impl Profiles {
                     }
                 });
             ui.separator();
+            let samples = {
+                let inbox = shared.inbox.lock().unwrap();
+                inbox.history.get(&user.id).map(History::samples)
+            };
+            let samples = samples.unwrap_or_default();
+            let lost = samples.last().and_then(|s| s.lost);
             let ways = [stats.from_user, stats.to_user];
             let speed = speed.map(|s| s.map(|s| format!("{}/s", bytes(s))));
             let rows = [
@@ -397,6 +416,12 @@ impl Profiles {
                     ways.map(|t| match t.loss {
                         NOT_MEASURED => "–".into(),
                         loss => format!("{:.2} %", f64::from(loss) / 100.0),
+                    }),
+                ),
+                (
+                    "Lost packets",
+                    lost.map_or(["–".into(), "–".into()], |l| {
+                        l.map(|l| l.lost.to_string())
                     }),
                 ),
                 ("Packets", ways.map(|t| t.packets.to_string())),
@@ -421,11 +446,7 @@ impl Profiles {
                     }
                 });
             ui.separator();
-            let samples = {
-                let inbox = shared.inbox.lock().unwrap();
-                inbox.history.get(&user.id).map(History::samples)
-            };
-            crate::graph::show(ui, &samples.unwrap_or_default());
+            crate::graph::show(ui, &samples);
         });
         if !open {
             self.details = None;

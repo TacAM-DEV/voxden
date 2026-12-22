@@ -167,6 +167,13 @@ pub struct Traffic {
     pub loss: u32,
 }
 
+/// How many packets of `all` did not arrive.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lost {
+    pub lost: u64,
+    pub all: u64,
+}
+
 /// A loss that cannot be known yet, such as from a user who has not talked.
 pub const NOT_MEASURED: u32 = u32::MAX;
 
@@ -505,6 +512,13 @@ pub enum ServerMsg {
         name: String,
         token: String,
     },
+    /// Comes just before [`Self::Stats`]: how many packets were lost since the connection began,
+    /// voice from this user and everything to them.
+    LostPackets {
+        id: UserId,
+        from_user: Lost,
+        to_user: Lost,
+    },
 }
 
 impl ServerMsg {
@@ -525,7 +539,8 @@ impl ServerMsg {
             | Self::ServerLock { .. }
             | Self::ApiReadsChat(_)
             | Self::ApiTokens { .. }
-            | Self::NewApiToken { .. } => 9,
+            | Self::NewApiToken { .. }
+            | Self::LostPackets { .. } => 9,
             _ => 2,
         }
     }

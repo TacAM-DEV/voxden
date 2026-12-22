@@ -19,6 +19,10 @@ pub struct Palette {
     pub error: Color32,
     pub warning: Color32,
     pub good: Color32,
+    /// Between good and error in graphs, clearly different from both.
+    pub audible: Color32,
+    /// The line of the ping.
+    pub ping: Color32,
     /// TacAM red: what is chosen or active.
     pub accent: Color32,
     /// Behind a chosen row, which also gets a bar in [`Palette::accent`].
@@ -39,6 +43,8 @@ pub fn palette(ui: &egui::Ui) -> Palette {
             error: tacam::RED_LIGHT,
             warning: tacam::AMBER,
             good: tacam::GREEN,
+            audible: Color32::from_rgb(0xff, 0x9f, 0x1c),
+            ping: Color32::from_rgb(0x2e, 0xd3, 0xc6),
             accent: tacam::RED,
             row_selected: tacam::PANEL_HOVER,
             row_hovered: tacam::PANEL,
@@ -54,6 +60,8 @@ pub fn palette(ui: &egui::Ui) -> Palette {
             error: tacam::RED,
             warning: Color32::from_rgb(150, 95, 0),
             good: Color32::from_rgb(30, 130, 65),
+            audible: Color32::from_rgb(0xc2, 0x5a, 0x00),
+            ping: Color32::from_rgb(0x00, 0x82, 0x78),
             accent: tacam::RED,
             row_selected: Color32::from_rgb(0xdd, 0xe0, 0xe5),
             row_hovered: Color32::from_rgb(0xe8, 0xea, 0xee),

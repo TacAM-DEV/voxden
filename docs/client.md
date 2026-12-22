@@ -123,13 +123,19 @@ below what the client knows about them, as in TeamSpeak 3.
 Select a user to see the version of their client and how long they have been connected.
 Right-click and *Connection details…*, or a click with the middle mouse button, shows more:
 
-<img src="images/details.png" alt="The details of a connection: version, time, ping, packet loss and traffic, and below small graphs of ping and of packet loss over the last minutes" width="820">
+<img src="images/details.png" alt="The details of a connection: version, time, ping, packet loss and traffic, and below graphs with a scale for the ping and for the packet loss in both directions over the last minutes" width="820">
 
-Below them, two small graphs show ping and packet loss over the last 5 minutes, so you can
-tell a short problem from a lasting one. The client collects the numbers only while you look
-at the user (selected or in this window), only in memory. Packet loss is counted since the
-connection began: where its line rises, packets are being lost at that moment. Loss from the
-user is counted from their voice: it shows – until they talk (0 % on servers before 0.9).
+The table counts since the connection began. The graphs below it show the last 5 minutes, so you
+can tell a short problem from a lasting one:
+
+- **Ping:** the dashed line is what it is most of the time.
+- **Loss from the user** and **to the user:** each bar is the share of the packets lost within 5
+  seconds. Green is fine, orange (from 1 %) can be heard, red (from 5 %) means gaps in the voice.
+  The line above names the worst bar, also in packets. It needs a server of 0.10 or newer.
+
+The client collects the numbers only while you look at the user (selected or in this window),
+only in memory. Loss from the user is counted from their voice: it shows – until they talk (0 %
+on servers before 0.9).
 
 The IP address is only shown to those who have the right to see it, and your own to you. The
 version is what the other client says about itself.

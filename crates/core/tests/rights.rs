@@ -938,8 +938,14 @@ async fn details_of_connections() {
     }
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let is_stats = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Stats(..));
+    let is_lost = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::LostPackets { .. });
     for asker in [&mut ann, &mut admin] {
         asker.send(ClientMsg::GetStats(me));
+        let lost = asker.until("the lost packets", is_lost).await;
+        let ServerMsg::LostPackets { id, from_user, .. } = lost else {
+            unreachable!()
+        };
+        assert_eq!((id, from_user.lost, from_user.all), (me, 1, 5));
         let ServerMsg::Stats(id, stats) = asker.until("numbers", is_stats).await else {
             unreachable!()
         };

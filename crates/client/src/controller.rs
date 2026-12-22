@@ -205,7 +205,10 @@ impl Shared {
                 }
                 return;
             }
-            ServerMsg::Avatar { .. } | ServerMsg::Stats(..) | ServerMsg::Icon { .. } => {
+            ServerMsg::Avatar { .. }
+            | ServerMsg::Stats(..)
+            | ServerMsg::LostPackets { .. }
+            | ServerMsg::Icon { .. } => {
                 self.inbox.lock().unwrap().receive(msg);
                 return;
             }

@@ -24,6 +24,7 @@ mod scheme;
 mod settings;
 mod soundpack;
 mod sounds;
+mod speech;
 mod theme;
 mod tray;
 mod ts3;

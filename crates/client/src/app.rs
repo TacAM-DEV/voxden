@@ -1806,6 +1806,22 @@ impl App {
                 }
             });
         ui.horizontal(|ui| {
+            let hint = "A .ts3_soundpack of TeamSpeak 3, or a ZIP file with a pack";
+            if ui.button("Add a file…").on_hover_text(hint).clicked() {
+                let (answer, ctx) = (self.sound_folder.clone(), ui.ctx().clone());
+                std::thread::spawn(move || {
+                    let filter = ("Sound packs", &["ts3_soundpack", "zip"][..]);
+                    let file = crate::files::open("Add a sound pack", filter);
+                    let folder = file.and_then(|file| {
+                        file.map(|f| soundpack::unpack(&f, &soundpack::folder()))
+                            .transpose()
+                    });
+                    if let Some(result) = folder.map_err(|e| format!("{e:#}")).transpose() {
+                        *answer.lock().unwrap() = Some(result);
+                        ctx.request_repaint();
+                    }
+                });
+            }
             let hint = "The folder of a pack for VoxDen or for TeamSpeak 3";
             if ui.button("Choose a folder…").on_hover_text(hint).clicked() {
                 let (answer, ctx) = (self.sound_folder.clone(), ui.ctx().clone());
@@ -1874,7 +1890,10 @@ impl App {
                 }
                 ui.label(sound.title());
                 if let Loaded::Pack(pack) = &loaded {
-                    if pack.samples(sound).is_none() {
+                    if let Some(text) = pack.text(sound) {
+                        let label = ui.label(RichText::new("read aloud").color(colors.dim));
+                        label.on_hover_text(text);
+                    } else if pack.samples(sound).is_none() {
                         ui.label(RichText::new("own tone").color(colors.dim));
                     }
                 }

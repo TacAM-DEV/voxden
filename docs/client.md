@@ -181,17 +181,20 @@ Sounds tell you what happens without looking at the window. *Settings > Sounds* 
 off, sets their volume and chooses a **sound pack**: other sounds, or a voice that says what
 happened. ▶ plays each one, *own tone* marks what a pack lacks – there VoxDen plays its own.
 
-<img src="images/sounds.png" alt="Settings, Sounds: the list of sound packs with those of TeamSpeak 3, buttons to choose a folder and to open the own packs, and below every event with a button to play it" width="456">
+<img src="images/sounds.png" alt="Settings, Sounds: the list of sound packs with those of TeamSpeak 3, buttons to add a file, to choose a folder and to open the own packs, and below every event with a button to play it" width="456">
 
 - **Packs for TeamSpeak 3:** if TeamSpeak 3 is installed on the same PC, its packs are in the
-  list. For others: a `.ts3_soundpack` is a ZIP file, so unpack it (rename it to `.zip` on Windows)
-  and take the folder with *Choose a folder…*. Texts that TeamSpeak reads aloud itself (`say`) do
-  not work in VoxDen. For users who connect or leave in *another* channel most packs have
-  nothing, so that stays a tone.
+  list. Add others, for example from [myteamspeak.com](https://www.myteamspeak.com/addons), with
+  *Add a file…*: it takes the `.ts3_soundpack` as it is.
+- **Packs that read aloud:** some packs for TeamSpeak have texts instead of sounds, such as
+  "Ann joined your channel". VoxDen reads them with the voice chosen in Windows; on Linux install
+  `espeak-ng` for it. The voice should speak the language of the pack. Point at *read aloud* to
+  see a text.
 - **Your own packs:** *My packs* opens the folder for them (`%APPDATA%\VoxDen\sounds`, Linux
   `~/.config/VoxDen/sounds`). Each folder in it is a pack; *Look again* reads them anew.
+  *Add a file…* unpacks a ZIP file into it, *Choose a folder…* uses a pack where it is.
 - VoxDen brings all sounds to the same loudness, so a pack is never painfully loud. A file may have
-  2 MB, and after 5 seconds it is cut off.
+  2 MB, and after 5 seconds it is cut off (a text after 8).
 - While one sound is playing, less important ones are left out, such as several users coming at
   once. With a voice that happens more often than with short tones.
 
@@ -218,7 +221,9 @@ like, for example `connected.wav` and `poked.ogg`:
 | `moved` | Somebody moved you; without it `switched` |
 | `joined` | Somebody came into your channel |
 | `left` | Somebody left your channel |
-| `message` | New message |
+| `message` | New private message |
+| `channel-message` | New message in your channel; without it `message` |
+| `server-message` | New message to the whole server; without it `message` |
 | `poked` | Somebody poked you |
 | `microphone-muted` | Microphone muted |
 | `microphone-on` | Microphone on |

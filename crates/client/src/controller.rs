@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
     time::Duration,
 };
@@ -17,7 +17,7 @@ use voxden_core::{
     playback::Mixer,
     room::Room,
 };
-use voxden_proto::{ChannelId, ClientMsg, LeftWhy, ServerMsg};
+use voxden_proto::{ChannelId, ChatTo, ClientMsg, LeftWhy, ServerMsg};
 
 use crate::{
     chat::{Chats, LogKind},
@@ -25,6 +25,7 @@ use crate::{
     settings::{Settings, TalkMode},
     soundpack::{self, Loaded},
     sounds::Sound,
+    speech::Words,
 };
 
 #[derive(Debug, Clone)]
@@ -83,6 +84,13 @@ pub struct Shared {
     pub mixer: Mutex<Mixer>,
     /// The chosen folder with sounds, and what became of it.
     sound_pack: Mutex<(Option<PathBuf>, Loaded)>,
+    /// For the thread that reads aloud.
+    me: Weak<Self>,
+    /// One text at a time, and how many were asked for: a newer one makes an older one stale.
+    speaking: Mutex<()>,
+    asked_to_speak: AtomicU32,
+    /// Also after the connection is gone, to say what was left.
+    last_server: Mutex<String>,
     /// What the audio threads use; the window replaces it on every change.
     pub settings: Mutex<Settings>,
     pub muted: AtomicBool,
@@ -111,7 +119,7 @@ impl Shared {
     pub fn new(settings: Settings) -> Arc<Self> {
         let level_db = AtomicF32::default();
         level_db.set(-100.0);
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             phase: Mutex::new(Phase::Offline { error: None }),
             room: Mutex::default(),
             session: Mutex::default(),
@@ -127,6 +135,10 @@ impl Shared {
             away: Mutex::default(),
             mixer: Mutex::default(),
             sound_pack: Mutex::default(),
+            me: me.clone(),
+            speaking: Mutex::default(),
+            asked_to_speak: AtomicU32::new(0),
+            last_server: Mutex::default(),
             settings: Mutex::new(settings),
             muted: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
@@ -203,13 +215,19 @@ impl Shared {
                 if is_from_blocked(&self.settings.lock().unwrap(), &room, &msg) {
                     return;
                 }
+                let words = words_for(&room, &msg);
+                let sound = match &msg {
+                    ServerMsg::Poked { .. } => Sound::Poked,
+                    ServerMsg::Said { to, .. } => match to {
+                        ChatTo::Server => Sound::ServerMessage,
+                        ChatTo::Channel => Sound::ChannelMessage,
+                        ChatTo::User(_) => Sound::Message,
+                    },
+                    _ => Sound::Message,
+                };
                 if self.chats.lock().unwrap().receive(&room, msg) {
                     self.attention.fetch_or(is_poke, Relaxed);
-                    self.play(if is_poke {
-                        Sound::Poked
-                    } else {
-                        Sound::Message
-                    });
+                    self.play_about(sound, words);
                 }
                 return;
             }
@@ -245,6 +263,7 @@ impl Shared {
             self.chats.lock().unwrap().api_reads(reads);
         }
         let sound = Sound::for_message(&room, &msg);
+        let words = words_for(&room, &msg);
         self.remember_last_channel(&room, &msg);
         room.apply(msg);
         if gone == Some(room.my_id) {
@@ -259,7 +278,7 @@ impl Shared {
             }
         }
         if let Some(sound) = sound {
-            self.play(sound);
+            self.play_about(sound, words);
         }
     }
 
@@ -323,15 +342,52 @@ impl Shared {
     /// Plays it now, whatever is switched off, for the settings.
     pub fn preview(&self, sound: Sound) {
         let volume = self.settings.lock().unwrap().sound_volume;
-        self.play_at(sound, volume, true);
+        let example = Words {
+            client: "Alex".into(),
+            channel: "Lobby".into(),
+            server: "VoxDen".into(),
+        };
+        self.play_at(sound, example, volume, true);
     }
 
-    fn play_at(&self, sound: Sound, volume: f32, urgent: bool) {
-        let mut samples = match self.sound_pack() {
-            Loaded::Pack(pack) => pack.samples(sound).map(<[f32]>::to_vec),
+    fn play_at(&self, sound: Sound, words: Words, volume: f32, urgent: bool) {
+        let pack = match self.sound_pack() {
+            Loaded::Pack(pack) => Some(pack),
             _ => None,
+        };
+        if let Some(text) = pack.as_ref().and_then(|p| p.text(sound)) {
+            self.say(sound, words.fill(text), volume, urgent);
+            return;
         }
-        .unwrap_or_else(|| sound.samples());
+        let samples = pack.and_then(|p| p.samples(sound).map(<[f32]>::to_vec));
+        self.play_samples(samples.unwrap_or_else(|| sound.samples()), volume, urgent);
+    }
+
+    /// Reads `text` aloud. Making the sound takes a moment, so in a thread.
+    fn say(&self, sound: Sound, text: String, volume: f32, urgent: bool) {
+        // As with sounds: the less important ones do not wait for their turn.
+        let busy = self.speaking.try_lock().is_err() || self.mixer.lock().unwrap().has_sound();
+        let Some(shared) = self.me.upgrade().filter(|_| urgent || !busy) else {
+            return;
+        };
+        let number = self.asked_to_speak.fetch_add(1, Relaxed) + 1;
+        std::thread::spawn(move || {
+            let turn = shared.speaking.lock().unwrap_or_else(|e| e.into_inner());
+            let is_newest = || shared.asked_to_speak.load(Relaxed) == number;
+            if !is_newest() {
+                return;
+            }
+            let samples = soundpack::speak(&text).unwrap_or_else(|_| sound.samples());
+            // Muted while it was being made.
+            let audible = sound == Sound::SpeakersMuted || !shared.deafened.load(Relaxed);
+            if is_newest() && audible {
+                shared.play_samples(samples, volume, urgent);
+            }
+            drop(turn);
+        });
+    }
+
+    fn play_samples(&self, mut samples: Vec<f32>, volume: f32, urgent: bool) {
         for s in &mut samples {
             *s *= volume;
         }
@@ -339,6 +395,12 @@ impl Shared {
     }
 
     pub fn play(&self, sound: Sound) {
+        self.play_about(sound, Words::default());
+    }
+
+    /// `words` are the names in it, if the sound pack reads them aloud.
+    fn play_about(&self, sound: Sound, mut words: Words) {
+        words.server = self.last_server.lock().unwrap().clone();
         let (wanted, volume) = {
             let settings = self.settings.lock().unwrap();
             let wanted = match sound {
@@ -350,7 +412,7 @@ impl Shared {
         // With muted speakers only the answer to muting them can be heard.
         let audible = sound == Sound::SpeakersMuted || !self.deafened.load(Relaxed);
         if wanted && audible {
-            self.play_at(sound, volume, sound.is_urgent());
+            self.play_at(sound, words, volume, sound.is_urgent());
         }
     }
 
@@ -448,11 +510,17 @@ impl Controller {
             match &end {
                 Phase::Offline { error: Some(e) } => {
                     shared.log(LogKind::Error, e.as_str());
-                    shared.play(if was_online {
-                        Sound::Kicked
+                    if was_online {
+                        let by = e.split_once(" kicked you").or(e.split_once(" banned you"));
+                        let client = by.map(|(by, _)| by.to_string()).unwrap_or_default();
+                        let words = Words {
+                            client,
+                            ..Default::default()
+                        };
+                        shared.play_about(Sound::Kicked, words);
                     } else {
-                        Sound::Error
-                    });
+                        shared.play(Sound::Error);
+                    }
                 }
                 Phase::Offline { error: None } => {
                     shared.log(LogKind::Info, "Disconnected");
@@ -570,6 +638,7 @@ async fn run_session(
 ) -> End {
     let text = format!("Connected to \"{}\"", room.server_name);
     shared.log(LogKind::Good, text);
+    *shared.last_server.lock().unwrap() = room.server_name.clone();
     shared.play(Sound::Connected);
     shared.now_in(&room);
     *shared.room.lock().unwrap() = room;
@@ -594,6 +663,34 @@ async fn run_session(
         }
     }
     End::Mine
+}
+
+/// The names in the sound for a message that is about to be applied to `room`.
+fn words_for(room: &Room, msg: &ServerMsg) -> Words {
+    let channel = |id| room.channel(id).map_or(String::new(), |c| c.name.clone());
+    let nick = |id| room.user(id).map_or(String::new(), |u| u.nick.clone());
+    let place = |id| room.user(id).map_or(String::new(), |u| channel(u.channel));
+    let (client, channel) = match msg {
+        ServerMsg::UserJoined(user) => (user.nick.clone(), channel(user.channel)),
+        ServerMsg::UserLeft { id, .. } => (nick(*id), place(*id)),
+        // Of oneself one wants to know who did it.
+        ServerMsg::UserMoved {
+            id,
+            channel: to,
+            by,
+            ..
+        } if *id == room.my_id => (by.clone().unwrap_or_default(), channel(*to)),
+        ServerMsg::UserMoved {
+            id, channel: to, ..
+        } => (nick(*id), channel(*to)),
+        ServerMsg::Said { from, .. } | ServerMsg::Poked { from, .. } => (nick(*from), place(*from)),
+        _ => Default::default(),
+    };
+    Words {
+        client,
+        channel,
+        server: String::new(),
+    }
 }
 
 /// The log line for a message that is about to be applied to `room`.

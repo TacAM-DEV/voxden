@@ -9,8 +9,11 @@ The links and the sound packs need the new client, the changes of the API the ne
   TeamSpeak 3 work as well, and those of a TeamSpeak 3 on the same PC are in the list already.
   VoxDen brings all sounds to the same loudness and plays its own tone for what a pack lacks.
   [How to use and make them](docs/client.md#sounds)
-- **Moved or kicked from the channel** can sound different from switching it yourself and from a
-  kick from the server, if the sound pack tells them apart. VoxDen's own tones stay the same.
+- **Sound pack files and packs that read aloud** (#2): *Add a file…* takes a `.ts3_soundpack` or a
+  ZIP file as it is. Packs with texts instead of sounds are read aloud with the voice of Windows,
+  or with eSpeak on Linux, with the names of the user, the channel and the server.
+- **Moved, kicked from the channel, and private, channel and server messages** can sound different, if
+  the sound pack tells them apart. VoxDen's own tones stay the same.
 - **The API is better protected:** whoever keeps sending wrong tokens is slowed down by address,
   while a valid token always gets through. With `api_allow` in `voxden-server.toml` only the
   addresses you name may use it. [How it works](docs/api.md#only-for-certain-addresses)

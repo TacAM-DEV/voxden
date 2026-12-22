@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     fs,
-    io::Cursor,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -22,11 +22,15 @@ use voxden_core::resample::Resampler;
 use voxden_proto::SAMPLE_RATE;
 use voxden_remote::config_dir;
 
-use crate::sounds::Sound;
+use crate::{sounds::Sound, speech};
 
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_INI_BYTES: u64 = 256 * 1024;
 const MAX_SECONDS: usize = 5;
+/// Texts have names in them, which take their time.
+const MAX_SPOKEN_SECONDS: usize = 8;
+const MAX_PACKED_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PACKED_FILES: usize = 2000;
 /// How loud the loud parts of a sound are (RMS), about as VoxDen's own tones.
 const LOUDNESS: f32 = 0.035;
 /// Short clicks in a quiet sound may not become painful.
@@ -50,6 +54,8 @@ pub struct Info {
 #[derive(Debug)]
 pub struct Pack {
     sounds: HashMap<Sound, Vec<f32>>,
+    /// Texts to read aloud, with placeholders for names. Empty if this PC has no voice.
+    texts: HashMap<Sound, String>,
     /// Files that cannot be played, and why.
     pub problems: Vec<String>,
 }
@@ -58,6 +64,11 @@ impl Pack {
     /// 48 kHz mono samples; `None` = VoxDen's own tone.
     pub fn samples(&self, sound: Sound) -> Option<&[f32]> {
         self.sounds.get(&sound).map(Vec::as_slice)
+    }
+
+    /// What to read aloud instead, for some packs made for TeamSpeak.
+    pub fn text(&self, sound: Sound) -> Option<&str> {
+        self.texts.get(&sound).map(String::as_str)
     }
 }
 
@@ -124,12 +135,8 @@ pub fn info(folder: &Path) -> Result<Info> {
         .clone()
         .or_else(|| read_ini(&folder.join(INFO)))
         .unwrap_or_default();
-    // A pack of texts to read aloud often still has the clicks for talking: not worth a choice.
-    let speaks = |ini: &HashMap<_, String>| ini.values().any(|v| v.starts_with("say"));
-    let has_texts = ts3.as_ref().is_some_and(speaks);
     let any = Sound::ALL
         .into_iter()
-        .filter(|sound| !has_texts || !matches!(sound, Sound::TalkStart | Sound::TalkEnd))
         .any(|sound| wanted(folder, ts3.as_ref(), sound).is_some());
     ensure!(any, "there are no sounds for VoxDen in this folder");
     let text = |key: &str| {
@@ -152,16 +159,26 @@ pub fn info(folder: &Path) -> Result<Info> {
 
 /// Reads all sounds of the pack. Takes a moment, so not in the thread of the window.
 pub fn load(folder: &Path) -> Result<Pack> {
+    load_for(folder, speech::available)
+}
+
+fn load_for(folder: &Path, can_speak: impl Fn() -> bool) -> Result<Pack> {
     let info = info(folder)?;
     let ts3 = info.for_ts3.then(|| read_ini(&info.folder.join(TS3)));
     let ts3 = ts3.flatten();
     let mut pack = Pack {
         sounds: HashMap::new(),
+        texts: HashMap::new(),
         problems: Vec::new(),
     };
     for sound in Sound::ALL {
-        let Some(path) = wanted(&info.folder, ts3.as_ref(), sound) else {
-            continue;
+        let path = match wanted(&info.folder, ts3.as_ref(), sound) {
+            Some(Source::File(path)) => path,
+            Some(Source::Text(text)) => {
+                pack.texts.insert(sound, text);
+                continue;
+            }
+            None => continue,
         };
         match read(&path) {
             Ok(samples) => {
@@ -176,8 +193,17 @@ pub fn load(folder: &Path) -> Result<Pack> {
             }
         }
     }
+    if !pack.texts.is_empty() && !can_speak() {
+        pack.texts.clear();
+        let missing = if cfg!(windows) {
+            "Windows has no voice to read its texts aloud"
+        } else {
+            "install espeak-ng to have its texts read aloud"
+        };
+        pack.problems.push(missing.into());
+    }
     ensure!(
-        !pack.sounds.is_empty(),
+        !pack.sounds.is_empty() || !pack.texts.is_empty(),
         "none of its sounds can be played ({})",
         pack.problems.join(", ")
     );
@@ -193,30 +219,49 @@ fn inner(folder: &Path) -> PathBuf {
         .unwrap_or_else(|| folder.to_path_buf())
 }
 
-/// The file for `sound`, if the pack has one.
-fn wanted(folder: &Path, ts3: Option<&HashMap<String, String>>, sound: Sound) -> Option<PathBuf> {
+enum Source {
+    File(PathBuf),
+    Text(String),
+}
+
+/// What the pack has for `sound`.
+fn wanted(folder: &Path, ts3: Option<&HashMap<String, String>>, sound: Sound) -> Option<Source> {
     if let Some(ini) = ts3 {
-        let file = |key: &&str| {
-            let name = played(ini.get(*key)?)?;
+        let source = |key: &&str| {
+            let value = ini.get(*key)?;
+            if let Some(text) = argument(value, "say") {
+                return (!text.trim().is_empty()).then(|| Source::Text(text.into()));
+            }
+            // VoxDen does not tell friends and blocked users apart here.
+            let name = argument(value, "play")?.replace("${clientType}", "neutral");
             existing(folder, &name)
+                .or_else(|| of_teamspeak(&name))
+                .map(Source::File)
         };
-        return sound.ts3_events().iter().find_map(file);
+        return sound.ts3_events().iter().find_map(source);
     }
     let named = |sound: Sound| {
         let name = sound.file_name();
         let mut files = ENDINGS.iter().map(|ending| format!("{name}.{ending}"));
         files.find_map(|file| existing(folder, &file))
     };
-    named(sound).or_else(|| named(sound.base()))
+    named(sound)
+        .or_else(|| named(sound.base()))
+        .map(Source::File)
 }
 
-/// The file in `play("…")`. TeamSpeak can also read texts aloud (`say`); VoxDen cannot.
-fn played(value: &str) -> Option<String> {
-    let rest = value.trim().strip_prefix("play")?.trim_start();
+/// The `…` in `play("…")`, a file, or `say("…")`, a text to read aloud.
+fn argument<'a>(value: &'a str, function: &str) -> Option<&'a str> {
+    let rest = value.trim().strip_prefix(function)?.trim_start();
     let rest = rest.strip_prefix('(')?.trim_start().strip_prefix('"')?;
-    let (file, _) = rest.split_once('"')?;
-    // VoxDen does not tell friends and blocked users apart here.
-    Some(file.replace("${clientType}", "neutral"))
+    Some(rest.split_once('"')?.0)
+}
+
+/// `../default/x.wav` means a pack that comes with TeamSpeak, wherever this one is.
+fn of_teamspeak(name: &str) -> Option<PathBuf> {
+    let name = name.replace('\\', "/");
+    let name = name.strip_prefix("../").filter(|n| n.contains('/'))?;
+    ts3_folders().iter().find_map(|f| existing(f, name))
 }
 
 /// The file with this name in the pack, or in one next to it (`../default/connected.wav`), as
@@ -252,7 +297,9 @@ fn read_ini(path: &Path) -> Option<HashMap<String, String>> {
         return None;
     }
     let bytes = fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&bytes);
+    // Old packs are in the encoding of Western Windows.
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| e.as_bytes().iter().map(|b| char::from(*b)).collect());
     let lines = text.trim_start_matches('\u{feff}').lines().map(str::trim);
     let pairs = lines
         .filter(|l| !l.starts_with(['#', ';', '[']))
@@ -264,13 +311,142 @@ fn read_ini(path: &Path) -> Option<HashMap<String, String>> {
 fn read(path: &Path) -> Result<Vec<f32>> {
     let size = fs::metadata(path)?.len();
     ensure!(size <= MAX_FILE_BYTES, "bigger than 2 MB");
-    let mut samples = decode(fs::read(path)?, path)?;
+    let mut samples = decode(fs::read(path)?, path, MAX_SECONDS)?;
     even_out(&mut samples)?;
     Ok(samples)
 }
 
-/// To 48 kHz mono, at most [`MAX_SECONDS`].
-fn decode(data: Vec<u8>, path: &Path) -> Result<Vec<f32>> {
+/// `text` read aloud, as loud as the other sounds. Takes a moment.
+pub fn speak(text: &str) -> Result<Vec<f32>> {
+    let data = speech::speak(text)?;
+    let mut samples = decode(data, Path::new("speech.wav"), MAX_SPOKEN_SECONDS)?;
+    without_silence(&mut samples);
+    even_out(&mut samples)?;
+    Ok(samples)
+}
+
+/// Voices add up to a second of silence, in which the next sound would be left out.
+fn without_silence(samples: &mut Vec<f32>) {
+    let least = samples.iter().fold(0.0f32, |m, s| m.max(s.abs())) / 100.0;
+    let margin = SAMPLE_RATE as usize / 20;
+    let loud = |s: &f32| s.abs() > least;
+    if let Some(last) = samples.iter().rposition(loud) {
+        samples.truncate(last + margin);
+    }
+    if let Some(first) = samples.iter().position(loud) {
+        samples.drain(..first.saturating_sub(margin));
+    }
+}
+
+/// Unpacks a `.ts3_soundpack` or another ZIP file with a pack into a new folder in `to`.
+/// Only its sounds and the file that describes them; returns the folder.
+pub fn unpack(file: &Path, to: &Path) -> Result<PathBuf> {
+    let mut zip = fs::File::open(file)
+        .map_err(anyhow::Error::from)
+        .and_then(|f| Ok(zip::ZipArchive::new(f)?))
+        .context("this is not a sound pack")?;
+    ensure!(zip.len() <= MAX_PACKED_FILES, "too many files in it");
+    let names: Vec<String> = (0..zip.len())
+        .map(|i| Ok(zip.by_index_raw(i)?.name()?.replace('\\', "/")))
+        .collect::<Result<_>>()?;
+    let split = |name: &str| -> (String, String) {
+        let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+        (folder.into(), file.to_lowercase())
+    };
+    let is_sound = |file: &str| {
+        let ending = file.rsplit_once('.').map_or("", |(_, e)| e);
+        ENDINGS.contains(&ending)
+    };
+    // The folder of the pack: where it is described, or else where the first sound is.
+    let place = |wanted: &dyn Fn(&str) -> bool| {
+        let mut all = names.iter().map(|n| split(n));
+        all.find(|(_, file)| wanted(file)).map(|(folder, _)| folder)
+    };
+    let inside = place(&|f| f == TS3)
+        .or_else(|| place(&|f| f == INFO))
+        .or_else(|| place(&is_sound))
+        .context("there are no sounds in this file")?;
+
+    fs::create_dir_all(to)?;
+    let own = inside.rsplit('/').next().filter(|n| !n.is_empty());
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    let name = folder_name(own.unwrap_or(&stem));
+    let mut folder = to.join(&name);
+    let mut number = 2;
+    // Never into the folder of another pack.
+    while let Err(e) = fs::create_dir(&folder) {
+        ensure!(e.kind() == std::io::ErrorKind::AlreadyExists, e);
+        folder = to.join(format!("{name} ({number})"));
+        number += 1;
+    }
+    let mut left = MAX_PACKED_BYTES;
+    let mut write = || -> Result<()> {
+        for (i, name) in names.iter().enumerate() {
+            let rest = match inside.as_str() {
+                "" => Some(name.as_str()),
+                inside => name.strip_prefix(inside).and_then(|n| n.strip_prefix('/')),
+            };
+            let Some(rest) = rest.filter(|r| !r.is_empty() && !r.ends_with('/')) else {
+                continue;
+            };
+            let (_, file) = split(rest);
+            if !(is_sound(&file) || rest == file && (file == TS3 || file == INFO)) {
+                continue;
+            }
+            let plain = |part: &str| !part.is_empty() && part == folder_name(part);
+            // Sizes in the file can be wrong, so count what really comes out.
+            let mut data = Vec::new();
+            zip.by_index(i)?.take(left + 1).read_to_end(&mut data)?;
+            let size = data.len() as u64;
+            ensure!(size <= left, "it is too big");
+            left -= size;
+            if size > MAX_FILE_BYTES || !rest.split('/').all(plain) {
+                continue;
+            }
+            let path = folder.join(rest);
+            fs::create_dir_all(path.parent().unwrap_or(&folder))?;
+            fs::write(path, data)?;
+        }
+        info(&folder).map(drop)
+    };
+    if let Err(e) = write() {
+        // Made just now, so there is nothing else in it.
+        let _ = fs::remove_dir_all(&folder);
+        return Err(e);
+    }
+    Ok(folder)
+}
+
+/// `name` as one that is allowed everywhere, also on Windows.
+fn folder_name(name: &str) -> String {
+    let allowed = |c: char| c.is_alphanumeric() || " -_.,()[]{}$&+'!#@~".contains(c);
+    let name: String = name
+        .chars()
+        .map(|c| if allowed(c) { c } else { '_' })
+        .take(80)
+        .collect();
+    let name = name.trim_start().trim_end_matches(['.', ' ']);
+    let device = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_uppercase();
+    let numbered = |kind| {
+        device
+            .strip_prefix(kind)
+            .is_some_and(|n: &str| n.chars().count() == 1)
+    };
+    let special = ["", "CON", "PRN", "AUX", "NUL"].contains(&device.as_str());
+    if special || numbered("COM") || numbered("LPT") {
+        format!("_{name}")
+    } else {
+        name.into()
+    }
+}
+
+/// To 48 kHz mono, at most this long.
+fn decode(data: Vec<u8>, path: &Path, seconds: usize) -> Result<Vec<f32>> {
     let unknown = "not a WAV, OGG or MP3 file that VoxDen can play";
     let mut hint = Hint::new();
     if let Some(ending) = path.extension().and_then(|e| e.to_str()) {
@@ -289,7 +465,7 @@ fn decode(data: Vec<u8>, path: &Path) -> Result<Vec<f32>> {
         .ok()
         .context(unknown)?;
 
-    let most = MAX_SECONDS * SAMPLE_RATE as usize;
+    let most = seconds * SAMPLE_RATE as usize;
     let mut samples = Vec::new();
     let mut resampler: Option<(u32, Resampler)> = None;
     let mut interleaved = Vec::<f32>::new();
@@ -460,13 +636,87 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
         assert!(!has(Sound::UserConnected), "it would say the wrong channel");
         assert!(!has(Sound::Kicked));
 
-        let texts =
-            b"CONNECTION_CONNECTED = say(\"Hi\")\nSPECIAL_MIC_CLICK_OTHER_ON = play(\"on.wav\")";
-        write(
-            dir.path(),
-            &[("texts/settings.ini", texts), ("texts/on.wav", &tone)],
+        // Texts in the encoding of Western Windows.
+        let texts = b"CONNECTION_CONNECTED = say(\"Sch\xf6n, ${servername}\")";
+        write(dir.path(), &[("texts/settings.ini", texts)]);
+        let folder = dir.path().join("texts");
+        let pack = load_for(&folder, || true).unwrap();
+        assert_eq!(
+            pack.text(Sound::Connected),
+            Some("Sch\u{f6}n, ${servername}")
         );
-        assert!(info(&dir.path().join("texts")).is_err());
+        assert!(pack.text(Sound::Disconnected).is_none());
+        assert!(load_for(&folder, || false).is_err(), "nothing to hear");
+    }
+
+    fn pack_file(path: &Path, files: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, data) in files {
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn unpacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, to) = (dir.path().join("p.ts3_soundpack"), dir.path().join("packs"));
+        let tone = wav(22_050, 1, 0.2, 0.5);
+        let ini = br#"CONNECTION_CONNECTED = play("a/hi.wav")"#;
+        pack_file(
+            &file,
+            &[
+                ("package.ini", b"Name = X"),
+                ("sound/Bells/a/hi.wav", &tone),
+                ("sound/Bells/settings.ini", ini),
+                ("sound/Bells/run.exe", b"no"),
+                ("sound/Bells/../../../out.wav", &tone),
+                ("sound/Bells/C:/out.wav", &tone),
+                ("plugins/x.dll", b"no"),
+            ],
+        );
+        let folder = unpack(&file, &to).unwrap();
+        assert_eq!(folder, to.join("Bells"));
+        assert!(load(&folder).unwrap().samples(Sound::Connected).is_some());
+        let mut found: Vec<_> = fs::read_dir(&folder).unwrap().flatten().collect();
+        found.sort_by_key(|f| f.file_name());
+        let found: Vec<_> = found.iter().map(|f| f.file_name()).collect();
+        assert_eq!(found, ["a", "settings.ini"]);
+        assert!(!dir.path().join("out.wav").exists());
+        assert_eq!(unpack(&file, &to).unwrap(), to.join("Bells (2)"));
+
+        // An own pack without any folder is called like the file.
+        pack_file(
+            &file,
+            &[("connected.wav", &tone), ("pack.ini", b"name = Y")],
+        );
+        assert_eq!(unpack(&file, &to).unwrap(), to.join("p"));
+
+        // Nothing stays behind when it fails.
+        pack_file(&file, &[("sound/Other/connected.txt", b"x")]);
+        assert!(unpack(&file, &to).is_err());
+        pack_file(&file, &[("sound/Other/settings.ini", b"x = 1")]);
+        assert!(unpack(&file, &to).is_err());
+        assert!(!to.join("Other").exists());
+        fs::write(&file, b"no zip").unwrap();
+        assert!(unpack(&file, &to).is_err());
+    }
+
+    #[test]
+    fn folder_names() {
+        for (name, safe) in [
+            ("Ger_TTS_all", "Ger_TTS_all"),
+            ("a:b*c", "a_b_c"),
+            ("..", "_"),
+            ("con", "_con"),
+            ("COM1.x", "_COM1.x"),
+            ("end. ", "end"),
+        ] {
+            assert_eq!(folder_name(name), safe, "{name}");
+        }
     }
 
     #[test]
@@ -507,7 +757,7 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
     fn all_sounds_are_equally_loud() {
         let path = Path::new("x.wav");
         for level in [0.05, 0.3, 1.0] {
-            let mut samples = decode(wav(48_000, 1, 0.5, level), path).unwrap();
+            let mut samples = decode(wav(48_000, 1, 0.5, level), path, MAX_SECONDS).unwrap();
             even_out(&mut samples).unwrap();
             let loud = loudness(&samples);
             assert!((loud / LOUDNESS - 1.0).abs() < 0.1, "{level}: {loud}");
@@ -523,19 +773,31 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
     }
 
     #[test]
+    fn cuts_silence_off() {
+        let mut samples = vec![0.0; 48_000];
+        samples[20_000..30_000].fill(0.5);
+        without_silence(&mut samples);
+        assert_eq!(samples.len(), 10_000 + 2 * 2400 - 1);
+        without_silence(&mut Vec::new());
+        let mut silent = vec![0.0; 10];
+        without_silence(&mut silent);
+        assert_eq!(silent.len(), 10);
+    }
+
+    #[test]
     fn long_and_broken_files() {
         let path = Path::new("x.wav");
-        let long = decode(wav(8_000, 1, 9.0, 0.5), path).unwrap();
+        let long = decode(wav(8_000, 1, 9.0, 0.5), path, MAX_SECONDS).unwrap();
         assert_eq!(long.len(), MAX_SECONDS * SAMPLE_RATE as usize);
         let mut cut = wav(48_000, 1, 1.0, 0.5);
         cut.truncate(20_000);
-        let _ = decode(cut, path);
-        assert!(decode(b"RIFF".to_vec(), path).is_err());
-        assert!(decode(Vec::new(), path).is_err());
+        let _ = decode(cut, path, MAX_SECONDS);
+        assert!(decode(b"RIFF".to_vec(), path, MAX_SECONDS).is_err());
+        assert!(decode(Vec::new(), path, MAX_SECONDS).is_err());
     }
 
     /// What VoxDen makes of real packs: `VOXDEN_PACKS=folder cargo test -p voxden real_packs --
-    /// --ignored --nocapture`, with the packs as folders in it.
+    /// --ignored --nocapture`, with the packs as folders or files in it.
     #[test]
     #[ignore = "needs sound packs"]
     fn real_packs() {
@@ -544,19 +806,20 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
         folders.sort_by_key(|f| f.file_name());
         for folder in folders {
             println!("== {}", folder.path().display());
+            let place = tempfile::tempdir().unwrap();
+            let folder = match folder.path() {
+                file if file.is_file() => unpack(&file, place.path()).unwrap(),
+                folder => folder,
+            };
             let start = std::time::Instant::now();
-            let pack = match load(&folder.path()) {
+            let pack = match load(&folder) {
                 Ok(pack) => pack,
                 Err(e) => {
                     println!("   {e:#}");
                     continue;
                 }
             };
-            println!(
-                "   {:?} in {:?}",
-                info(&folder.path()).unwrap(),
-                start.elapsed()
-            );
+            println!("   {:?} in {:?}", info(&folder).unwrap(), start.elapsed());
             println!("   problems: {:?}", pack.problems);
             for sound in Sound::ALL {
                 match pack.samples(sound) {
@@ -567,7 +830,20 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
                         loudness(s),
                         s.iter().fold(0.0f32, |m, s| m.max(s.abs()))
                     ),
-                    None => println!("   {:24} own tone", sound.file_name()),
+                    None => match pack.text(sound) {
+                        Some(text) => {
+                            let start = std::time::Instant::now();
+                            let spoken = speak(text).unwrap();
+                            println!(
+                                "   {:24} {text:?}: {:.2} s, loudness {:.3}, made in {:?}",
+                                sound.file_name(),
+                                spoken.len() as f32 / SAMPLE_RATE as f32,
+                                loudness(&spoken),
+                                start.elapsed()
+                            );
+                        }
+                        None => println!("   {:24} own tone", sound.file_name()),
+                    },
                 }
             }
         }

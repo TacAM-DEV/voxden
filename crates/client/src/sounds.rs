@@ -34,8 +34,10 @@ pub enum Sound {
     Joined,
     /// Somebody went from your channel to another one.
     Left,
-    /// Somebody wrote something you can read.
+    /// Somebody wrote something to you alone.
     Message,
+    ChannelMessage,
+    ServerMessage,
     /// Somebody poked you.
     Poked,
     MicrophoneMuted,
@@ -50,7 +52,7 @@ pub enum Sound {
 }
 
 impl Sound {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::Connected,
         Self::Disconnected,
         Self::ConnectionLost,
@@ -66,6 +68,8 @@ impl Sound {
         Self::Joined,
         Self::Left,
         Self::Message,
+        Self::ChannelMessage,
+        Self::ServerMessage,
         Self::Poked,
         Self::MicrophoneMuted,
         Self::MicrophoneOn,
@@ -93,7 +97,9 @@ impl Sound {
             Self::Moved => "Somebody moved you",
             Self::Joined => "Somebody came into your channel",
             Self::Left => "Somebody left your channel",
-            Self::Message => "New message",
+            Self::Message => "New private message",
+            Self::ChannelMessage => "New message in your channel",
+            Self::ServerMessage => "New message to the whole server",
             Self::Poked => "Somebody poked you",
             Self::MicrophoneMuted => "Microphone muted",
             Self::MicrophoneOn => "Microphone on",
@@ -123,6 +129,8 @@ impl Sound {
             Self::Joined => "joined",
             Self::Left => "left",
             Self::Message => "message",
+            Self::ChannelMessage => "channel-message",
+            Self::ServerMessage => "server-message",
             Self::Poked => "poked",
             Self::MicrophoneMuted => "microphone-muted",
             Self::MicrophoneOn => "microphone-on",
@@ -164,10 +172,9 @@ impl Sound {
                 "CLIENT_SWITCHED_FROM_CURRENT_CHANNEL_STAYS",
                 "CLIENT_SWITCHED_FROM_CURRENT_CHANNEL_DISAPPEARS",
             ],
-            Self::Message => &[
-                "CHAT_RECEIVED_MESSAGE_CLIENT",
-                "CHAT_RECEIVED_MESSAGE_CHANNEL",
-            ],
+            Self::Message => &["CHAT_RECEIVED_MESSAGE_CLIENT"],
+            Self::ChannelMessage => &["CHAT_RECEIVED_MESSAGE_CHANNEL"],
+            Self::ServerMessage => &["CHAT_RECEIVED_MESSAGE_SERVER"],
             Self::Poked => &["OTHER_RECEIVED_POKE"],
             Self::MicrophoneMuted => &["SOUND_CAPTURE_MUTED"],
             Self::MicrophoneOn => &["SOUND_CAPTURE_UNMUTED"],
@@ -186,6 +193,7 @@ impl Sound {
             Self::UserDisconnectedHere => Self::UserDisconnected,
             Self::KickedFromChannel => Self::Kicked,
             Self::Moved => Self::Switched,
+            Self::ChannelMessage | Self::ServerMessage => Self::Message,
             other => other,
         }
     }
@@ -262,7 +270,9 @@ impl Sound {
             Self::UserConnectedHere
             | Self::UserDisconnectedHere
             | Self::KickedFromChannel
-            | Self::Moved => &[],
+            | Self::Moved
+            | Self::ChannelMessage
+            | Self::ServerMessage => &[],
         };
         const NOTE_SECONDS: f32 = 0.09;
         const LOUDNESS: f32 = 0.08;

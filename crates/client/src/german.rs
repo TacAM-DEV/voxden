@@ -170,6 +170,8 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("Packs in here are in the list above", "Soundpacks hier drin stehen oben in der Liste"),
     ("My packs", "Meine Soundpacks"),
     ("Look again", "Neu einlesen"),
+    ("This deletes the folder with everything in it:", "Das löscht den Ordner mit allem darin:"),
+    ("You are using this pack. {APP_NAME}'s own tones play then.", "Du benutzt dieses Soundpack. Danach spielen die eigenen Töne von {APP_NAME}."),
     ("Reading the sounds…", "Sounds werden gelesen…"),
     ("This pack does not work, {APP_NAME}'s own tones play: {e}", "Dieses Soundpack funktioniert nicht, es spielen die eigenen Töne von {APP_NAME}: {e}"),
     ("Not usable: {}", "Nicht nutzbar: {}"),

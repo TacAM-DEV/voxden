@@ -4,10 +4,11 @@
 //! a length and brought to the loudness of VoxDen's own tones. What it lacks, the tones replace.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
+    ffi::{OsStr, OsString},
     fs,
     io::{Cursor, Read},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
@@ -122,17 +123,19 @@ pub fn folder() -> PathBuf {
     config_dir().join("sounds")
 }
 
-/// The packs in that folder and those of a TeamSpeak 3 on this PC that were not copied.
-pub fn find() -> Vec<Info> {
-    find_in(&folder(), &ts3_folders())
+/// The packs in that folder and those of a TeamSpeak 3 on this PC that were not copied, without
+/// those whose copy was `deleted`.
+pub fn find(deleted: &BTreeSet<String>) -> Vec<Info> {
+    find_in(&folder(), &ts3_folders(), deleted)
 }
 
-fn find_in(own: &Path, ts3: &[PathBuf]) -> Vec<Info> {
+fn find_in(own: &Path, ts3: &[PathBuf], deleted: &BTreeSet<String>) -> Vec<Info> {
+    let hidden = |name: OsString| is_in(deleted, &name) || is_for_ts3(&own.join(name));
     let mut packs = Vec::new();
     for place in std::iter::once(own).chain(ts3.iter().map(PathBuf::as_path)) {
         let folders = fs::read_dir(place).into_iter().flatten().flatten();
         let mut found: Vec<Info> = folders
-            .filter(|f| place == own || !is_for_ts3(&own.join(f.file_name())))
+            .filter(|f| place == own || !hidden(f.file_name()))
             .filter_map(|f| info(&f.path()).ok())
             .collect();
         found.sort_by_key(|p| p.name.to_lowercase());
@@ -141,19 +144,39 @@ fn find_in(own: &Path, ts3: &[PathBuf]) -> Vec<Info> {
     packs
 }
 
+fn is_in(deleted: &BTreeSet<String>, name: &OsStr) -> bool {
+    deleted.contains(&*name.to_string_lossy())
+}
+
+/// The folder to delete for the pack in `pack`; `None` if it is not in VoxDen's own folder.
+pub fn deletable(pack: &Path) -> Option<PathBuf> {
+    deletable_in(&folder(), pack)
+}
+
+/// An unpacked `.ts3_soundpack` is deeper inside, but goes as a whole.
+fn deletable_in(own: &Path, pack: &Path) -> Option<PathBuf> {
+    let inside = pack.strip_prefix(own).ok()?;
+    let plain = inside
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)));
+    let first = inside.components().next().filter(|_| plain)?;
+    Some(own.join(first))
+}
+
 fn is_for_ts3(folder: &Path) -> bool {
     info(folder).is_ok_and(|pack| pack.for_ts3)
 }
 
 /// Copies the packs of a TeamSpeak 3 on this PC into VoxDen's folder, so that they stay when
-/// TeamSpeak is removed.
-pub fn copy_from_ts3() {
-    copy_packs(&ts3_folders(), &folder());
+/// TeamSpeak is removed. Not those whose copy was `deleted`.
+pub fn copy_from_ts3(deleted: &BTreeSet<String>) {
+    copy_packs(&ts3_folders(), &folder(), deleted);
 }
 
-fn copy_packs(places: &[PathBuf], to: &Path) {
+fn copy_packs(places: &[PathBuf], to: &Path, deleted: &BTreeSet<String>) {
     for place in places {
         let packs = fs::read_dir(place).into_iter().flatten().flatten();
+        let packs = packs.filter(|p| !is_in(deleted, &p.file_name()));
         for pack in packs.filter(|p| is_for_ts3(&p.path())) {
             // One that cannot be copied is still played from where it is.
             let _ = copy_pack(&pack.path(), &to.join(pack.file_name()), None);
@@ -891,7 +914,7 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
         write(dir.path(), files);
         let (ts3, own) = (dir.path().join("ts3"), dir.path().join("own"));
         let places = [dir.path().join("missing"), ts3.clone()];
-        copy_packs(&places, &own);
+        copy_packs(&places, &own, &BTreeSet::new());
         assert!(own.join("default/sub/other.wav").is_file());
         assert!(!own.join("default/run.exe").exists());
         assert!(!own.join("nosounds").exists());
@@ -902,7 +925,7 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
         assert_eq!(copy("mine"), ts3.join("mine"));
         let elsewhere = dir.path().join("elsewhere/default");
         assert_eq!(copy_in(&places, &own, &elsewhere), elsewhere);
-        let mut listed: Vec<_> = find_in(&own, &places)
+        let mut listed: Vec<_> = find_in(&own, &places, &BTreeSet::new())
             .into_iter()
             .map(|p| p.folder)
             .collect();
@@ -917,6 +940,50 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
             assert!(pack.samples(Sound::Connected).is_some(), "{name}");
         }
         assert!(load(&ts3.join("mine")).is_err());
+    }
+
+    #[test]
+    fn deletes_only_own_packs() {
+        let own = Path::new("/me/sounds");
+        let folder = |pack: &str| deletable_in(own, Path::new(pack));
+        assert_eq!(folder("/me/sounds/a"), Some(own.join("a")));
+        assert_eq!(folder("/me/sounds/a/sound/b"), Some(own.join("a")));
+        for other in [
+            "/me/sounds",
+            "/me",
+            "/ts3/a",
+            "/me/sounds2/a",
+            "/me/sounds/../x",
+        ] {
+            assert_eq!(folder(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn deleted_packs_of_teamspeak_stay_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = br#"CONNECTION_CONNECTED = play("hi.wav")"#;
+        let tone = wav(48_000, 1, 0.2, 0.5);
+        let files: &[(&str, &[u8])] = &[
+            ("ts3/a/settings.ini", ini),
+            ("ts3/a/hi.wav", &tone),
+            ("ts3/b/settings.ini", ini),
+            ("ts3/b/hi.wav", &tone),
+        ];
+        write(dir.path(), files);
+        let (places, own) = ([dir.path().join("ts3")], dir.path().join("own"));
+        let deleted = BTreeSet::from(["a".to_string()]);
+        let listed = |deleted: &BTreeSet<String>| -> Vec<PathBuf> {
+            let packs = find_in(&own, &places, deleted);
+            packs.into_iter().map(|p| p.folder).collect()
+        };
+        assert_eq!(listed(&deleted), [places[0].join("b")]);
+        copy_packs(&places, &own, &deleted);
+        assert!(!own.join("a").exists());
+        assert_eq!(listed(&deleted), [own.join("b")]);
+        // Taken over again on purpose.
+        copy_packs(&places, &own, &BTreeSet::new());
+        assert_eq!(listed(&deleted), [own.join("a"), own.join("b")]);
     }
 
     fn pack_file(path: &Path, files: &[(&str, &[u8])]) {

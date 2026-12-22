@@ -144,6 +144,8 @@ pub struct App {
     /// The folder the user is choosing in a dialog of the system.
     sound_folder: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     sound_error: Option<String>,
+    /// The pack to delete, while VoxDen asks.
+    delete_pack: Option<soundpack::Info>,
     /// Whether there is a TeamSpeak on this PC, read when the settings open.
     teamspeak: bool,
     /// What to take over from it, while the user chooses.
@@ -253,6 +255,7 @@ impl App {
             sound_packs: Vec::new(),
             sound_folder: Arc::default(),
             sound_error: None,
+            delete_pack: None,
             teamspeak: false,
             take_over: None,
             taken_over: false,
@@ -291,8 +294,9 @@ impl App {
         self.outputs = audio::device_names(Direction::Output);
         self.link_opens = scheme::opens();
         self.link_error = None;
-        self.sound_packs = soundpack::find();
+        self.sound_packs = soundpack::find(&self.settings.deleted_packs);
         self.sound_error = None;
+        self.delete_pack = None;
         self.teamspeak = ts3::source().is_some();
         self.take_over = None;
         self.taken_over = false;
@@ -1890,7 +1894,7 @@ impl App {
                     let button = egui::Button::new(tr("Take over"));
                     if ui.add_enabled(any, button).clicked() {
                         offer.take(&mut self.settings);
-                        self.sound_packs = soundpack::find();
+                        self.sound_packs = soundpack::find(&self.settings.deleted_packs);
                         let pack = self.settings.sound_pack.clone();
                         self.shared.use_sound_pack(pack, ui.ctx());
                         self.taken_over = true;
@@ -1997,7 +2001,23 @@ impl App {
                         text += &format!("  –  {}", pack.author);
                     }
                     let folder = Some(pack.folder.clone());
-                    let radio = ui.radio_value(&mut chosen, folder, text);
+                    let radio = ui
+                        .horizontal(|ui| {
+                            // First, so that a long name leaves room for it.
+                            let right = Layout::right_to_left(Align::Center);
+                            ui.with_layout(right, |ui| {
+                                if soundpack::deletable(&pack.folder).is_some()
+                                    && ui.small_button("✖").on_hover_text(tr("Delete…")).clicked()
+                                {
+                                    self.delete_pack = Some(pack.clone());
+                                }
+                                let left = Layout::left_to_right(Align::Center);
+                                ui.with_layout(left, |ui| ui.radio_value(&mut chosen, folder, text))
+                                    .inner
+                            })
+                            .inner
+                        })
+                        .inner;
                     let kind = if pack.for_ts3 {
                         tr("For TeamSpeak 3\n")
                     } else {
@@ -2054,7 +2074,7 @@ impl App {
                 self.sound_error = opened.err().map(|e| e.to_string());
             }
             if ui.button(tr("Look again")).clicked() {
-                self.sound_packs = soundpack::find();
+                self.sound_packs = soundpack::find(&self.settings.deleted_packs);
                 self.shared.use_sound_pack(chosen.clone(), ui.ctx());
             }
         });
@@ -2062,6 +2082,11 @@ impl App {
             Some(Ok(folder)) => match soundpack::info(&folder) {
                 Ok(pack) => {
                     self.sound_error = None;
+                    // One of TeamSpeak that was deleted here is wanted again.
+                    if let Some(name) = pack.folder.file_name() {
+                        let name = name.to_string_lossy();
+                        self.settings.deleted_packs.remove(&*name);
+                    }
                     chosen = Some(pack.folder.clone());
                     if !self.sound_packs.contains(&pack) {
                         self.sound_packs.push(pack);
@@ -2077,6 +2102,7 @@ impl App {
             self.shared.use_sound_pack(chosen, ui.ctx());
             self.sound_error = None;
         }
+        self.delete_pack_dialog(ui.ctx());
         if let Some(error) = &self.sound_error {
             ui.colored_label(colors.error, error);
         }
@@ -2121,6 +2147,62 @@ impl App {
             *self.shared.settings.lock().unwrap() = self.settings.clone();
             self.shared.preview(sound);
         }
+    }
+
+    fn delete_pack_dialog(&mut self, ctx: &egui::Context) {
+        let Some(pack) = &self.delete_pack else {
+            return;
+        };
+        let Some(folder) = soundpack::deletable(&pack.folder) else {
+            self.delete_pack = None;
+            return;
+        };
+        let used = self.settings.sound_pack.as_ref();
+        let used = used.is_some_and(|p| p.starts_with(&folder));
+        let (mut delete, mut close) = (false, false);
+        let modal = dialog(ctx, "delete pack").show(ctx, |ui| {
+            ui.set_width(380.0);
+            let title = tf("Delete \"{}\"?", &[&pack.name]);
+            ui.label(RichText::new(title).font(bold(18.0)));
+            ui.label(tr("This deletes the folder with everything in it:"));
+            let path = RichText::new(folder.display().to_string()).small();
+            ui.label(path.color(palette(ui).dim));
+            if used {
+                let text = tf(
+                    "You are using this pack. {APP_NAME}'s own tones play then.",
+                    &[&APP_NAME],
+                );
+                ui.label(text);
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                delete = ui.button(tr("Delete")).clicked();
+                close = ui.button(tr("Cancel")).clicked();
+            });
+        });
+        if delete {
+            self.delete_pack = None;
+            self.delete_sound_pack(&folder, used, ctx);
+        } else if close || modal.should_close() {
+            self.delete_pack = None;
+        }
+    }
+
+    /// Deletes `folder`, one of VoxDen's own folder for packs.
+    fn delete_sound_pack(&mut self, folder: &Path, used: bool, ctx: &egui::Context) {
+        let deleted = std::fs::remove_dir_all(folder);
+        self.sound_error = deleted.err().map(|e| e.to_string());
+        // Whatever is left of it after an error is not a pack to use.
+        if used {
+            self.settings.sound_pack = None;
+            self.shared.use_sound_pack(None, ctx);
+        }
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        // Else TeamSpeak's own one would take its place in the list.
+        if self.sound_error.is_none() && soundpack::of_ts3(&name).is_some() {
+            self.settings.deleted_packs.insert(name.into_owned());
+        }
+        self.sound_packs = soundpack::find(&self.settings.deleted_packs);
     }
 
     fn voice_settings(&mut self, ui: &mut egui::Ui) {

@@ -1,7 +1,13 @@
 //! Takes over the settings of a TeamSpeak 3 client on the same PC. The installer runs it
 //! with `--take-over-ts3`, before VoxDen has settings of its own.
 
-use std::{collections::HashMap, fs, path::Path, path::PathBuf, process::ExitCode};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::Path,
+    path::PathBuf,
+    process::ExitCode,
+};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -173,13 +179,22 @@ pub fn read(path: &Path) -> Result<Ts3Settings> {
 /// Copies the sound packs of TeamSpeak 3 to VoxDen and returns the one to use: `chosen`, or
 /// else the one TeamSpeak uses, each as its copy. Without TeamSpeak 3 the same for version 6.
 pub fn take_sound_packs(chosen: Option<PathBuf>) -> Option<PathBuf> {
-    soundpack::copy_from_ts3();
+    take_sound_packs_but(chosen, &mut BTreeSet::new())
+}
+
+/// The same without the packs the user `deleted`. Only the one to use comes back.
+fn take_sound_packs_but(
+    chosen: Option<PathBuf>,
+    deleted: &mut BTreeSet<String>,
+) -> Option<PathBuf> {
+    let chosen = chosen.or_else(sound_pack);
+    if let Some(name) = chosen.as_ref().and_then(|pack| pack.file_name()) {
+        deleted.remove(&*name.to_string_lossy());
+    }
+    soundpack::copy_from_ts3(deleted);
     let has_ts3 = soundpack::of_ts3("default").is_some();
     let ts6 = (!has_ts3).then(soundpack::copy_from_ts6).flatten();
-    chosen
-        .or_else(sound_pack)
-        .map(|pack| soundpack::copy_of(&pack))
-        .or(ts6)
+    chosen.map(|pack| soundpack::copy_of(&pack)).or(ts6)
 }
 
 /// The sound pack that TeamSpeak 3 uses on this PC, or the one it comes with. `None` if there is
@@ -438,7 +453,8 @@ impl Offer {
         }
         if self.chosen.sounds {
             apply_sounds(&self.found, settings);
-            settings.sound_pack = take_sound_packs(None).or(settings.sound_pack.take());
+            let pack = take_sound_packs_but(None, &mut settings.deleted_packs);
+            settings.sound_pack = pack.or(settings.sound_pack.take());
         }
     }
 }

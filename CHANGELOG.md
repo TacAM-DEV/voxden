@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Delete sound packs:** ✖ next to a pack in *Settings > Sounds* deletes it after a question. Only
+  packs in VoxDen's own folder have it; the folder of TeamSpeak is never touched.
+
 ## 0.12.1 – 2026-12-22
 
 Protocol 11, as 0.12.0. Only the client has changed; servers can stay at 0.12.0.

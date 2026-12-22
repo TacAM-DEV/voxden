@@ -63,6 +63,9 @@ pub struct Settings {
     pub sound_pack: Option<PathBuf>,
     /// Whether the packs of TeamSpeak 3 were taken over once, so they never replace a choice.
     pub sound_pack_decided: bool,
+    /// Folder names of the packs of TeamSpeak 3 whose copy the user deleted: they are neither
+    /// listed nor copied again.
+    pub deleted_packs: BTreeSet<String>,
     /// Clicks when somebody starts and stops talking.
     pub talk_clicks: bool,
     /// Identity to volume, without those at 100 %.
@@ -110,6 +113,7 @@ impl Default for Settings {
             sound_volume: 1.0,
             sound_pack: None,
             sound_pack_decided: false,
+            deleted_packs: BTreeSet::new(),
             talk_clicks: false,
             volumes: BTreeMap::new(),
             user_volumes: BTreeMap::new(),

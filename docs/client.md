@@ -200,7 +200,7 @@ Sounds tell you what happens without looking at the window. *Settings > Sounds* 
 off, sets their volume and chooses a **sound pack**: other sounds, or a voice that says what
 happened. ▶ plays each one, *own tone* marks what a pack lacks – there VoxDen plays its own.
 
-<img src="images/sounds.png" alt="Settings, Sounds: the list of sound packs with those of TeamSpeak 3, buttons to add a file, to choose a folder and to open the own packs, and below every event with a button to play it" width="456">
+<img src="images/sounds.png" alt="Settings, Sounds: the list of sound packs with those of TeamSpeak 3, a button next to each to delete it, buttons to add a file, to choose a folder and to open the own packs, and below every event with a button to play it" width="456">
 
 - **Who connects and disconnects:** you hear it for your own channel. *Also when somebody connects
   or disconnects in another channel* adds the rest of the server; it is off, as it is too much on a
@@ -218,6 +218,11 @@ happened. ▶ plays each one, *own tone* marks what a pack lacks – there VoxDe
 - **Your own packs:** *My packs* opens the folder for them (`%APPDATA%\VoxDen\sounds`, Linux
   `~/.config/VoxDen/sounds`). Each folder in it is a pack; *Look again* reads them anew.
   *Add a file…* unpacks a ZIP file into it, *Choose a folder…* uses a pack where it is.
+- **Delete a pack:** ✖ next to it deletes its folder, after a question. If you were using it,
+  VoxDen's own tones play. Only packs in VoxDen's own folder have the ✖: those that are still in
+  the folder of TeamSpeak, or that you use from another place, are never deleted. A deleted copy of
+  a TeamSpeak pack stays away, unless you choose its folder or take over the sounds of TeamSpeak
+  again while TeamSpeak uses that pack.
 - VoxDen brings all sounds to the same loudness, so a pack is never painfully loud. A file may have
   2 MB, and after 5 seconds it is cut off (a text after 8).
 - While one sound is playing, less important ones are left out, such as several users coming at

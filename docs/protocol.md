@@ -117,7 +117,7 @@ be updated one after the other.
 | One person taking all places | at most `max_users_per_address` (8) users at a time from one address; IPv6 counts by /64 network |
 | Floods after the login | limits for control messages (10/s), voice (75/s), chat, pokes and pictures; size limits on every message |
 | Speaking as somebody else | the server sets the sender of every voice packet |
-| Using the HTTP API | off by default, only on this computer unless changed; tokens of 256 random bits, stored as a hash, with the rights of a group; 20 requests/s per token |
+| Using the HTTP API | off by default, only on this computer unless changed; tokens of 256 random bits, stored as a hash, with the rights of a group; 20 requests/s per token, wrong tokens 10 and then one in 6 s per address; `api_allow` names the only addresses that may use it |
 | A false server | the client checks the fingerprint, and the identity never leaves the PC |
 
 Members (everybody with a group or rights of their own) are known by their key, which nobody else

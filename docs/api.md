@@ -21,7 +21,7 @@ The API is off by default. On its first start in a terminal the server asks whet
 as a service it does not ask, there `voxden-server --api` switches it on at the first start.
 
 **Change it at any time** in `voxden-server.toml`. The server notices it within seconds, without a
-restart and without anybody leaving their conversation; its log says what it did:
+restart and without anybody leaving their conversation; its log says what it did (0.10.0 still needs a restart):
 
 ```toml
 api = "127.0.0.1:9991"
@@ -41,6 +41,8 @@ services:
       - "127.0.0.1:9991:9991"
 ```
 
+`docker compose up -d` then starts the container anew with this port.
+
 **From another computer:** the API has no encryption of its own, so never open its port to the
 internet. Put a reverse proxy with HTTPS in front of it (Caddy, nginx) or use a VPN or an SSH
 tunnel. For Caddy this is enough:
@@ -59,6 +61,7 @@ If only your tournament tool uses the API, let nobody else in, not even with a v
 api_allow = ["203.0.113.7", "2001:db8::/64"]
 ```
 
+This needs a server newer than 0.10.0; that one does not start with a line it does not know.
 Without this line everybody with a token may use it. A mistake in the list never opens the API:
 the server does not start with it, and one that is running goes on as before and says so in its
 log. As soon as there is a list, also programs on the same computer need to be on it

@@ -10,7 +10,11 @@ use voxden_remote::config_dir;
 use crate::{
     audio::{device_names, Direction},
     settings::{Settings, TalkMode},
+    soundpack,
 };
+
+/// The pack TeamSpeak 3 calls "Sounds deactivated".
+const NO_SOUNDS: &str = "nosounds";
 
 /// What a TeamSpeak 3 client knows that VoxDen can use.
 #[derive(Debug, Default, PartialEq)]
@@ -25,6 +29,8 @@ pub struct Ts3Settings {
     /// Volume of the sounds in dB.
     pub sounds_db: Option<f32>,
     pub sounds_off: bool,
+    /// The folder name of the sound pack.
+    pub sound_pack: Option<String>,
 }
 
 /// Where TeamSpeak 3 keeps its settings.
@@ -90,8 +96,21 @@ pub fn read(path: &Path) -> Result<Ts3Settings> {
         found.volume_db = db("VolumeModifier");
         found.sounds_db = db("VolumeFactorWaveDb");
     }
-    found.sounds_off = value("Notifications", "SoundPack").as_deref() == Some("nosounds");
+    found.sound_pack = value("Notifications", "SoundPack");
+    found.sounds_off = found.sound_pack.as_deref() == Some(NO_SOUNDS);
     Ok(found)
+}
+
+/// The sound pack that TeamSpeak 3 uses on this PC, or the one it comes with. `None` if there is
+/// no TeamSpeak 3 or if it plays no sounds.
+pub fn sound_pack() -> Option<PathBuf> {
+    let found = ts3_database().and_then(|path| read(&path).ok());
+    let found = found.unwrap_or_default();
+    if found.sounds_off {
+        return None;
+    }
+    let chosen = found.sound_pack.and_then(|name| soundpack::of_ts3(&name));
+    chosen.or_else(|| soundpack::of_ts3("default"))
 }
 
 /// From dB to the factor VoxDen's sliders use (0 to 200 %).
@@ -201,7 +220,12 @@ fn take_over() -> Result<String> {
     let mut settings = Settings::default();
     let inputs = device_names(Direction::Input);
     let outputs = device_names(Direction::Output);
-    let taken = apply(&found, &mut settings, &inputs, &outputs);
+    let mut taken = apply(&found, &mut settings, &inputs, &outputs);
+    if settings.decide_sound_pack(sound_pack) {
+        let pack = settings.sound_pack.as_deref();
+        let name = pack.and_then(|p| Some(soundpack::info(p).ok()?.name));
+        taken.push(format!("sound pack: {}", name.unwrap_or_default()));
+    }
     settings.save()?;
     let mut text = format!("Taken over from TeamSpeak 3 ({}):\n", path.display());
     for line in &taken {
@@ -269,6 +293,7 @@ mod tests {
                 volume_db: Some(-6.0),
                 sounds_db: Some(-17.0),
                 sounds_off: false,
+                sound_pack: Some("default_speech".into()),
             }
         );
     }

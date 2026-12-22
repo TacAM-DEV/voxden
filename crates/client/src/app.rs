@@ -39,6 +39,7 @@ use crate::{
     sounds::Sound,
     theme::{self, bold, palette},
     tray::Tray,
+    ts3,
     update::{self, State, Updater},
 };
 
@@ -184,6 +185,7 @@ impl App {
         if !settings.links_decided {
             settings.links_decided = scheme::set_up_if_installed();
         }
+        settings.decide_sound_pack(ts3::sound_pack);
         let shared = Shared::new(settings.clone());
         *shared.link.lock().unwrap() = link;
         shared.use_sound_pack(settings.sound_pack.clone(), ctx);
@@ -1759,6 +1761,12 @@ impl App {
         let colors = palette(ui);
         let text = "Sounds for connections, channel changes and muting";
         ui.checkbox(&mut self.settings.sounds, text);
+        let text = "Also when somebody connects or disconnects in another channel";
+        let sounds = self.settings.sounds;
+        ui.indent("elsewhere", |ui| {
+            let elsewhere = egui::Checkbox::new(&mut self.settings.sounds_elsewhere, text);
+            ui.add_enabled(sounds, elsewhere);
+        });
         let text = "Click when you or others start and stop talking";
         ui.checkbox(&mut self.settings.talk_clicks, text);
         let volume = &mut self.settings.sound_volume;

@@ -126,6 +126,19 @@ fn ts3_folders() -> Vec<PathBuf> {
     folders
 }
 
+/// The pack in the folder `name` of a TeamSpeak 3 on this PC.
+pub fn of_ts3(name: &str) -> Option<PathBuf> {
+    named_in(&ts3_folders(), name)
+}
+
+fn named_in(places: &[PathBuf], name: &str) -> Option<PathBuf> {
+    if name.is_empty() || name == ".." || name.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let mut packs = places.iter().filter_map(|p| info(&p.join(name)).ok());
+    packs.next().map(|pack| pack.folder)
+}
+
 /// Reads what the pack in `folder` is called. An error if there is nothing to play in it.
 pub fn info(folder: &Path) -> Result<Info> {
     let folder = &inner(folder);
@@ -163,6 +176,7 @@ pub fn load(folder: &Path) -> Result<Pack> {
 }
 
 fn load_for(folder: &Path, can_speak: impl Fn() -> bool) -> Result<Pack> {
+    ensure!(folder.is_dir(), "its folder is gone");
     let info = info(folder)?;
     let ts3 = info.for_ts3.then(|| read_ini(&info.folder.join(TS3)));
     let ts3 = ts3.flatten();
@@ -647,6 +661,29 @@ YOU_WERE_KICKED_FROM_SERVER = play("missing.wav")
         );
         assert!(pack.text(Sound::Disconnected).is_none());
         assert!(load_for(&folder, || false).is_err(), "nothing to hear");
+    }
+
+    #[test]
+    fn finds_the_pack_of_teamspeak() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = br#"CONNECTION_CONNECTED = play("hi.wav")"#;
+        let tone = wav(48_000, 1, 0.2, 0.5);
+        let files: &[(&str, &[u8])] = &[
+            ("b/default/settings.ini", ini),
+            ("b/default/hi.wav", &tone),
+            ("b/nosounds/settings.ini", b"name = Sounds deactivated"),
+        ];
+        write(dir.path(), files);
+        let places = ["a", "b"].map(|p| dir.path().join(p));
+        let found = |name| named_in(&places, name);
+        assert_eq!(found("default"), Some(dir.path().join("b/default")));
+        for none in ["nosounds", "missing", "", "..", "../b/default"] {
+            assert_eq!(found(none), None, "{none}");
+        }
+        // TeamSpeak was removed: an error, so the own tones play.
+        let pack = found("default").unwrap();
+        fs::remove_dir_all(dir.path().join("b")).unwrap();
+        assert!(load(&pack).is_err());
     }
 
     fn pack_file(path: &Path, files: &[(&str, &[u8])]) {

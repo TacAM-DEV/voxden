@@ -52,9 +52,13 @@ pub struct Settings {
     pub check_updates: bool,
     /// Tones for what happens on the server and for muting.
     pub sounds: bool,
+    /// Also for users who connect or disconnect in other channels: too much on a full server.
+    pub sounds_elsewhere: bool,
     pub sound_volume: f32,
     /// The folder of the sound pack, `None` = VoxDen's own tones.
     pub sound_pack: Option<PathBuf>,
+    /// Whether the pack of TeamSpeak 3 was looked for once, so it never replaces a choice.
+    pub sound_pack_decided: bool,
     /// Clicks when somebody starts and stops talking.
     pub talk_clicks: bool,
     /// Identity to volume, without those at 100 %.
@@ -97,8 +101,10 @@ impl Default for Settings {
             appearance: Appearance::System,
             check_updates: true,
             sounds: true,
+            sounds_elsewhere: false,
             sound_volume: 1.0,
             sound_pack: None,
+            sound_pack_decided: false,
             talk_clicks: false,
             volumes: BTreeMap::new(),
             user_volumes: BTreeMap::new(),
@@ -134,6 +140,16 @@ impl Settings {
         fs::write(&temp, serde_json::to_string_pretty(self)?)?;
         fs::rename(temp, path)?;
         Ok(())
+    }
+
+    /// Starts with the pack that TeamSpeak 3 plays, if `find` knows one. Only once, and not
+    /// over a pack the user chose. Returns whether it took one.
+    pub fn decide_sound_pack(&mut self, find: impl FnOnce() -> Option<PathBuf>) -> bool {
+        if std::mem::replace(&mut self.sound_pack_decided, true) || self.sound_pack.is_some() {
+            return false;
+        }
+        self.sound_pack = find();
+        self.sound_pack.is_some()
     }
 
     pub fn keys(&self, action: &Action) -> Option<&BTreeSet<u16>> {
@@ -236,6 +252,28 @@ mod tests {
         assert_eq!(settings.user_volume(&user("c", "Ben")), 1.5);
         settings.set_user_volume(&user("c", "Ben"), 1.0);
         assert_eq!(settings.user_volume(&user("c", "Ben")), 1.0);
+    }
+
+    #[test]
+    fn the_pack_of_teamspeak_is_taken_once() {
+        let ts3 = || Some(PathBuf::from("ts3"));
+        let mut settings = Settings::default();
+        assert!(settings.decide_sound_pack(ts3));
+        assert_eq!(settings.sound_pack, ts3());
+        // The user went back to the own tones.
+        settings.sound_pack = None;
+        assert!(!settings.decide_sound_pack(ts3));
+        assert_eq!(settings.sound_pack, None);
+
+        // Settings of 0.11.0 with a pack.
+        let mut settings: Settings = serde_json::from_str(r#"{"sound_pack":"mine"}"#).unwrap();
+        assert!(!settings.decide_sound_pack(ts3));
+        assert_eq!(settings.sound_pack, Some("mine".into()));
+
+        // Without TeamSpeak now, a later one changes nothing.
+        let mut settings = Settings::default();
+        assert!(!settings.decide_sound_pack(|| None));
+        assert!(!settings.decide_sound_pack(ts3));
     }
 
     #[test]

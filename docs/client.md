@@ -53,7 +53,8 @@ setup closes it first. Remove it under *Settings > Apps*; your settings and iden
 info*, then *Run anyway*. Without installer: `voxden-…-windows.exe` runs from any folder.
 
 **Take over TeamSpeak 3 settings** is on in the installer when TeamSpeak 3 is installed: your
-nickname, microphone, speakers, push to talk or voice activation, noise suppression and volumes.
+nickname, microphone, speakers, push to talk or voice activation, noise suppression, volumes and
+the sound pack.
 It only fills a VoxDen that has no settings yet and never changes TeamSpeak. Installed for
 everyone, VoxDen takes over the settings of each user at their own first start. Hotkeys, TeamSpeak bookmarks,
 identities and the level of the voice activation are not taken over. What it took is in
@@ -183,8 +184,13 @@ happened. ▶ plays each one, *own tone* marks what a pack lacks – there VoxDe
 
 <img src="images/sounds.png" alt="Settings, Sounds: the list of sound packs with those of TeamSpeak 3, buttons to add a file, to choose a folder and to open the own packs, and below every event with a button to play it" width="456">
 
+- **Who connects and disconnects:** you hear it for your own channel. *Also when somebody connects
+  or disconnects in another channel* adds the rest of the server; it is off, as it is too much on a
+  server with many users.
 - **Packs for TeamSpeak 3:** if TeamSpeak 3 is installed on the same PC, its packs are in the
-  list. Add others, for example from [myteamspeak.com](https://www.myteamspeak.com/addons), with
+  list, and VoxDen starts with the one TeamSpeak uses. It looks for it only once and never
+  replaces a pack you chose. The files stay with TeamSpeak: without it VoxDen plays its own tones.
+  Add others, for example from [myteamspeak.com](https://www.myteamspeak.com/addons), with
   *Add a file…*: it takes the `.ts3_soundpack` as it is.
 - **Packs that read aloud:** some packs for TeamSpeak have texts instead of sounds, such as
   "Ann joined your channel". VoxDen reads them with the voice chosen in Windows; on Linux install

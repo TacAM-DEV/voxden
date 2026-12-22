@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **The sounds of TeamSpeak 3 from the start:** if TeamSpeak 3 is installed on the same PC, VoxDen
+  uses the sound pack chosen there, once and only if you have not chosen a pack yet. If TeamSpeak is
+  removed later, VoxDen plays its own tones.
+- **Quieter on full servers:** users who connect or disconnect in other channels make no sound any
+  more. *Settings > Sounds* switches it on again; your own channel is heard as before.
+
 ## 0.11.0 – 2026-12-22
 
 Protocol 10. Works with servers and clients of 0.2 to 0.11. The links and the sound packs need the

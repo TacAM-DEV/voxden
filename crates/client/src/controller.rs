@@ -406,6 +406,9 @@ impl Shared {
             let settings = self.settings.lock().unwrap();
             let wanted = match sound {
                 Sound::TalkStart | Sound::TalkEnd => settings.talk_clicks,
+                Sound::UserConnected | Sound::UserDisconnected => {
+                    settings.sounds && settings.sounds_elsewhere
+                }
                 _ => settings.sounds,
             };
             (wanted, settings.sound_volume)

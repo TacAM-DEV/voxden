@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.12.0 – 2026-12-22
 
-Protocol 11. The reason of a mute needs the new server and the new client.
+Protocol 11. Works with servers and clients of 0.2 to 0.11. Only the reason of a mute needs the
+new server too; everything else needs just the new client.
 
 - **You see why you are muted:** if a program mutes you for everybody and gives a reason, such as
   "Match is live", a window like that of a poke shows it, and again when a timeout begins, when it

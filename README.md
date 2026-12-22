@@ -15,7 +15,7 @@
 
 <p align="center"><img src="docs/images/client.png" alt="The VoxDen client: channels and users on the left; on the right a user, her profile picture large below the lines about her; the messages in the channel below" width="820"></p>
 
-> **Early version (0.11.1):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
+> **Early version (0.12.0):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
 > Mumble clients cannot connect.
 
 ## Features
@@ -44,7 +44,8 @@
 **Chat**
 - Text messages to the channel, to single users or to the whole server; nothing is stored
 - Profile pictures, away with a reason, connection details such as ping and packet loss
-- Installer for Windows that takes over your TeamSpeak 3 settings
+- In English and German
+- Installer for Windows that takes over your settings, hotkeys and sounds from TeamSpeak
 - The client updates itself, after asking, with signed updates
 
 ## Quick start

@@ -330,15 +330,13 @@ impl App {
                     self.tray.quit(ui.ctx());
                 }
             });
-            ui.add_enabled_ui(online, |ui| {
-                ui.menu_button("Server", |ui| {
-                    self.admin.server_menu(ui, &self.shared, room);
-                    ui.separator();
-                    self.copy_link(ui, None);
-                });
-                ui.menu_button("Permissions", |ui| {
-                    self.admin.permissions_menu(ui, &self.shared, room)
-                });
+            bar_menu(ui, online, "Server", |ui| {
+                self.admin.server_menu(ui, &self.shared, room);
+                ui.separator();
+                self.copy_link(ui, None);
+            });
+            bar_menu(ui, online, "Permissions", |ui| {
+                self.admin.permissions_menu(ui, &self.shared, room)
             });
             ui.menu_button("Self", |ui| {
                 if ui.selectable_label(muted, "Mute microphone").clicked() {
@@ -2547,9 +2545,75 @@ fn device_choice(ui: &mut egui::Ui, label: &str, names: &[String], choice: &mut 
     });
 }
 
+/// A menu of the menu bar that can be greyed out. Not with `add_enabled_ui`: that is a bar of its
+/// own for egui, so the menus would not follow the mouse from one to the other.
+fn bar_menu(ui: &mut egui::Ui, enabled: bool, title: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    if enabled {
+        ui.menu_button(title, contents);
+        return;
+    }
+    let button = ui.add_enabled(false, egui::Button::new(title));
+    // It was open when the connection ended: do not open it again with the next one.
+    let bar = egui::menu::BarState::load(ui.ctx(), ui.id());
+    if bar.as_ref().is_some_and(|open| open.id == button.id) {
+        egui::menu::BarState::default().store(ui.ctx(), ui.id());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opens a menu with a click, then only moves the mouse over the others.
+    #[test]
+    fn menus_follow_the_mouse() {
+        let ctx = egui::Context::default();
+        let titles = ["Connection", "Server", "Self"];
+        let frame = |events: Vec<egui::Event>, online: bool| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let (mut open, mut places) = (None, Vec::new());
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::menu::bar(ui, |ui| {
+                        for title in titles {
+                            let left = ui.cursor().left();
+                            let enabled = online || title != "Server";
+                            bar_menu(ui, enabled, title, |ui| {
+                                ui.label("x");
+                                open = Some(title);
+                            });
+                            places.push(egui::pos2(left + 8.0, ui.max_rect().center().y));
+                        }
+                    });
+                });
+            });
+            (open, places)
+        };
+        let (_, places) = frame(Vec::new(), true);
+        let move_to = |i: usize| vec![egui::Event::PointerMoved(places[i])];
+        let press = |pressed| egui::Event::PointerButton {
+            pos: places[0],
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(move_to(0), true);
+        frame(vec![press(true)], true);
+        frame(vec![press(false)], true);
+        assert_eq!(frame(Vec::new(), true).0, Some("Connection"));
+        for i in [1, 2, 1, 0, 1] {
+            frame(move_to(i), true);
+            frame(Vec::new(), true);
+            assert_eq!(frame(Vec::new(), true).0, Some(titles[i]));
+        }
+        // Grey when the connection ends, and closed when it is back.
+        assert_eq!(frame(Vec::new(), false).0, None);
+        frame(vec![egui::Event::PointerGone], true);
+        assert_eq!(frame(Vec::new(), true).0, None);
+    }
 
     #[test]
     fn a_click_brings_its_own_keys() {

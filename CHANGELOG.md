@@ -14,6 +14,8 @@ The links and the sound packs need the new client, the changes of the API the ne
   or with eSpeak on Linux, with the names of the user, the channel and the server.
 - **Moved, kicked from the channel, and private, channel and server messages** can sound different, if
   the sound pack tells them apart. VoxDen's own tones stay the same.
+- **The menus follow the mouse everywhere:** with one menu open, *Server* and *Permissions* now open
+  as well when the mouse moves over them, and the others from there.
 - **The API is better protected:** whoever keeps sending wrong tokens is slowed down by address,
   while a valid token always gets through. With `api_allow` in `voxden-server.toml` only the
   addresses you name may use it. [How it works](docs/api.md#only-for-certain-addresses)

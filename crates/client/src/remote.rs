@@ -178,9 +178,16 @@ mod tests {
         }
     }
 
+    fn push_to_talk() -> Settings {
+        Settings {
+            talk_mode: TalkMode::PushToTalk,
+            ..Settings::default()
+        }
+    }
+
     #[test]
     fn controls_the_client() {
-        let shared = Shared::new(Settings::default());
+        let shared = Shared::new(push_to_talk());
         let endpoint = listen(shared.clone(), egui::Context::default()).unwrap();
 
         assert_eq!(Client::new(&endpoint, "wrong").state(), None);
@@ -229,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_quiet_stream_deck_stays_connected() {
-        let shared = Shared::new(Settings::default());
+        let shared = Shared::new(push_to_talk());
         let endpoint = listen(shared, egui::Context::default()).unwrap();
         let mut client = Client::new(&endpoint, &endpoint.token);
         assert_eq!(client.state(), Some(State::default()));

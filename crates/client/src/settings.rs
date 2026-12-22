@@ -90,7 +90,7 @@ impl Default for Settings {
             nick: String::new(),
             input_device: None,
             output_device: None,
-            talk_mode: TalkMode::PushToTalk,
+            talk_mode: TalkMode::VoiceActivation,
             hotkeys: vec![Hotkey {
                 action: Action::Talk,
                 keys: [DEFAULT_TALK_KEY].into(),
@@ -231,6 +231,18 @@ pub fn server_key(address: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_users_just_talk_and_others_keep_their_mode() {
+        assert_eq!(Settings::default().talk_mode, TalkMode::VoiceActivation);
+        let saved = Settings {
+            talk_mode: TalkMode::PushToTalk,
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        let loaded: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(loaded.talk_mode, TalkMode::PushToTalk);
+    }
 
     #[test]
     fn volumes_follow_the_identity() {

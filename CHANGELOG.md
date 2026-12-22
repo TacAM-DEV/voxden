@@ -15,6 +15,9 @@ client; that only programs can mute for everybody needs the new server.
   your own microphone, also when it lets you talk for a while and when that time is over. Talking
   while muted gives the same warning as with your own microphone off, the microphone button and
   *Hold to talk* are greyed out, and the tray icon no longer shows that you are talking.
+- **Just talk:** a new VoxDen starts with voice activation instead of push to talk. Whoever uses
+  VoxDen already keeps their mode, and the one of TeamSpeak 3 is still taken over. *Settings >
+  Voice* changes it.
 - **Muting others for everybody is only for programs now,** over the [API](docs/api.md). It is gone
   from the menu of a user, and the server refuses it from older clients. Admins can still lift a
   mute that a program left behind.

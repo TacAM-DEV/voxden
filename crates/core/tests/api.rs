@@ -337,6 +337,81 @@ async fn a_mute_can_come_first_and_end_by_itself() {
 }
 
 #[tokio::test]
+async fn a_locked_player_stays_in_the_team_channel() {
+    let server = start();
+    let mut admin = server.admin().await;
+    let cup = server.token(&mut admin, ADMIN).await;
+    let site = server.token(&mut admin, GUEST).await;
+    let identity = ClientIdentity::generate().unwrap();
+    let mut player = server.join_as("Player", identity.clone(), PROTOCOL).await;
+    let id = player.room.my_id;
+    let path = format!("/locks/{}", player.uid());
+    let lock = json!({ "channel": GAME });
+    assert_eq!(site.call("PUT", &path, lock.clone()).await.0, 403);
+    let nowhere = json!({ "channel": 99 });
+    assert_eq!(cup.call("PUT", &path, nowhere).await.0, 404);
+    let mut events = cup.events().await;
+    let (status, body) = cup.call("PUT", &path, lock.clone()).await;
+    assert_eq!((status, &body["channel"]), (200, &json!(GAME)));
+    let locks = events.until("locks_changed").await;
+    assert_eq!(locks["locks"][0]["nick"], json!("Player"));
+    player
+        .until("the lock", |r, _| r.server_locks.contains_key(&r.my_id))
+        .await;
+    assert_eq!(player.room.me().unwrap().channel, GAME, "moved there");
+
+    // No way out: not alone, not with the help of others.
+    player.session.join(LOBBY, None);
+    let refused = |_: &Room, m: &ServerMsg| matches!(m, ServerMsg::Notice { good: false, .. });
+    player.until("a refusal", refused).await;
+    for msg in [
+        ClientMsg::Move {
+            user: id,
+            channel: LOBBY,
+        },
+        ClientMsg::KickFromChannel {
+            user: id,
+            reason: String::new(),
+        },
+    ] {
+        admin.session.send(msg);
+        admin.until("a refusal", refused).await;
+    }
+    let to = json!({ "channel": LOBBY });
+    let there = format!("/users/{id}/move");
+    assert_eq!(cup.call("POST", &there, to.clone()).await.0, 409);
+    assert_eq!(
+        cup.get(&format!("/users/{id}")).await["channel"],
+        json!(GAME)
+    );
+
+    // Connecting again leads back, also with an older client.
+    for protocol in [PROTOCOL, 8] {
+        player.session.disconnect();
+        events.until("user_left").await;
+        player = server.join_as("Other", identity.clone(), protocol).await;
+        assert_eq!(player.room.me().unwrap().channel, GAME);
+        events.until("user_joined").await;
+    }
+
+    // Lifted, then for a while only, then together with the channel.
+    assert_eq!(cup.call("DELETE", &path, Value::Null).await.0, 204);
+    let there = format!("/users/{}/move", player.room.my_id);
+    assert_eq!(cup.call("POST", &there, to.clone()).await.0, 204);
+    let short = json!({ "channel": GAME, "seconds": 1 });
+    assert_eq!(cup.call("PUT", &path, short).await.0, 200);
+    assert_eq!(cup.call("POST", &there, to.clone()).await.0, 409);
+    tokio::time::sleep(Duration::from_millis(2300)).await;
+    assert_eq!(cup.call("POST", &there, to).await.0, 204);
+    assert_eq!(cup.call("PUT", &path, lock).await.0, 200);
+    let channel = format!("/channels/{GAME}");
+    assert_eq!(cup.call("DELETE", &channel, Value::Null).await.0, 204);
+    assert_eq!(cup.get("/locks").await, json!([]));
+    let user = cup.get(&format!("/users/{}", player.room.my_id)).await;
+    assert_eq!(user["channel"], json!(LOBBY));
+}
+
+#[tokio::test]
 async fn channels_and_users() {
     let server = start();
     let mut admin = server.admin().await;

@@ -600,6 +600,10 @@ fn describe(room: &Room, msg: &ServerMsg) -> Option<String> {
             Some(by) => format!("You were muted for everybody by \"{by}\""),
             None => "You are no longer muted for everybody".into(),
         }),
+        ServerMsg::ServerLock { id, by } if *id == room.my_id => Some(match by {
+            Some(by) => format!("You were locked in your channel by \"{by}\""),
+            None => "You can switch channels again".into(),
+        }),
         _ => None,
     }
 }

@@ -94,6 +94,7 @@ fn user_json(state: &State, user: &User) -> Value {
         "speakers_muted": user.deafened,
         "can_talk": user.can_talk,
         "server_muted": state.store().mutes.contains_key(&user.uid),
+        "locked": state.store().locks.contains_key(&user.uid),
         "away": state.away(user.id),
         "groups": user.groups,
         "channel_group": user.channel_group,
@@ -157,6 +158,22 @@ fn mutes_json(state: &State) -> Value {
     uids.filter_map(|uid| mute_json(state, uid)).collect()
 }
 
+fn lock_json(state: &State, uid: &Uid) -> Option<Value> {
+    let lock = state.store().locks.get(uid)?;
+    Some(json!({
+        "uid": uid,
+        "nick": lock.nick,
+        "channel": lock.channel,
+        "by": lock.by,
+        "until": (lock.until != 0).then_some(lock.until),
+    }))
+}
+
+fn locks_json(state: &State) -> Value {
+    let uids = state.store().locks.keys();
+    uids.filter_map(|uid| lock_json(state, uid)).collect()
+}
+
 /// What an event stream begins with, so that nothing is missed in between.
 fn snapshot(state: &State) -> ApiEvent {
     let data = json!({
@@ -164,12 +181,17 @@ fn snapshot(state: &State) -> ApiEvent {
         "groups": groups_json(state),
         "users": users_json(state),
         "mutes": mutes_json(state),
+        "locks": locks_json(state),
     });
     ApiEvent::new("snapshot", data)
 }
 
 pub fn mutes_changed(state: &State) -> ApiEvent {
     ApiEvent::new("mutes_changed", json!({ "mutes": mutes_json(state) }))
+}
+
+pub fn locks_changed(state: &State) -> ApiEvent {
+    ApiEvent::new("locks_changed", json!({ "locks": locks_json(state) }))
 }
 
 pub fn message(from: &User, channel: ChannelId, text: &str) -> ApiEvent {
@@ -625,6 +647,52 @@ fn set_release(api: &Api, me: UserId, uid: &Uid, time: Option<Duration>) -> Answ
     mute_answer(&state, uid)
 }
 
+async fn locks(Shared(api): Shared<Api>) -> Answer {
+    ok(locks_json(&api.hub.state()))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LockBody {
+    channel: ChannelId,
+    /// Missing = until it is lifted.
+    seconds: Option<u32>,
+}
+
+async fn lock(
+    Shared(api): Shared<Api>,
+    Extension(Actor(me)): Extension<Actor>,
+    Path(uid): Path<Uid>,
+    body: Bytes,
+) -> Answer {
+    check_uid(&uid)?;
+    let LockBody { channel, seconds } = read(&body)?;
+    if seconds == Some(0) {
+        return Err(Problem::bad(
+            "seconds: leave it out to lock until it is lifted",
+        ));
+    }
+    let mut state = api.hub.state();
+    if state.channel(channel).is_err() {
+        return Err(Problem::not_found("channel"));
+    }
+    state.lock(me, &uid, channel, seconds.unwrap_or(0))?;
+    state.sync();
+    ok(lock_json(&state, &uid).ok_or_else(|| Problem::not_found("lock"))?)
+}
+
+async fn unlock(
+    Shared(api): Shared<Api>,
+    Extension(Actor(me)): Extension<Actor>,
+    Path(uid): Path<Uid>,
+) -> Answer {
+    check_uid(&uid)?;
+    let mut state = api.hub.state();
+    state.unlock(me, &uid)?;
+    state.sync();
+    done()
+}
+
 async fn events(
     Shared(api): Shared<Api>,
     Extension(Actor(me)): Extension<Actor>,
@@ -686,6 +754,8 @@ fn router(hub: Arc<Hub>) -> Router {
         .route("/mutes", get(mutes))
         .route("/mutes/{uid}", put(mute).delete(unmute))
         .route("/mutes/{uid}/release", put(release).delete(end_release))
+        .route("/locks", get(locks))
+        .route("/locks/{uid}", put(lock).delete(unlock))
         .route("/events", get(events))
         .fallback(|| async { Problem::not_found("address, see docs/api.md") })
         .method_not_allowed_fallback(|| async {

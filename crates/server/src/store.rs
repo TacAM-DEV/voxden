@@ -26,7 +26,8 @@ use crate::{
 pub const DB_FILE: &str = "voxden.db";
 const LOCK_FILE: &str = "voxden.lock";
 /// 2: the same tables, but with rights for messages and pokes. 3: profile pictures.
-/// 4: icons for groups. 5: tokens for the API and users muted for everybody.
+/// 4: icons for groups. 5: tokens for the API, users muted for
+/// everybody and users locked in a channel.
 const SCHEMA_VERSION: i64 = 5;
 const SCHEMA: &str = "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
@@ -86,6 +87,10 @@ CREATE TABLE mutes (
     uid TEXT PRIMARY KEY, nick TEXT NOT NULL, by TEXT NOT NULL, reason TEXT NOT NULL,
     until INTEGER NOT NULL
 ) STRICT;
+CREATE TABLE locks (
+    uid TEXT PRIMARY KEY, channel INTEGER NOT NULL, nick TEXT NOT NULL, by TEXT NOT NULL,
+    until INTEGER NOT NULL
+) STRICT;
 ";
 /// Real identities are hexadecimal, so nobody can connect as one of these.
 const API_UID: &str = "api:";
@@ -131,6 +136,22 @@ impl Mute {
     }
 }
 
+/// Somebody who cannot leave a channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lock {
+    pub channel: ChannelId,
+    pub nick: String,
+    pub by: String,
+    /// 0 = until somebody lifts it.
+    pub until: u64,
+}
+
+impl Lock {
+    pub fn is_over(&self) -> bool {
+        self.until != 0 && self.until <= now()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TokenRow {
     pub id: u32,
@@ -161,6 +182,7 @@ pub struct Data {
     pub icons: BTreeSet<u32>,
     pub tokens: Vec<TokenRow>,
     pub mutes: BTreeMap<Uid, Mute>,
+    pub locks: BTreeMap<Uid, Lock>,
 }
 
 impl Data {
@@ -277,8 +299,10 @@ impl Store {
             "DELETE FROM bans WHERE until != 0 AND until <= ?1",
             [now() as i64],
         )?;
-        let sql = "DELETE FROM mutes WHERE until != 0 AND until <= ?1";
-        db.execute(sql, [now() as i64])?;
+        for table in ["mutes", "locks"] {
+            let sql = format!("DELETE FROM {table} WHERE until != 0 AND until <= ?1");
+            db.execute(&sql, [now() as i64])?;
+        }
         let mut store = Self {
             db,
             data: Data::default(),
@@ -623,6 +647,19 @@ fn load(db: &Connection) -> Result<Data> {
         })?
         .collect::<Result<_, _>>()?;
 
+    data.locks = db
+        .prepare("SELECT uid, channel, nick, by, until FROM locks")?
+        .query_map([], |r| {
+            let lock = Lock {
+                channel: r.get(1)?,
+                nick: r.get(2)?,
+                by: r.get(3)?,
+                until: r.get::<_, i64>(4)? as u64,
+            };
+            Ok((r.get(0)?, lock))
+        })?
+        .collect::<Result<_, _>>()?;
+
     let mut query =
         db.prepare("SELECT id, uid, ip, nick, reason, by, until FROM bans ORDER BY id")?;
     data.bans = query
@@ -881,6 +918,7 @@ pub fn delete_channel(tx: &Transaction, id: ChannelId) -> Result<()> {
     }
     tx.execute("DELETE FROM channels WHERE id = ?1", [id])?;
     tx.execute("DELETE FROM members WHERE channel = ?1", [id])?;
+    tx.execute("DELETE FROM locks WHERE channel = ?1", [id])?;
     let sql = "DELETE FROM rights WHERE (layer = 1 AND a = ?1) OR (layer = 3 AND b = ?1)";
     tx.execute(sql, [id])?;
     Ok(())
@@ -960,6 +998,18 @@ pub fn set_mute(tx: &Transaction, uid: &str, mute: Option<&Mute>) -> Result<()> 
             params![uid, m.nick, m.by, m.reason, m.until as i64],
         )?,
         None => tx.execute("DELETE FROM mutes WHERE uid = ?1", [uid])?,
+    };
+    Ok(())
+}
+
+pub fn set_lock(tx: &Transaction, uid: &str, lock: Option<&Lock>) -> Result<()> {
+    match lock {
+        Some(l) => tx.execute(
+            "INSERT OR REPLACE INTO locks (uid, channel, nick, by, until)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![uid, l.channel, l.nick, l.by, l.until as i64],
+        )?,
+        None => tx.execute("DELETE FROM locks WHERE uid = ?1", [uid])?,
     };
     Ok(())
 }
@@ -1355,7 +1405,8 @@ mod tests {
         assert!(store.use_key(&key, "ben", "Ben").unwrap().is_some());
     }
 
-    const NO_API: &str = "DROP TABLE api_tokens; DROP TABLE mutes; DELETE FROM rights
+    const NO_API: &str =
+        "DROP TABLE api_tokens; DROP TABLE mutes; DROP TABLE locks; DELETE FROM rights
         WHERE name LIKE '%mute_power' OR name LIKE '%_api_%';";
     const NO_ICONS: &str = "DROP TABLE icons; DELETE FROM rights
         WHERE name LIKE '%icon%' OR name LIKE '%group_sort_id' OR name LIKE '%show_name_in_tree';";

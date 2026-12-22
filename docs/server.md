@@ -50,7 +50,7 @@ The server keeps everything in its data folder:
 | File | Holds |
 | --- | --- |
 | `voxden-server.toml` | name, address, password, user limits and the API; restart the server after a change |
-| `voxden.db` | channels, groups, rights, bans, mutes, API tokens (hashes) and profile pictures; changed in the client |
+| `voxden.db` | channels, groups, rights, bans, mutes, locks, API tokens (hashes) and profile pictures; changed in the client |
 | `cert.der`, `key.der` | the server's identity; `key.der` is secret |
 
 Keep `cert.der` and `key.der`: with new ones every client warns that the server has changed.

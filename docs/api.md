@@ -5,6 +5,7 @@
 - [Switch it on](#switch-it-on)
 - [Make a token](#make-a-token)
 - [Coaches in tournaments: heard only during a timeout](#coaches-in-tournaments-heard-only-during-a-timeout)
+- [Keep teams in their channels](#keep-teams-in-their-channels)
 - [Requests](#requests)
 - [Events](#events)
 - [Security](#security)
@@ -92,6 +93,30 @@ curl -X DELETE "$API/mutes/$COACH" -H "$AUTH"
 - To find out which user is which player, let them write a code from your website into the channel
   and read it from the events: a `message` has the `uid` of its sender.
 
+## Keep teams in their channels
+
+Lock every player in the channel of their team when the match begins:
+
+```sh
+# Moves the player there, if they are somewhere else, and keeps them there.
+curl -X PUT "$API/locks/$PLAYER" -H "$AUTH" -d '{"channel": 12}'
+
+# Match over.
+curl -X DELETE "$API/locks/$PLAYER" -H "$AUTH"
+```
+
+- A locked player cannot switch channels, and nobody can move or kick them into another one until
+  the lock is lifted. To change their channel, send another `PUT`.
+- The lock belongs to the identity: whoever connects again is back in the team channel at once.
+  It can be set before the player is connected.
+- With `seconds` the lock ends by itself, so that nobody stays locked if your program crashes.
+  Without it, it lasts until it is lifted or the channel is deleted.
+- **It keeps players in, not others out.** Give the team channels a password, so that nobody
+  without a lock gets in; locked players do not need it.
+- Locked players can still write messages to and poke users in other channels.
+- It needs the same right as moving users. In the client: right-click a user, *Lock in this
+  channel*.
+
 ## Requests
 
 Every request needs the header `Authorization: Bearer <token>`. Bodies and answers are JSON.
@@ -112,6 +137,9 @@ Every request needs the header `Authorization: Bearer <token>`. Bodies and answe
 | `DELETE /mutes/{uid}` | | lifts the mute |
 | `PUT /mutes/{uid}/release` | `seconds`, 1 to 3600 | lets a muted user talk for this long from now |
 | `DELETE /mutes/{uid}/release` | | ends it early |
+| `GET /locks` | | who is locked in which channel |
+| `PUT /locks/{uid}` | `channel`, `seconds` (without: until it is lifted) | moves a user into the channel and keeps them there |
+| `DELETE /locks/{uid}` | | lifts the lock |
 | `GET /events` | | what happens, see below |
 
 `id` is the number of a connection and changes with every connection; `uid` is the identity and
@@ -124,7 +152,7 @@ A user looks like this:
 {
   "id": 7, "uid": "5f0c…", "nick": "Coach", "channel": 12,
   "microphone_muted": false, "speakers_muted": false,
-  "can_talk": false, "server_muted": true, "away": null,
+  "can_talk": false, "server_muted": true, "locked": true, "away": null,
   "groups": [4], "channel_group": null, "connected_seconds": 312
 }
 ```
@@ -139,7 +167,7 @@ also while they are released. `groups` is empty for those who are only in the de
 | 401 | no token, a wrong or a revoked one |
 | 403 | the group of the token may not do that |
 | 404 | there is no such channel, user or mute |
-| 409 | not possible right now, for example a full channel |
+| 409 | not possible right now, for example a full channel or a locked user |
 | 429 | too many requests: 20 per second, 100 at once |
 
 Errors say why: `{"error": "…"}`.
@@ -156,11 +184,11 @@ curl -N "$API/events" -H "$AUTH"
 
 | Event | Data |
 | --- | --- |
-| `snapshot` | `channels`, `groups`, `users`, `mutes`: how things are now. Always first, and again if the program was too slow to follow |
+| `snapshot` | `channels`, `groups`, `users`, `mutes`, `locks`: how things are now. Always first, and again if the program was too slow to follow |
 | `user_joined`, `user_changed` | `user` |
 | `user_moved` | `user`, `by`, `kicked` (the reason, if it was a kick) |
 | `user_left` | `user`, `why` (`left`, `kicked`, `banned`), `by`, `reason` |
-| `channels_changed`, `groups_changed`, `mutes_changed` | the whole new list |
+| `channels_changed`, `groups_changed`, `mutes_changed`, `locks_changed` | the whole new list |
 | `message` | `channel`, `from` (`id`, `uid`, `nick`), `text`, `at` (seconds since 1970) |
 
 **Messages** are those written in channels, and only with the right

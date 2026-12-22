@@ -334,6 +334,9 @@ pub enum ClientMsg {
     /// Nobody hears this person any more, also after they connect again, until it is lifted.
     MuteUser(UserId),
     UnmuteUser(UserId),
+    /// Keeps this person in the channel they are in, also after they connect again.
+    LockUser(UserId),
+    UnlockUser(UserId),
     GetApiTokens,
     /// The server answers with the token and the new list.
     CreateApiToken {
@@ -358,6 +361,8 @@ impl ClientMsg {
             Self::GetIcon(_) | Self::AddIcon(_) | Self::DeleteIcon(_) => 8,
             Self::MuteUser(_)
             | Self::UnmuteUser(_)
+            | Self::LockUser(_)
+            | Self::UnlockUser(_)
             | Self::GetApiTokens
             | Self::CreateApiToken { .. }
             | Self::DeleteApiToken(_) => 9,
@@ -484,6 +489,11 @@ pub enum ServerMsg {
         id: UserId,
         by: Option<String>,
     },
+    /// Who locked this user in their channel, `None` = nobody any more.
+    ServerLock {
+        id: UserId,
+        by: Option<String>,
+    },
     /// Whether programs can read what is written in channels, so that users know it.
     ApiReadsChat(bool),
     ApiTokens {
@@ -512,6 +522,7 @@ impl ServerMsg {
             Self::Members(_) | Self::MemberKey { .. } => 5,
             Self::GroupLooks(_) | Self::Icons(_) | Self::Icon { .. } => 8,
             Self::ServerMute { .. }
+            | Self::ServerLock { .. }
             | Self::ApiReadsChat(_)
             | Self::ApiTokens { .. }
             | Self::NewApiToken { .. } => 9,

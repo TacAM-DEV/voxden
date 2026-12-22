@@ -596,6 +596,14 @@ impl Admin {
         if item(may_remove, "Remove the profile picture") {
             shared.send(ClientMsg::DeleteAvatar(user.id));
         }
+        let may_lock = !me && room.has_api() && room.can("i_client_move_power");
+        let is_locked = room.server_locks.contains_key(&user.id);
+        if item(may_lock && !is_locked, "Lock in this channel") {
+            shared.send(ClientMsg::LockUser(user.id));
+        }
+        if item(may_lock && is_locked, "Lift the lock") {
+            shared.send(ClientMsg::UnlockUser(user.id));
+        }
         let may_mute = !me && room.has_api() && room.can("i_client_mute_power");
         let is_muted = room.server_mutes.contains_key(&user.id);
         if item(may_mute && !is_muted, "Mute for everybody") {

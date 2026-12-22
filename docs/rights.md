@@ -69,6 +69,8 @@ newer.
   somebody lifts it, also after they connect again. It needs `i_client_mute_power`, at least as
   high as the `i_client_needed_mute_power` of that user; new and updated servers give it to
   *Admin*. Programs can do it too, and let a muted user talk for a set time: [API](api.md).
+- **Lock in a channel:** right-click a user. They cannot leave the channel, and connecting again
+  leads back into it, until somebody lifts the lock. It needs the power to move that user.
 - **Programs:** `b_api_token_manage` is for making and revoking API tokens. With
   `b_api_channel_textmessage_read` the tokens of a group can read messages in channels. These
   rights and the two for muting are VoxDen's own, TeamSpeak 3 does not have them.

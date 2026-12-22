@@ -707,8 +707,9 @@ impl Ts3 {
                 "members",
                 "rights",
                 "keys",
-                // They belong to groups that are gone.
+                // They belong to groups and channels that are gone.
                 "api_tokens",
+                "locks",
             ] {
                 tx.execute(&format!("DELETE FROM {table}"), [])?;
             }

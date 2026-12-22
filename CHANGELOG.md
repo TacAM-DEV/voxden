@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Protocol 9. Works with servers and clients of 0.2 to 0.9. The API and muting for everybody need
+Protocol 9. Works with servers and clients of 0.2 to 0.9. The API, muting for everybody and locks need
 the new server; making tokens and muting by hand also need the new client.
 
 - **API to control the server from outside** (#16): tournament tools, bots and websites read
@@ -13,6 +13,8 @@ the new server; making tokens and muting by hand also need the new client.
 - **Mute a user for everybody:** in the menu of a user and over the API. The server drops their
   voice, also after they connect again, until it is lifted. Over the API a muted user can be
   released for a set time, for example a coach during a timeout; the server ends it by itself.
+- **Lock a user in a channel:** in the menu of a user and over the API, for example to keep two
+  teams in their channels during a match. Connecting again leads back into the channel.
 
 ## 0.9.1 – 2026-12-21
 

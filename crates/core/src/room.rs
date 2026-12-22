@@ -31,6 +31,8 @@ pub struct Room {
     pub icons: Vec<u32>,
     /// Who is muted for everybody, and by whom.
     pub server_mutes: HashMap<UserId, String>,
+    /// Who is locked in their channel, and by whom.
+    pub server_locks: HashMap<UserId, String>,
     /// Whether programs can read what is written in channels.
     pub api_reads_chat: bool,
 }
@@ -189,11 +191,18 @@ impl Room {
                 self.about.remove(&id);
                 self.avatars.remove(&id);
                 self.server_mutes.remove(&id);
+                self.server_locks.remove(&id);
             }
             ServerMsg::ServerMute { id, by } => {
                 match by {
                     Some(by) => self.server_mutes.insert(id, by),
                     None => self.server_mutes.remove(&id),
+                };
+            }
+            ServerMsg::ServerLock { id, by } => {
+                match by {
+                    Some(by) => self.server_locks.insert(id, by),
+                    None => self.server_locks.remove(&id),
                 };
             }
             ServerMsg::ApiReadsChat(reads) => self.api_reads_chat = reads,

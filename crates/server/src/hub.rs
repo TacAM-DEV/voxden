@@ -23,7 +23,7 @@ use voxden_proto::{
 use crate::{
     api::{self, ApiEvent},
     rights::{On, PersonId},
-    store::{self, is_password, now, KeyFor, Mute, NewChannel, Store},
+    store::{self, is_password, now, KeyFor, Lock, Mute, NewChannel, Store},
     Config, RateLimit,
 };
 
@@ -35,6 +35,7 @@ const MAX_REASON_CHARS: usize = 200;
 const MAX_ABOUT_CHARS: usize = 32;
 const MAX_TOKENS: usize = 50;
 const MAX_MUTES: usize = 1000;
+const MAX_LOCKS: usize = 1000;
 /// Events a program may be behind before it gets a new snapshot instead.
 const EVENT_QUEUE: usize = 1024;
 
@@ -206,6 +207,7 @@ pub struct State {
     looks: Vec<GroupLook>,
     icons: Vec<u32>,
     mutes: BTreeMap<Uid, Mute>,
+    locks: BTreeMap<Uid, Lock>,
     api_reads_chat: bool,
     /// Muted people who may talk until then. Not stored: after a restart they are muted.
     released: HashMap<Uid, Instant>,
@@ -377,22 +379,102 @@ impl State {
         Ok(())
     }
 
+    fn may_lock(&self, id: UserId, uid: &Uid) -> Answer {
+        let person = self.store.person(uid);
+        let needed = self
+            .store
+            .rules
+            .of(person, None, "i_client_needed_move_power");
+        beats(self.right(id, None, "i_client_move_power"), needed)
+    }
+
+    /// The channel this person cannot leave.
+    fn locked_in(&self, uid: &Uid) -> Option<ChannelId> {
+        let lock = self.store.locks.get(uid);
+        lock.filter(|l| !l.is_over()).map(|l| l.channel)
+    }
+
+    /// Nobody gets a locked person out by another way than lifting the lock.
+    fn may_leave(&self, user: UserId, to: ChannelId) -> Answer {
+        match self.locked_in(&self.user(user)?.uid) {
+            Some(channel) if channel != to => Err(LOCKED.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Brings somebody into a channel and keeps them there. By identity, so that connecting
+    /// again leads back into it and it can be done in advance. Needs what moving them needs.
+    /// `seconds` 0 = until it is lifted.
+    pub fn lock(&mut self, id: UserId, uid: &Uid, channel: ChannelId, seconds: u32) -> Answer {
+        self.may_lock(id, uid)?;
+        let target = self.channel(channel)?.clone();
+        let outside = self.users().filter(|u| u.uid == *uid);
+        let outside = outside.filter(|u| u.channel != channel);
+        let outside: Vec<UserId> = outside.map(|u| u.id).collect();
+        let online = self.users().find(|u| u.uid == *uid).map(|u| &u.nick);
+        if online.is_none() || !outside.is_empty() {
+            self.may_enter(id, &target)?;
+        }
+        let old = self.store.locks.get(uid);
+        if old.is_none() && self.store.locks.len() >= MAX_LOCKS {
+            return Err("there are too many locked users".into());
+        }
+        let known = self.store.person(uid).map(|p| &self.store.people[&p].nick);
+        let nick = online.or(known).or(old.map(|l| &l.nick));
+        let lock = Lock {
+            channel,
+            nick: nick.cloned().unwrap_or_default(),
+            by: self.actor(id)?.nick.clone(),
+            until: match seconds {
+                0 => 0,
+                s => now() + u64::from(s),
+            },
+        };
+        if old != Some(&lock) {
+            self.store
+                .change(|tx| store::set_lock(tx, uid, Some(&lock)))?;
+            info!(by = %lock.by, nick = %lock.nick, %uid, channel = %target.name, "locked");
+        }
+        for user in outside {
+            self.relocate(user, channel, Some(lock.by.clone()), None);
+        }
+        Ok(())
+    }
+
+    pub fn unlock(&mut self, id: UserId, uid: &Uid) -> Answer {
+        self.may_lock(id, uid)?;
+        self.store.change(|tx| store::set_lock(tx, uid, None))?;
+        info!(by = %self.actor(id)?.nick, %uid, "no longer locked");
+        Ok(())
+    }
+
+    fn server_lock(&self, user: &User) -> ServerMsg {
+        let by = self.locks.get(&user.uid).map(|l| l.by.clone());
+        ServerMsg::ServerLock { id: user.id, by }
+    }
+
     /// Ends what was only for a while. Voice does not wait for this.
     fn tick(&mut self) {
         let now = Instant::now();
         let before = self.released.len();
         self.released.retain(|_, until| *until > now);
         let mut changed = self.released.len() != before;
-        let over = self.store.mutes.iter().filter(|(_, m)| m.is_over());
-        let over: Vec<Uid> = over.map(|(uid, _)| uid.clone()).collect();
-        if !over.is_empty() {
-            let mut over = over.iter();
-            let result = self
-                .store
-                .change(|tx| over.try_for_each(|uid| store::set_mute(tx, uid, None)));
+        let mutes = self.store.mutes.iter().filter(|(_, m)| m.is_over());
+        let mutes: Vec<Uid> = mutes.map(|(uid, _)| uid.clone()).collect();
+        let locks = self.store.locks.iter().filter(|(_, l)| l.is_over());
+        let locks: Vec<Uid> = locks.map(|(uid, _)| uid.clone()).collect();
+        if !mutes.is_empty() || !locks.is_empty() {
+            let result = self.store.change(|tx| {
+                mutes
+                    .iter()
+                    .try_for_each(|uid| store::set_mute(tx, uid, None))?;
+                locks
+                    .iter()
+                    .try_for_each(|uid| store::set_lock(tx, uid, None))
+            });
             match result {
                 Ok(()) => changed = true,
-                Err(e) => error!("cannot end a mute: {e:#}"),
+                Err(e) => error!("cannot end a mute or a lock: {e:#}"),
             }
         }
         if changed {
@@ -660,6 +742,15 @@ impl State {
                 }
             }
             self.tell_api(|| Some(api::mutes_changed(self)));
+        }
+        if self.locks != self.store.locks {
+            let old = std::mem::replace(&mut self.locks, self.store.locks.clone());
+            for user in self.users() {
+                if old.get(&user.uid) != self.locks.get(&user.uid) {
+                    self.broadcast(self.server_lock(user));
+                }
+            }
+            self.tell_api(|| Some(api::locks_changed(self)));
         }
         let ids: Vec<UserId> = self.clients.keys().copied().collect();
         for id in ids {
@@ -937,6 +1028,10 @@ impl State {
         self.check_spec(&mut spec)?;
         if self.store.channels.len() >= MAX_CHANNELS {
             return Err("there are too many channels".into());
+        }
+        if spec.temporary && self.locked_in(&self.actor(id)?.uid).is_some() {
+            // Whoever creates one gets into it.
+            return Err(LOCKED_YOURSELF.into());
         }
         let at = (spec.parent != 0).then_some(spec.parent);
         let password = spec.password.as_deref().unwrap_or_default().to_string();
@@ -1479,6 +1574,8 @@ impl State {
                     return Ok(());
                 }
                 let target = self.channel(channel)?.clone();
+                self.may_leave(id, channel)
+                    .map_err(|_| Refusal::from(LOCKED_YOURSELF))?;
                 self.may_enter(id, &target)?;
                 let ignores = self.right(id, Some(channel), "b_channel_join_ignore_password") != 0;
                 if target.has_password && !password_ok && !ignores {
@@ -1630,6 +1727,17 @@ impl State {
                 let uid = self.user(user)?.uid.clone();
                 self.unmute(id, &uid)?;
             }
+            ClientMsg::LockUser(user) => {
+                if user == id {
+                    return Err("that is you".into());
+                }
+                let user = self.user(user)?.clone();
+                self.lock(id, &user.uid, user.channel, 0)?;
+            }
+            ClientMsg::UnlockUser(user) => {
+                let uid = self.user(user)?.uid.clone();
+                self.unlock(id, &uid)?;
+            }
             ClientMsg::GetApiTokens => {
                 self.has(id, None, "b_api_token_manage")?;
                 self.clients[&id].send(self.api_tokens());
@@ -1675,6 +1783,7 @@ impl State {
                 if self.user(user)?.channel == start {
                     return Err("this user is in the first channel already".into());
                 }
+                self.may_leave(user, start)?;
                 let by = Some(self.actor(id)?.nick.clone());
                 let reason = clean_line(&reason, MAX_REASON_CHARS);
                 self.relocate(user, start, by, Some(reason));
@@ -1719,6 +1828,7 @@ impl State {
                     "i_client_move_power",
                     "i_client_needed_move_power",
                 )?;
+                self.may_leave(user, channel)?;
                 // Nobody can be brought to a place the mover could not go to.
                 self.may_enter(id, &target)?;
                 let by = Some(self.actor(id)?.nick.clone());
@@ -1879,6 +1989,8 @@ impl State {
     }
 }
 
+const LOCKED: &str = "this user is locked in their channel, lift the lock first";
+const LOCKED_YOURSELF: &str = "you are locked in your channel";
 const TOO_FAST: &str = "that was too much at once, wait a moment";
 const DEFAULT_IS_OPEN: &str = "new users start in this channel, so it must be permanent and open";
 
@@ -1924,6 +2036,7 @@ impl Hub {
                 looks: store.looks(),
                 icons: store.icons.iter().copied().collect(),
                 mutes: store.mutes.clone(),
+                locks: store.locks.clone(),
                 api_reads_chat: false,
                 released: HashMap::new(),
                 api,
@@ -2005,7 +2118,8 @@ impl Hub {
             id,
             uid: uid.clone(),
             nick,
-            channel: state.store.default_channel,
+            // Full or not: they belong there.
+            channel: state.locked_in(uid).unwrap_or(state.store.default_channel),
             muted: false,
             deafened: false,
             can_talk: true,
@@ -2016,6 +2130,9 @@ impl Hub {
         let muted = state.mutes.contains_key(uid);
         if muted {
             state.broadcast(state.server_mute(&user));
+        }
+        if state.locks.contains_key(uid) {
+            state.broadcast(state.server_lock(&user));
         }
         if protocol < 3 {
             state.broadcast(ServerMsg::CannotChat(id));
@@ -2074,6 +2191,9 @@ impl Hub {
         for (other, c) in &state.clients {
             if state.mutes.contains_key(&c.user.uid) {
                 client.send(state.server_mute(&c.user));
+            }
+            if state.locks.contains_key(&c.user.uid) {
+                client.send(state.server_lock(&c.user));
             }
             if let Some(text) = &c.away {
                 let (id, text) = (*other, Some(text.clone()));

@@ -714,6 +714,9 @@ impl App {
         if user.deafened {
             marks.push(Icon::Speaker);
         }
+        if room.server_locks.contains_key(&user.id) {
+            marks.push(Icon::Lock);
+        }
         let away = room.away.get(&user.id);
         if away.is_some() {
             marks.push(Icon::Away);
@@ -951,6 +954,9 @@ impl App {
                     ("Away", away.to_string()),
                     ("Identity", short_uid(&user.uid)),
                 ]);
+                if let Some(by) = room.server_locks.get(&id) {
+                    list.push(("Locked", format!("in this channel by {by}")));
+                }
                 facts(ui, &list);
                 if room.cannot_chat.contains(&id) {
                     ui.label(RichText::new(OLD_CLIENT).color(palette(ui).dim));

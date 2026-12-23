@@ -29,6 +29,10 @@ pub struct Room {
     pub looks: HashMap<GroupId, GroupLook>,
     /// The icon files the server keeps.
     pub icons: Vec<u32>,
+    /// The hash of the server's picture, if it has one.
+    pub banner: Option<String>,
+    /// The page behind that picture, can be empty.
+    pub banner_link: String,
     /// Who is muted for everybody, and by whom.
     pub server_mutes: HashMap<UserId, String>,
     /// Why I am muted for everybody, empty if nobody said it.
@@ -73,6 +77,11 @@ impl Room {
     /// Whether tokens for programs can end by themselves.
     pub fn has_token_ends(&self) -> bool {
         self.protocol >= 10
+    }
+
+    /// Whether the server can have a picture.
+    pub fn has_banner(&self) -> bool {
+        self.protocol >= 12
     }
 
     pub fn me(&self) -> Option<&User> {
@@ -265,6 +274,10 @@ impl Room {
                 self.looks = looks.into_iter().map(|l| (l.id, l)).collect();
             }
             ServerMsg::Icons(icons) => self.icons = icons,
+            ServerMsg::HasBanner { hash, link } => {
+                self.banner = hash;
+                self.banner_link = link;
+            }
             ServerMsg::MyRights(rights) => self.my_rights = rights,
             // Answers for the window, not part of the room.
             ServerMsg::Rejected(_)
@@ -281,6 +294,7 @@ impl Room {
             | ServerMsg::Members(_)
             | ServerMsg::MemberKey { .. }
             | ServerMsg::Icon { .. }
+            | ServerMsg::Banner { .. }
             | ServerMsg::ApiTokens { .. }
             | ServerMsg::NewApiToken { .. }
             | ServerMsg::ApiTokenEnds(_)

@@ -211,6 +211,10 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("b_icon_manage", "Add and remove icons for groups"),
     ("i_max_icon_filesize", "Largest icon in bytes"),
     (
+        "b_virtualserver_modify_hostbanner",
+        "Change the picture of the server",
+    ),
+    (
         "b_virtualserver_servergroup_permission_list",
         "See the rights of server groups",
     ),

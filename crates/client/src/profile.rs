@@ -66,15 +66,48 @@ fn prepare(data: &[u8]) -> Result<Vec<u8>> {
         }
         on_grey(&mut small);
     }
-    let small = DynamicImage::from(small).to_rgb8();
-    for quality in [90, 75, 60, 40, 20] {
-        let mut jpeg = Vec::new();
-        small.write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, quality))?;
-        if jpeg.len() <= MAX_AVATAR_BYTES {
+    let small = as_jpeg(small)?;
+    small.context(tr("this picture cannot be made small enough"))
+}
+
+/// The whole picture as a small file, for the server. Nothing else of the original is in it.
+pub fn prepare_wide(data: &[u8]) -> Result<Vec<u8>> {
+    const WIDTH: f32 = 960.0;
+    const HEIGHT: f32 = 320.0;
+    let image = open(data, 16_000).context(tr("this picture cannot be read"))?;
+    let (width, height) = (image.width() as f32, image.height() as f32);
+    ensure!(width > 0.0 && height > 0.0, tr("this picture is empty"));
+    let largest = (WIDTH / width).min(HEIGHT / height).min(1.0);
+    for part in [1.0, 0.7, 0.5, 0.3] {
+        let side = |length: f32| ((length * largest * part).round() as u32).max(1);
+        let mut small = image
+            .resize_exact(side(width), side(height), FilterType::Lanczos3)
+            .to_rgba8();
+        // Logos stay sharp as PNG, and transparent.
+        let mut png = Vec::new();
+        small.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)?;
+        if png.len() <= MAX_AVATAR_BYTES {
+            return Ok(png);
+        }
+        on_grey(&mut small);
+        if let Some(jpeg) = as_jpeg(small)? {
             return Ok(jpeg);
         }
     }
     anyhow::bail!(tr("this picture cannot be made small enough"))
+}
+
+/// As good as it fits into a message, `None` if it does not.
+fn as_jpeg(image: RgbaImage) -> Result<Option<Vec<u8>>> {
+    let small = DynamicImage::from(image).to_rgb8();
+    for quality in [90, 75, 60, 40, 20] {
+        let mut jpeg = Vec::new();
+        small.write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, quality))?;
+        if jpeg.len() <= MAX_AVATAR_BYTES {
+            return Ok(Some(jpeg));
+        }
+    }
+    Ok(None)
 }
 
 /// JPEG knows no transparency. This grey goes with the light and the dark theme.
@@ -105,18 +138,54 @@ pub fn is_picture(path: &Path) -> bool {
 }
 
 /// Asks the user for a picture. Blocks, so it needs its own thread. `None` = cancelled.
-fn choose_file() -> Result<Option<PathBuf>> {
-    crate::files::open(tr("Profile picture"), (tr("Pictures"), &ENDINGS))
+pub fn choose_file(title: &str) -> Result<Option<PathBuf>> {
+    crate::files::open(title, (tr("Pictures"), &ENDINGS))
 }
 
 #[derive(Default)]
-enum Choice {
+pub enum Choice {
     #[default]
     None,
     /// A file is being chosen or read.
     Busy,
     Ready(Vec<u8>, TextureHandle),
     Failed(String),
+}
+
+/// Lets the user choose anew.
+pub fn forget(choice: &Mutex<Choice>) {
+    let mut choice = choice.lock().unwrap();
+    // A dialog for files may still be open, so do not offer a second one.
+    if !matches!(*choice, Choice::Busy) {
+        *choice = Choice::None;
+    }
+}
+
+/// Choosing and shrinking a photo take a while, so not in the window's thread.
+pub fn read(
+    choice: &Arc<Mutex<Choice>>,
+    ctx: &egui::Context,
+    name: &'static str,
+    file: impl FnOnce() -> Result<Option<PathBuf>> + Send + 'static,
+    prepare: fn(&[u8]) -> Result<Vec<u8>>,
+) {
+    *choice.lock().unwrap() = Choice::Busy;
+    let (choice, ctx) = (choice.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        let read = || -> Result<Choice> {
+            let Some(path) = file()? else {
+                return Ok(Choice::None);
+            };
+            let size = std::fs::metadata(&path)?.len();
+            ensure!(size <= MAX_FILE, tr("this file is too large"));
+            let data = prepare(&std::fs::read(&path)?)?;
+            let texture = load(&ctx, name, &data)?;
+            Ok(Choice::Ready(data, texture))
+        };
+        let new = read().unwrap_or_else(|e| Choice::Failed(format!("{e:#}")));
+        *choice.lock().unwrap() = new;
+        ctx.request_repaint();
+    });
 }
 
 /// Numbers of one user, asked for while somebody looks at them.
@@ -136,6 +205,8 @@ pub struct Inbox {
     pictures: Vec<(String, Vec<u8>)>,
     /// Icons of groups: number and file.
     pub icons: Vec<(u32, Vec<u8>)>,
+    /// The picture of the server: hash and file.
+    pub banner: Option<(String, Vec<u8>)>,
     stats: HashMap<UserId, Watched>,
     /// Kept also while nobody looks, until the connection ends.
     history: HashMap<UserId, History>,
@@ -146,6 +217,7 @@ impl Inbox {
         match msg {
             ServerMsg::Avatar { hash, data } => self.pictures.push((hash, data)),
             ServerMsg::Icon { id, data } => self.icons.push((id, data)),
+            ServerMsg::Banner { hash, data } => self.banner = Some((hash, data)),
             ServerMsg::LostPackets {
                 id,
                 from_user,
@@ -254,11 +326,7 @@ impl Profiles {
 
     pub fn open_mine(&mut self) {
         self.show_mine = true;
-        let mut choice = self.choice.lock().unwrap();
-        // A dialog for files may still be open, so do not offer a second one.
-        if !matches!(*choice, Choice::Busy) {
-            *choice = Choice::None;
-        }
+        forget(&self.choice);
     }
 
     pub fn open_details(&mut self, id: UserId) {
@@ -276,32 +344,13 @@ impl Profiles {
         if matches!(*self.choice.lock().unwrap(), Choice::Busy) {
             return;
         }
-        self.read(ctx, move || Ok(Some(path)));
-    }
-
-    /// Choosing and shrinking a photo take a while, so not in the window's thread.
-    fn read(
-        &self,
-        ctx: &egui::Context,
-        file: impl FnOnce() -> Result<Option<PathBuf>> + Send + 'static,
-    ) {
-        *self.choice.lock().unwrap() = Choice::Busy;
-        let (choice, ctx) = (self.choice.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let read = || -> Result<Choice> {
-                let Some(path) = file()? else {
-                    return Ok(Choice::None);
-                };
-                let size = std::fs::metadata(&path)?.len();
-                ensure!(size <= MAX_FILE, tr("this file is too large"));
-                let data = prepare(&std::fs::read(&path)?)?;
-                let texture = load(&ctx, "new picture", &data)?;
-                Ok(Choice::Ready(data, texture))
-            };
-            let new = read().unwrap_or_else(|e| Choice::Failed(format!("{e:#}")));
-            *choice.lock().unwrap() = new;
-            ctx.request_repaint();
-        });
+        read(
+            &self.choice,
+            ctx,
+            "new picture",
+            move || Ok(Some(path)),
+            prepare,
+        );
     }
 
     /// Shows what is open. Called once per frame while connected.
@@ -367,7 +416,8 @@ impl Profiles {
                 });
             });
         if choose {
-            self.read(ctx, choose_file);
+            let file = || choose_file(tr("Profile picture"));
+            read(&self.choice, ctx, "new picture", file, prepare);
         }
         if done || !open {
             self.show_mine = false;
@@ -497,7 +547,7 @@ fn about(room: &Room, id: UserId) -> String {
     }
 }
 
-fn window<'a>(title: &'a str, ctx: &egui::Context) -> egui::Window<'a> {
+pub fn window<'a>(title: &'a str, ctx: &egui::Context) -> egui::Window<'a> {
     egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
@@ -600,6 +650,26 @@ mod tests {
         assert_eq!(small.dimensions(), (100, 100));
         let Rgba([r, _, b, a]) = *small.get_pixel(50, 50);
         assert!(r.abs_diff(200) < 4 && b < 4 && a.abs_diff(100) < 2);
+    }
+
+    #[test]
+    fn the_picture_of_the_server_keeps_its_shape() {
+        for (image, format, ratio) in [
+            (noise(1920, 480, false), ImageFormat::Jpeg, 4.0),
+            (noise(600, 1200, true), ImageFormat::Png, 0.5),
+        ] {
+            let small = prepare_wide(&file(&image, format)).unwrap();
+            assert!(is_avatar(&small), "{} bytes", small.len());
+            let [width, height] = decode(&small).unwrap().size;
+            assert!(width <= 960 && height <= 320);
+            assert!((width as f32 / height as f32 - ratio).abs() < 0.05);
+        }
+        let logo = RgbaImage::from_pixel(400, 100, Rgba([200, 0, 0, 100]));
+        let small = prepare_wide(&file(&logo, ImageFormat::Png)).unwrap();
+        let small = open(&small, 960).unwrap().to_rgba8();
+        assert_eq!(small.dimensions(), (400, 100), "not made larger");
+        assert_eq!(small.get_pixel(5, 5).0[3], 100, "still transparent");
+        assert!(prepare_wide(b"not a picture").is_err());
     }
 
     #[test]

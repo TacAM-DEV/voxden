@@ -5,6 +5,7 @@ mod admin;
 mod app;
 mod audio;
 mod badges;
+mod banner;
 mod chat;
 mod controller;
 mod drag;

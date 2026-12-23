@@ -7,6 +7,7 @@
 - [Links to a server or channel](#links-to-a-server-or-channel)
 - [Messages, pokes and away](#messages-pokes-and-away)
 - [Icons of groups](#icons-of-groups)
+- [The picture of the server](#the-picture-of-the-server)
 - [Profile pictures and connection details](#profile-pictures-and-connection-details)
 - [Sounds](#sounds)
 - [Hotkeys](#hotkeys)
@@ -165,6 +166,18 @@ put their name before or after the nickname, such as *[Admin] Alex*. Admins set 
 group in *Permissions*, see [rights](rights.md).
 
 <img src="images/group-icons.png" alt="Alex in the list with the red shield of the group Admin at the end of his row, and the shield with the group name below his name on the right" width="820">
+
+## The picture of the server
+
+As in TeamSpeak 3, a server can show a picture at the top right, whatever is selected. Admins
+choose it with *Server > Server picture…*, and a page that opens when somebody clicks it, if they
+like. The client makes the picture small enough, at most 960 × 320 pixels; wide ones fit best.
+
+<img src="images/server-picture.png" alt="The picture of the server Night Owls at the top right, above the details of the server" width="820">
+
+In TeamSpeak every client loads this picture from a web address, which tells the owner of that
+address who is on the server. In VoxDen the server keeps it and sends it to everybody itself, so
+it is the same for all until an admin changes it. Needs a server and a client of VoxDen 0.13.
 
 ## Profile pictures and connection details
 

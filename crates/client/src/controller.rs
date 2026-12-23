@@ -239,6 +239,7 @@ impl Shared {
             ServerMsg::Avatar { .. }
             | ServerMsg::Stats(..)
             | ServerMsg::LostPackets { .. }
+            | ServerMsg::Banner { .. }
             | ServerMsg::Icon { .. } => {
                 self.inbox.lock().unwrap().receive(msg);
                 return;

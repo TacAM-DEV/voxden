@@ -28,7 +28,8 @@ const LOCK_FILE: &str = "voxden.lock";
 /// 2: the same tables, but with rights for messages and pokes. 3: profile pictures.
 /// 4: icons for groups. 5: tokens for the API, users muted for
 /// everybody and users locked in a channel. 6: tokens can end by themselves.
-const SCHEMA_VERSION: i64 = 6;
+/// 7: the picture of the server.
+const SCHEMA_VERSION: i64 = 7;
 const SCHEMA: &str = "
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
 CREATE TABLE channels (
@@ -95,6 +96,13 @@ CREATE TABLE locks (
 const TOKENS_END: &str = "
 -- 0: until somebody revokes it.
 ALTER TABLE api_tokens ADD COLUMN until INTEGER NOT NULL DEFAULT 0;
+";
+const BANNER: &str = "
+-- At most one row.
+CREATE TABLE banner (
+    id INTEGER PRIMARY KEY CHECK (id = 1), hash TEXT NOT NULL, data BLOB NOT NULL,
+    link TEXT NOT NULL
+) STRICT;
 ";
 /// Real identities are hexadecimal, so nobody can connect as one of these.
 const API_UID: &str = "api:";
@@ -192,6 +200,8 @@ pub struct Data {
     pub avatars: HashMap<Uid, String>,
     /// The icons for groups; the files stay in the file.
     pub icons: BTreeSet<u32>,
+    /// The hash of the server's picture and the page behind it.
+    pub banner: Option<(String, String)>,
     pub tokens: Vec<TokenRow>,
     pub mutes: BTreeMap<Uid, Mute>,
     pub locks: BTreeMap<Uid, Lock>,
@@ -277,6 +287,7 @@ impl Store {
             tx.execute_batch(ICONS)?;
             tx.execute_batch(API)?;
             tx.execute_batch(TOKENS_END)?;
+            tx.execute_batch(BANNER)?;
             let admins = fill(&tx, channels)?;
             first_key = Some(new_key(&tx, KeyFor::Group(admins))?);
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -307,7 +318,11 @@ impl Store {
                 add_rights(&tx, &rights::OWN, own_rights)?;
                 tx.execute_batch(API)?;
             }
-            tx.execute_batch(TOKENS_END)?;
+            if version <= 5 {
+                tx.execute_batch(TOKENS_END)?;
+            }
+            add_rights(&tx, BANNER_RIGHTS, banner_rights)?;
+            tx.execute_batch(BANNER)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -377,14 +392,41 @@ impl Store {
                     return Ok(false);
                 }
             }
-            let hash = digest::digest(&digest::SHA256, data);
-            let hash: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
             tx.execute(
                 "INSERT OR REPLACE INTO avatars (uid, hash, data, changed) VALUES (?1, ?2, ?3, ?4)",
-                params![uid, hash, data, now() as i64],
+                params![uid, hash_of(data), data, now() as i64],
             )?;
             Ok(true)
         })
+    }
+
+    /// The picture of the server, `None` keeps the one there is. Returns `false` if there is
+    /// none to keep.
+    pub fn set_banner(&mut self, picture: Option<&[u8]>, link: &str) -> Result<bool> {
+        self.change(|tx| {
+            let rows = match picture {
+                Some(data) => tx.execute(
+                    "INSERT OR REPLACE INTO banner (id, hash, data, link) VALUES (1, ?1, ?2, ?3)",
+                    params![hash_of(data), data, link],
+                )?,
+                None => tx.execute("UPDATE banner SET link = ?1", [link])?,
+            };
+            Ok(rows > 0)
+        })
+    }
+
+    pub fn delete_banner(&mut self) -> Result<()> {
+        self.change(|tx| {
+            tx.execute("DELETE FROM banner", [])?;
+            Ok(())
+        })
+    }
+
+    /// Hash and file of the server's picture.
+    pub fn banner_file(&self) -> Result<Option<(String, Vec<u8>)>> {
+        let sql = "SELECT hash, data FROM banner";
+        let row = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?));
+        Ok(self.db.query_row(sql, [], row).optional()?)
     }
 
     /// Keeps an icon file. Returns its number, `None` if there is no room for it.
@@ -608,6 +650,12 @@ fn load(db: &Connection) -> Result<Data> {
         .prepare("SELECT id FROM icons")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
+
+    data.banner = db
+        .query_row("SELECT hash, link FROM banner", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
 
     data.avatars = db
         .prepare("SELECT uid, hash FROM avatars")?
@@ -1152,6 +1200,16 @@ fn icon_rights(power: i32) -> Vec<(&'static str, i32)> {
     }
 }
 
+const BANNER_RIGHTS: &[&str] = &["b_virtualserver_modify_hostbanner"];
+
+/// The admins change the picture of the server.
+fn banner_rights(power: i32) -> Vec<(&'static str, i32)> {
+    match power > 0 {
+        true => vec![(BANNER_RIGHTS[0], 1)],
+        false => vec![],
+    }
+}
+
 /// The admins mute users for everybody and manage the API.
 fn own_rights(power: i32) -> Vec<(&'static str, i32)> {
     match power > 0 {
@@ -1163,6 +1221,11 @@ fn own_rights(power: i32) -> Vec<(&'static str, i32)> {
         ],
         false => vec![],
     }
+}
+
+fn hash_of(data: &[u8]) -> String {
+    let hash = digest::digest(&digest::SHA256, data);
+    hash.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// For servers from before VoxDen had these rights. `defaults` says what a group gets that
@@ -1431,8 +1494,10 @@ mod tests {
     }
 
     const NO_API: &str =
-        "DROP TABLE api_tokens; DROP TABLE mutes; DROP TABLE locks; DELETE FROM rights
-        WHERE name LIKE '%mute_power' OR name LIKE '%_api_%';";
+        "DROP TABLE api_tokens; DROP TABLE mutes; DROP TABLE locks; DROP TABLE banner;
+        DELETE FROM rights WHERE name LIKE '%mute_power' OR name LIKE '%_api_%'
+        OR name LIKE '%hostbanner';";
+    const NO_BANNER: &str = "DROP TABLE banner; DELETE FROM rights WHERE name LIKE '%hostbanner';";
     const NO_ICONS: &str = "DROP TABLE icons; DELETE FROM rights
         WHERE name LIKE '%icon%' OR name LIKE '%group_sort_id' OR name LIKE '%show_name_in_tree';";
     const NO_PROFILES: &str = "DROP TABLE avatars; DROP TABLE icons; DELETE FROM rights
@@ -1473,11 +1538,39 @@ mod tests {
             .unwrap();
         drop(store);
         let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
-        db.execute_batch("ALTER TABLE api_tokens DROP COLUMN until; PRAGMA user_version = 5;")
-            .unwrap();
+        db.execute_batch(&format!(
+            "{NO_BANNER} ALTER TABLE api_tokens DROP COLUMN until; PRAGMA user_version = 5;"
+        ))
+        .unwrap();
         drop(db);
         let store = Store::open(dir.path(), &channels()).unwrap();
         assert_eq!(store.token(&token).unwrap().until, 0);
+    }
+
+    #[test]
+    fn a_file_from_0_12_gets_a_picture_of_the_server() {
+        let new = Store::in_memory(&channels()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path(), &channels()).unwrap());
+        let db = Connection::open(dir.path().join(DB_FILE)).unwrap();
+        db.execute_batch(&format!("{NO_BANNER} PRAGMA user_version = 6;"))
+            .unwrap();
+        drop(db);
+        let mut store = Store::open(dir.path(), &channels()).unwrap();
+        assert_eq!(store.rules.values, new.rules.values, "like a new server");
+        assert_eq!(store.banner, None);
+
+        assert!(!store.set_banner(None, "https://a").unwrap(), "no picture");
+        assert!(store.set_banner(Some(b"a"), "").unwrap());
+        assert!(store.set_banner(Some(b"b"), "https://a").unwrap());
+        assert!(store.set_banner(None, "https://b").unwrap());
+        drop(store);
+        let mut store = Store::open(dir.path(), &channels()).unwrap();
+        let (hash, data) = store.banner_file().unwrap().unwrap();
+        assert_eq!(data, b"b");
+        assert_eq!(store.banner, Some((hash, "https://b".into())));
+        store.delete_banner().unwrap();
+        assert_eq!((store.banner_file().unwrap(), &store.banner), (None, &None));
     }
 
     #[test]

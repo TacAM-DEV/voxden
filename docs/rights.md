@@ -55,6 +55,8 @@ newer.
 
 - **Profile pictures and connection details:** everybody may have a picture and see the
   details; admins also remove pictures of others and see IP addresses.
+- **Picture of the server:** `b_virtualserver_modify_hostbanner`, as in TeamSpeak 3. New and
+  updated servers give it to *Admin*.
 - **Icons and names of groups:** as in TeamSpeak 3 these are rights of the group:
   `i_icon_id` (the icon next to the names of its members), `i_group_sort_id` (lower comes
   first) and `i_group_show_name_in_tree` (1: the group name before the nickname, 2: after it).

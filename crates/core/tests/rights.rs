@@ -1040,6 +1040,50 @@ async fn icons_and_looks_of_groups() {
     ann.until("the icon gone", |r, _| r.icons.is_empty()).await;
 }
 
+#[tokio::test]
+async fn the_picture_of_the_server() {
+    let server = start("");
+    let mut admin = server.admin().await;
+    let mut ann = server.join("Ann").await;
+    let set = |picture: Option<&[u8]>, link: &str| ClientMsg::SetBanner {
+        picture: picture.map(Into::into),
+        link: link.into(),
+    };
+    let first = icon(1);
+    ann.send(set(Some(&first), ""));
+    assert!(ann.refused().await.contains("right"));
+    ann.send(ClientMsg::DeleteBanner);
+    assert!(ann.refused().await.contains("right"));
+    admin.send(set(None, "https://example.org"));
+    assert!(admin.refused().await.contains("no picture yet"));
+    admin.send(set(Some(b"<svg>"), ""));
+    assert!(admin.refused().await.contains("not a picture"));
+    admin.send(set(Some(&first), "file:///etc/passwd"));
+    assert!(admin.refused().await.contains("https://"));
+
+    admin.send(set(Some(&first), ""));
+    ann.until("the picture", |r, _| r.banner.is_some()).await;
+    admin.send(set(None, "https://example.org"));
+    ann.until("the link", |r, _| r.banner_link == "https://example.org")
+        .await;
+    ann.send(ClientMsg::GetBanner);
+    let file = ann.until("the file", |_, m| matches!(m, ServerMsg::Banner { .. }));
+    let ServerMsg::Banner { hash, data } = file.await else {
+        unreachable!()
+    };
+    assert_eq!((Some(hash), data), (ann.room.banner.clone(), first));
+
+    // Who comes later gets it too.
+    let mut ben = server.join("Ben").await;
+    ben.until("the picture", |r, _| r.banner == ann.room.banner)
+        .await;
+    admin.send(ClientMsg::DeleteBanner);
+    ann.until("no picture", |r, _| {
+        r.banner.is_none() && r.banner_link.is_empty()
+    })
+    .await;
+}
+
 async fn members_of(admin: &mut Person) -> Vec<voxden_proto::Member> {
     admin.send(ClientMsg::GetMembers);
     let answer = admin.until("the members", |_, m| matches!(m, ServerMsg::Members(_)));

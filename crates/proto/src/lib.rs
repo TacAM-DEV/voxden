@@ -15,7 +15,7 @@ pub const APP_NAME: &str = "VoxDen";
 ///
 /// Messages of a released protocol never change; `tests/old_protocols.rs` watches over that.
 /// New messages go to the end of `ClientMsg` and `ServerMsg` and raise this number.
-pub const PROTOCOL: u8 = 11;
+pub const PROTOCOL: u8 = 12;
 /// The oldest one it still speaks, at least that of the version before, so that servers and
 /// clients can be updated one after the other.
 pub const OLDEST_PROTOCOL: u8 = 2;
@@ -34,6 +34,8 @@ pub const MAX_CHAT_CHARS: usize = 1024;
 pub const MAX_AWAY_CHARS: usize = 80;
 /// A profile picture as a file. It has to fit into `MAX_CLIENT_MSG`.
 pub const MAX_AVATAR_BYTES: usize = 48 * 1024;
+/// The address behind the picture of the server.
+pub const MAX_LINK_CHARS: usize = 500;
 /// What a server accepts from a client, even from one that has not logged in.
 pub const MAX_CLIENT_MSG: usize = 64 * 1024;
 /// What a client accepts from its server: all channels with their descriptions.
@@ -358,6 +360,15 @@ pub enum ClientMsg {
         group: GroupId,
         until: u64,
     },
+    // Since protocol 12.
+    /// The picture of the server, see [`is_avatar`], `None` keeps the one it has. `link` is the
+    /// page behind it, can be empty.
+    SetBanner {
+        picture: Option<Vec<u8>>,
+        link: String,
+    },
+    DeleteBanner,
+    GetBanner,
 }
 
 impl ClientMsg {
@@ -381,6 +392,7 @@ impl ClientMsg {
             | Self::CreateApiToken { .. }
             | Self::DeleteApiToken(_) => 9,
             Self::CreateApiTokenUntil { .. } => 10,
+            Self::SetBanner { .. } | Self::DeleteBanner | Self::GetBanner => 12,
             _ => 2,
         }
     }
@@ -534,6 +546,16 @@ pub enum ServerMsg {
     // Since protocol 11.
     /// Comes just before [`Self::ServerMute`] and only to the muted user: why, can be empty.
     MuteReason(String),
+    // Since protocol 12.
+    /// The hash of the server's picture, `None` if it has none, and the page behind it.
+    HasBanner {
+        hash: Option<String>,
+        link: String,
+    },
+    Banner {
+        hash: String,
+        data: Vec<u8>,
+    },
 }
 
 impl ServerMsg {
@@ -558,6 +580,7 @@ impl ServerMsg {
             | Self::LostPackets { .. } => 9,
             Self::ApiTokenEnds(_) => 10,
             Self::MuteReason(_) => 11,
+            Self::HasBanner { .. } | Self::Banner { .. } => 12,
             _ => 2,
         }
     }
@@ -718,6 +741,14 @@ pub fn clean_chat(raw: &str, max_chars: usize) -> String {
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
     clean_line(&text, max_chars)
+}
+
+/// Whether this is the address of a web page. Others could start programs.
+pub fn is_web_link(link: &str) -> bool {
+    ["http://", "https://"].iter().any(|scheme| {
+        let start = link.get(..scheme.len());
+        start.is_some_and(|s| s.eq_ignore_ascii_case(scheme)) && link.len() > scheme.len()
+    })
 }
 
 /// Whether the file looks like a picture that clients show. Nothing is decoded.

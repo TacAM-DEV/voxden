@@ -127,6 +127,7 @@ old one has not been used.
 | Rights for profile pictures, connection details and IP addresses | Same, they work at once |
 | Icons of groups | Same, with [`--icons`](#icons-of-groups); the icons TeamSpeak has built in show pictures of VoxDen |
 | Files, offline messages, complaints | No |
+| Picture of the server (host banner) | No, but the report tells its address: save it and add it with *Server > Server picture…* |
 | Profile pictures (avatars) | No, everybody sets theirs again |
 
 Rights for things that VoxDen does not have are stored all the same. They start to work

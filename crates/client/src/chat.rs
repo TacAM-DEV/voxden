@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 
 use eframe::egui::{self, Align, Key, Layout, RichText, TextEdit, Ui, Vec2};
 use voxden_core::room::Room;
-use voxden_proto::{ChatTo, ClientMsg, ServerMsg, Uid, UserId, MAX_CHAT_CHARS};
+use voxden_proto::{is_web_link, ChatTo, ClientMsg, ServerMsg, Uid, UserId, MAX_CHAT_CHARS};
 
 use crate::{
     controller::Shared,
@@ -485,7 +485,7 @@ fn parts(text: &str) -> Vec<(&str, bool)> {
         let word = word.trim_end();
         let skipped = word.len() - word.trim_start_matches(['(', '<', '"', '\'']).len();
         let link = word[skipped..].trim_end_matches(|c| ".,;:!?)>\"'".contains(c));
-        if is_web(link) || crate::link::is_link(link) {
+        if is_web_link(link) || crate::link::is_link(link) {
             let start = start + skipped;
             if plain < start {
                 parts.push((&text[plain..start], false));
@@ -500,16 +500,9 @@ fn parts(text: &str) -> Vec<(&str, bool)> {
     parts
 }
 
-fn is_web(link: &str) -> bool {
-    ["http://", "https://"].iter().any(|scheme| {
-        let start = link.get(..scheme.len());
-        start.is_some_and(|s| s.eq_ignore_ascii_case(scheme)) && link.len() > scheme.len()
-    })
-}
-
-/// In the browser. Only for addresses that `is_web` accepts: others could start programs.
+/// In the browser. Only for addresses that `is_web_link` accepts: others could start programs.
 pub fn open_link(link: &str) {
-    if !is_web(link) {
+    if !is_web_link(link) {
         return;
     }
     #[cfg(windows)]

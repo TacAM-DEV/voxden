@@ -149,6 +149,8 @@ pub struct Ts3 {
     /// The ID that names the folder in which a TeamSpeak client keeps the server's icons.
     uid: String,
     icons: Option<Icons>,
+    /// Where TeamSpeak clients load the picture of the server from.
+    banner: String,
 }
 
 /// The icon files that were found, those of the groups first.
@@ -286,6 +288,7 @@ pub fn read(file: &Path, server: Option<i64>) -> Result<Ts3> {
         value.and_then(|v| v.trim().parse().ok()).unwrap_or(0)
     };
     ts3.uid = (properties.get("virtualserver_unique_identifier").cloned()).unwrap_or_default();
+    ts3.banner = (properties.get("virtualserver_hostbanner_gfx_url").cloned()).unwrap_or_default();
     ts3.max_users = property("maxclients");
     ts3.has_password = property("flag_password") != 0;
     ts3.password_salt = (properties.get("virtualserver_keypair").cloned()).unwrap_or_default();
@@ -797,6 +800,13 @@ impl Ts3 {
             );
         }
         notes.extend(self.icon_note());
+        if !self.banner.is_empty() {
+            notes.push(format!(
+                "The picture of the server is at {} Save it and add it in VoxDen under Server > \
+                 Server picture.",
+                clean_line(&self.banner, MAX_DESCRIPTION_CHARS)
+            ));
+        }
         if !notes.is_empty() {
             line("\nPlease note:".into());
             for note in notes {
@@ -1112,6 +1122,7 @@ mod tests {
                 (1, 'virtualserver_flag_password', '1'),
                 (1, 'virtualserver_keypair', 'test key pair'),
                 (1, 'virtualserver_unique_identifier', 'server uid'),
+                (1, 'virtualserver_hostbanner_gfx_url', 'https://example.org/a.png'),
                 (1, 'virtualserver_default_server_group', '8'),
                 (1, 'virtualserver_default_channel_group', '8'),
                 (1, 'virtualserver_default_channel_admin_group', '5');
@@ -1344,6 +1355,7 @@ mod tests {
             "address pattern cannot be taken over: 2",
             "\"Server Admin\" takes that place",
             "voxden-server.toml",
+            "is at https://example.org/a.png Save it",
             "b_client_use_channel_commander",
         ] {
             assert!(

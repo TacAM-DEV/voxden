@@ -13,11 +13,11 @@ use quinn::{Connection, VarInt};
 use tokio::sync::{broadcast, mpsc};
 use tracing::{error, info, warn};
 use voxden_proto::{
-    clean_chat, clean_line, clean_nick, is_avatar, is_icon, rights, ApiToken, Ban, Channel,
-    ChannelId, ChannelSpec, ChatTo, ClientMsg, Group, GroupId, GroupKind, GroupLook, LeftWhy, Lost,
-    Member, RejectReason, RightsOf, ServerMsg, Stats, Traffic, Uid, User, UserId, Value,
-    VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS,
-    MAX_DESCRIPTION_CHARS, MAX_TOPIC_CHARS, NOT_MEASURED,
+    clean_chat, clean_line, clean_nick, is_avatar, is_icon, is_web_link, rights, ApiToken, Ban,
+    Channel, ChannelId, ChannelSpec, ChatTo, ClientMsg, Group, GroupId, GroupKind, GroupLook,
+    LeftWhy, Lost, Member, RejectReason, RightsOf, ServerMsg, Stats, Traffic, Uid, User, UserId,
+    Value, VoicePacket, CLOSE_REMOVED, MAX_AWAY_CHARS, MAX_CHANNEL_NAME_CHARS, MAX_CHAT_CHARS,
+    MAX_DESCRIPTION_CHARS, MAX_LINK_CHARS, MAX_TOPIC_CHARS, NOT_MEASURED,
 };
 
 use crate::{
@@ -206,6 +206,8 @@ pub struct State {
     groups: Vec<Group>,
     looks: Vec<GroupLook>,
     icons: Vec<u32>,
+    /// Hash and link.
+    banner: Option<(String, String)>,
     mutes: BTreeMap<Uid, Mute>,
     locks: BTreeMap<Uid, Lock>,
     api_reads_chat: bool,
@@ -753,6 +755,12 @@ impl State {
         Ok(())
     }
 
+    fn has_banner(&self) -> ServerMsg {
+        let (hash, link) = self.banner.clone().unzip();
+        let link = link.unwrap_or_default();
+        ServerMsg::HasBanner { hash, link }
+    }
+
     /// Tells everybody what is different since the last time. Called after every change.
     pub fn sync(&mut self) {
         self.drop_empty_channels();
@@ -783,6 +791,10 @@ impl State {
         if self.icons != icons {
             self.icons = icons;
             self.broadcast(ServerMsg::Icons(self.icons.clone()));
+        }
+        if self.banner != self.store.banner {
+            self.banner = self.store.banner.clone();
+            self.broadcast(self.has_banner());
         }
         let reads = self.does_api_read_chat();
         if self.api_reads_chat != reads {
@@ -1745,6 +1757,37 @@ impl State {
                 }
                 return Err(Refusal::Done);
             }
+            ClientMsg::SetBanner { picture, link } => {
+                self.has(id, None, "b_virtualserver_modify_hostbanner")?;
+                let link = clean_chat(&link, MAX_LINK_CHARS);
+                if !link.is_empty() && !is_web_link(&link) {
+                    return Err("the address has to begin with https:// or http://".into());
+                }
+                if let Some(data) = &picture {
+                    if !is_avatar(data) {
+                        return Err("this is not a picture the server takes".into());
+                    }
+                    let client = self.clients.get_mut(&id).ok_or(Refusal::Done)?;
+                    if !client.avatar_limit.allow() {
+                        return Err(TOO_FAST.into());
+                    }
+                }
+                if !self.store.set_banner(picture.as_deref(), &link)? {
+                    return Err("the server has no picture yet".into());
+                }
+                info!(by = %self.user(id)?.nick, "picture of the server changed");
+            }
+            ClientMsg::DeleteBanner => {
+                self.has(id, None, "b_virtualserver_modify_hostbanner")?;
+                self.store.delete_banner()?;
+                info!(by = %self.user(id)?.nick, "picture of the server removed");
+            }
+            ClientMsg::GetBanner => {
+                if let Some((hash, data)) = self.store.banner_file()? {
+                    self.clients[&id].send(ServerMsg::Banner { hash, data });
+                }
+                return Err(Refusal::Done);
+            }
             ClientMsg::GetIcon(icon) => {
                 if let Some(data) = self.store.icon(icon)? {
                     self.clients[&id].send(ServerMsg::Icon { id: icon, data });
@@ -2096,6 +2139,7 @@ impl Hub {
                 groups: store.groups.clone(),
                 looks: store.looks(),
                 icons: store.icons.iter().copied().collect(),
+                banner: store.banner.clone(),
                 mutes: store.mutes.clone(),
                 locks: store.locks.clone(),
                 api_reads_chat: false,
@@ -2247,6 +2291,9 @@ impl Hub {
         let client = &state.clients[&id];
         client.send(ServerMsg::GroupLooks(state.looks.clone()));
         client.send(ServerMsg::Icons(state.icons.clone()));
+        if state.banner.is_some() {
+            client.send(state.has_banner());
+        }
         if state.api_reads_chat {
             client.send(ServerMsg::ApiReadsChat(true));
         }
@@ -2313,6 +2360,7 @@ impl Hub {
                 | ClientMsg::GetAvatar(_)
                 | ClientMsg::GetStats(_)
                 | ClientMsg::GetIcon(_)
+                | ClientMsg::GetBanner
         );
         if let Some(client) = state.clients.get_mut(&id).filter(|_| !by_itself) {
             client.active = Instant::now();

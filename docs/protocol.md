@@ -100,7 +100,7 @@ is quiet for 15 s is gone.
 
 ## Versions
 
-Both sides offer their protocols in the TLS handshake (ALPN, `voxden/11` down to `voxden/2`), and
+Both sides offer their protocols in the TLS handshake (ALPN, `voxden/12` down to `voxden/2`), and
 the newest one both know is used. A message that a released protocol already has never
 changes, and `crates/proto/tests/old_protocols.rs` checks that. New messages are added at the
 end and raise the number. The server sends nothing to an older client that it would not

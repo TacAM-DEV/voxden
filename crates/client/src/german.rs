@@ -239,6 +239,12 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("Members…", "Mitglieder…"),
     ("Bans…", "Bans…"),
     ("API tokens…", "API-Tokens…"),
+    ("Server picture…", "Server-Bild…"),
+    ("Server picture", "Server-Bild"),
+    ("This server has no picture yet.", "Dieser Server hat noch kein Bild."),
+    ("Everybody on this server sees it at the top right. Wide pictures fit best.", "Alle auf diesem Server sehen es oben rechts. Breite Bilder passen am besten."),
+    ("Page that a click on it opens, if you like", "Seite, die ein Klick darauf öffnet, wenn du magst"),
+    ("The address has to begin with https:// or http://", "Die Adresse muss mit https:// oder http:// beginnen"),
     ("You do not have the right to do that", "Das darfst du nicht"),
     ("Write a message", "Nachricht schreiben"),
     ("Poke…", "Anstupsen…"),
@@ -802,6 +808,14 @@ pub const SERVER: &[(&str, &str)] = &[
         "der Server hat keinen Platz für weitere Symbole",
     ),
     (
+        "the address has to begin with https:// or http://",
+        "die Adresse muss mit https:// oder http:// beginnen",
+    ),
+    (
+        "the server has no picture yet",
+        "der Server hat noch kein Bild",
+    ),
+    (
         "only programs can mute users for everybody, over the API",
         "nur Programme können Nutzer für alle stummschalten, über die API",
     ),
@@ -1103,6 +1117,10 @@ pub const RIGHTS: &[(&str, &str)] = &[
         "Symbole für Gruppen hinzufügen und entfernen",
     ),
     ("Largest icon in bytes", "Größtes Symbol in Bytes"),
+    (
+        "Change the picture of the server",
+        "Bild des Servers ändern",
+    ),
     (
         "See the rights of server groups",
         "Rechte von Servergruppen sehen",

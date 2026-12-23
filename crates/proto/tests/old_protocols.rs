@@ -341,6 +341,38 @@ fn server_10_and_11() -> [ServerMsg; 2] {
     ]
 }
 
+fn client_12() -> [ClientMsg; 4] {
+    [
+        ClientMsg::SetBanner {
+            picture: Some(vec![1, 2, 3]),
+            link: "https://a.b".into(),
+        },
+        ClientMsg::SetBanner {
+            picture: None,
+            link: String::new(),
+        },
+        ClientMsg::DeleteBanner,
+        ClientMsg::GetBanner,
+    ]
+}
+
+fn server_12() -> [ServerMsg; 3] {
+    [
+        ServerMsg::HasBanner {
+            hash: Some("ab12".into()),
+            link: "https://a.b".into(),
+        },
+        ServerMsg::HasBanner {
+            hash: None,
+            link: String::new(),
+        },
+        ServerMsg::Banner {
+            hash: "ab12".into(),
+            data: vec![1, 2, 3],
+        },
+    ]
+}
+
 fn hex(msg: &impl Serialize) -> String {
     let bytes = postcard::to_stdvec(msg).unwrap();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -394,4 +426,12 @@ fn messages_of_protocols_10_and_11_never_change() {
     let msgs = server_10_and_11();
     same(&msgs, include_str!("protocol_10_11_server.txt"));
     assert_eq!(msgs.map(|m| m.since()), [10, 11]);
+}
+
+#[test]
+fn messages_of_protocol_12_never_change() {
+    same(&client_12(), include_str!("protocol_12_client.txt"));
+    same(&server_12(), include_str!("protocol_12_server.txt"));
+    assert!(client_12().iter().all(|m| m.since() == 12));
+    assert!(server_12().iter().all(|m| m.since() == 12));
 }

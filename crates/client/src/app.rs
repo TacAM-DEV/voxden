@@ -24,6 +24,7 @@ use crate::{
     admin::Admin,
     audio::{self, Direction},
     badges::Badges,
+    banner::{self, Banner},
     chat::{LogKind, MuteState, OLD_CLIENT, TOO_OLD},
     controller::{because, Controller, Phase, Shared},
     drag::{self, Dragged, Drop, Place},
@@ -108,6 +109,7 @@ pub struct App {
     hidden_minimized: bool,
     admin: Admin,
     profiles: Profiles,
+    banner: Banner,
     badges: Badges,
     updater: Updater,
     logo: TextureHandle,
@@ -229,6 +231,7 @@ impl App {
             hidden_minimized: false,
             admin: Admin::default(),
             profiles: Profiles::default(),
+            banner: Banner::default(),
             badges: Badges::default(),
             updater,
             logo: ctx.load_texture("logo", image, options),
@@ -351,6 +354,11 @@ impl App {
             });
             bar_menu(ui, online, tr("Server"), |ui| {
                 self.admin.server_menu(ui, &self.shared, room);
+                let button = egui::Button::new(tr("Server picture…"));
+                if ui.add_enabled(banner::may_change(room), button).clicked() {
+                    self.banner.open(room);
+                    ui.close_menu();
+                }
                 ui.separator();
                 self.copy_link(ui, None);
             });
@@ -2404,6 +2412,7 @@ impl eframe::App for App {
             self.selection = Selection::Server;
             self.admin.close();
             self.profiles.close();
+            self.banner.close();
             self.badges.close();
             self.shared.talk_button.store(false, Relaxed);
         }
@@ -2478,6 +2487,7 @@ impl eframe::App for App {
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         if online {
+                            self.banner.show(ui, &self.shared, &room);
                             self.info(ui, &room);
                         } else {
                             self.welcome(ui, &phase);
@@ -2512,6 +2522,7 @@ impl eframe::App for App {
             self.admin.show(ctx, &self.shared, &room, &mut self.badges);
             self.settings.ts3_rights = self.admin.ts3_view;
             self.profiles.show(ctx, &self.shared, &room);
+            self.banner.window(ctx, &self.shared, &room);
         }
         self.pokes(ctx);
         if self.licenses.open {

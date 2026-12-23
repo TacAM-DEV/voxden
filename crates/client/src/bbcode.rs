@@ -276,6 +276,18 @@ impl Reader {
         // Bytes such as 0 have no picture in any font.
         let text = text.replace('\t', "    ").replace(char::is_control, " ");
         let style = self.style();
+        // In one piece, or a line could end after a bracket.
+        if let Some(Item::Text {
+            text: before,
+            style: same_style,
+            link: same_link,
+        }) = self.row.items.last_mut()
+        {
+            if *same_style == style && *same_link == link {
+                before.push_str(&text);
+                return;
+            }
+        }
         self.row.items.push(Item::Text { text, style, link });
     }
 
@@ -469,10 +481,7 @@ mod tests {
             ("[url=javascript:alert.x]a[/url]", "a"),
             ("[url]a.b", "a.b"),
             // Not a tag, but in brackets.
-            (
-                "[URL=https://a.b][SHORT][/URL]",
-                "<[|https://a.b><SHORT]|https://a.b>",
-            ),
+            ("[URL=https://a.b][SHORT][/URL]", "<[SHORT]|https://a.b>"),
         ] {
             assert_eq!(plain(text), [shown], "{text}");
         }

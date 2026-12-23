@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Descriptions of channels: a line longer than the window no longer grows and pushes the rest out
+  of sight. This happened in 0.13.1.
+- Lines are closer together, as in TeamSpeak 3, and black text on the dark window has the normal
+  color of text.
+
 ## 0.13.1 – 2026-12-23
 
 Only the client is new. Works with servers of 0.2 to 0.13.

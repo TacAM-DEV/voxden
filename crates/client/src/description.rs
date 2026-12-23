@@ -86,13 +86,22 @@ impl Description {
         if load {
             self.load(ui.ctx());
         }
-        let mut clicked = None;
-        for (number, row) in self.rows.iter().enumerate() {
-            self.row(ui, number, row, load, &mut clicked);
-        }
-        if let Some(link) = clicked {
+        if let Some(link) = self.rows(ui, load) {
             crate::chat::follow(ui.ctx(), shared, &link);
         }
+    }
+
+    /// Returns the link that was clicked.
+    fn rows(&self, ui: &mut Ui, load: bool) -> Option<String> {
+        let mut clicked = None;
+        ui.scope(|ui| {
+            // As close as the lines of a text that wraps.
+            ui.spacing_mut().item_spacing.y = 1.0;
+            for row in &self.rows {
+                self.row(ui, row, load, &mut clicked);
+            }
+        });
+        clicked
     }
 
     fn read(&mut self, text: &str) {
@@ -141,36 +150,39 @@ impl Description {
         }
     }
 
-    fn row(&self, ui: &mut Ui, number: usize, row: &Row, load: bool, clicked: &mut Option<String>) {
+    fn row(&self, ui: &mut Ui, row: &Row, load: bool, clicked: &mut Option<String>) {
         if let [Item::Rule] = row.items[..] {
             ui.separator();
             return;
         }
-        // How large it is shows only when it is there, so the frame before tells.
-        let id = ui.id().with(("row", number));
-        let known: Option<Vec2> = ui.data(|d| d.get_temp(id));
-        let known_size = known.unwrap_or_default();
         let whole = ui.available_width();
-        let room = whole - known_size.x;
+        // The size in one line. Not measured from what was drawn: text that wraps would then
+        // make its own line higher with every frame.
+        let mut size = Vec2::ZERO;
+        for item in &row.items {
+            let item = self.size(ui, item, load);
+            size = Vec2::new(size.x + item.x, size.y.max(item.y));
+        }
+        let indent = row.indent as f32 * 14.0;
+        if indent + size.x > whole {
+            // In more than one line, each is as high as it needs to be.
+            size = Vec2::new(whole, 0.0);
+        }
         let before = match row.align {
-            Align::Left => row.indent as f32 * 14.0,
-            Align::Center => (room / 2.0).floor(),
-            Align::Right => room.floor(),
+            Align::Left => indent,
+            Align::Center => ((whole - size.x) / 2.0).floor(),
+            Align::Right => (whole - size.x).floor(),
         };
         // Small text and pictures stand on the same line as large text.
         let layout = Layout::left_to_right(egui::Align::Max).with_main_wrap(true);
-        let size = Vec2::new(whole, known_size.y);
-        ui.allocate_ui_with_layout(size, layout, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-            ui.add_space(before.max(0.0));
+        ui.allocate_ui_with_layout(Vec2::new(whole, size.y), layout, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 1.0);
+            ui.add_space(before);
             if row.items.is_empty() {
                 ui.label(" ");
             }
-            let mut size = Vec2::ZERO;
             for item in &row.items {
                 let response = self.item(ui, item, load);
-                size.x += response.rect.width();
-                size.y = size.y.max(response.rect.height());
                 let link = match item {
                     Item::Text { link, .. } | Item::Picture { link, .. } => link.as_ref(),
                     _ => None,
@@ -182,15 +194,39 @@ impl Description {
                     }
                 }
             }
-            // In more than one line, each is as high as it needs to be.
-            if before.max(0.0) + size.x > whole - 1.0 {
-                size = Vec2::new(whole, 0.0);
-            }
-            if known != Some(size) {
-                ui.data_mut(|d| d.insert_temp(id, size));
-                ui.ctx().request_repaint();
-            }
         });
+    }
+
+    fn size(&self, ui: &Ui, item: &Item, load: bool) -> Vec2 {
+        let text = match item {
+            Item::Text { text, style, link } => styled(ui, text, style, link.is_some()),
+            Item::Missing(name) => RichText::new(missing(name)),
+            Item::Rule => return Vec2::ZERO,
+            Item::Picture { url, .. } => {
+                if let Some(Picture::Ready(texture, ..)) = self.pictures.lock().unwrap().get(url) {
+                    if load {
+                        return shown_size(texture, ui.available_width());
+                    }
+                }
+                RichText::new(self.instead(url, load).0)
+            }
+        };
+        let text = egui::WidgetText::from(text);
+        let wrap = Some(egui::TextWrapMode::Extend);
+        let galley = text.into_galley(ui, wrap, f32::INFINITY, egui::TextStyle::Body);
+        galley.size()
+    }
+
+    /// The text for a picture that is not there, and what the mouse shows on it.
+    fn instead(&self, url: &str, load: bool) -> (&'static str, String) {
+        if !load {
+            return (tr("[picture]"), url.to_string());
+        }
+        match self.pictures.lock().unwrap().get(url) {
+            Some(Picture::Failed(e)) => (tr("[picture did not load]"), format!("{url}\n{e}")),
+            // Not a spinner: it would draw the whole window again all the time.
+            _ => (tr("[picture loading…]"), url.to_string()),
+        }
     }
 
     fn item(&self, ui: &mut Ui, item: &Item, load: bool) -> egui::Response {
@@ -205,40 +241,57 @@ impl Description {
                     None => ui.label(text),
                 }
             }
-            Item::Missing(name) => note(ui, tf("[picture {name}]", &[&name]))
+            Item::Missing(name) => note(ui, missing(name))
                 .on_hover_text(tr("This picture is a file of the old TeamSpeak server.")),
             Item::Rule => ui.separator(),
-            Item::Picture { url, .. } if !load => {
-                note(ui, tr("[picture]").to_string()).on_hover_text(url)
-            }
-            Item::Picture { url, link } => match self.pictures.lock().unwrap().get_mut(url) {
-                Some(Picture::Ready(texture, film, frame)) => {
-                    let mut size = texture.size_vec2();
-                    size *= (ui.max_rect().width() / size.x).min(1.0);
-                    let sense = match link {
-                        Some(_) => Sense::click(),
-                        None => Sense::hover(),
-                    };
-                    let picture = egui::Image::new((texture.id(), size)).sense(sense);
-                    let response = ui.add(picture);
-                    if film.len() > 1 && ui.is_rect_visible(response.rect) {
-                        let (now, left) = frame_at(film, ui.input(|i| i.time));
-                        if now != *frame {
-                            *frame = now;
-                            let new = ImageData::Color(film[now].0.clone());
-                            texture.set(new, TextureOptions::LINEAR);
-                        }
-                        ui.ctx().request_repaint_after(left);
+            Item::Picture { url, link } => {
+                if load {
+                    if let Some(Picture::Ready(texture, film, frame)) =
+                        self.pictures.lock().unwrap().get_mut(url)
+                    {
+                        return picture(ui, texture, film, frame, link.is_some());
                     }
-                    response
                 }
-                Some(Picture::Failed(error)) => note(ui, tr("[picture did not load]").to_string())
-                    .on_hover_text(format!("{url}\n{error}")),
-                // Not a spinner: it would draw the whole window again all the time.
-                _ => note(ui, tr("[picture loading…]").to_string()).on_hover_text(url),
-            },
+                let (text, hint) = self.instead(url, load);
+                note(ui, text.to_string()).on_hover_text(hint)
+            }
         }
     }
+}
+
+fn missing(name: &str) -> String {
+    tf("[picture {name}]", &[&name])
+}
+
+/// Never wider than there is room.
+fn shown_size(texture: &TextureHandle, room: f32) -> Vec2 {
+    let size = texture.size_vec2();
+    size * (room / size.x).min(1.0)
+}
+
+fn picture(
+    ui: &mut Ui,
+    texture: &mut TextureHandle,
+    film: &Film,
+    frame: &mut usize,
+    is_link: bool,
+) -> egui::Response {
+    let size = shown_size(texture, ui.max_rect().width());
+    let sense = match is_link {
+        true => Sense::click(),
+        false => Sense::hover(),
+    };
+    let response = ui.add(egui::Image::new((texture.id(), size)).sense(sense));
+    if film.len() > 1 && ui.is_rect_visible(response.rect) {
+        let (now, left) = frame_at(film, ui.input(|i| i.time));
+        if now != *frame {
+            *frame = now;
+            let new = ImageData::Color(film[now].0.clone());
+            texture.set(new, TextureOptions::LINEAR);
+        }
+        ui.ctx().request_repaint_after(left);
+    }
+    response
 }
 
 fn urls(rows: &[Row]) -> impl Iterator<Item = &str> {
@@ -370,6 +423,10 @@ fn styled(ui: &Ui, text: &str, style: &Style, is_link: bool) -> RichText {
 
 /// Texts were written for the light window of TeamSpeak: black would be invisible on black.
 fn readable(color: Color32, behind: Color32, text: Color32) -> Color32 {
+    // Nearly the background: meant as normal text in a window of the other kind.
+    if contrast(color, behind) < 1.5 {
+        return text;
+    }
     let mix = |part: f32| {
         let mix = |a: u8, b: u8| (f32::from(a) * (1.0 - part) + f32::from(b) * part) as u8;
         let (c, t) = (color, text);
@@ -397,11 +454,66 @@ mod tests {
 
     use super::*;
 
+    /// Draws it some times, as the window does, and returns its height each time.
+    fn heights(text: &str, width: f32) -> Vec<f32> {
+        let mut description = Description::default();
+        description.read(text);
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let draw = |_| {
+            let mut height = 0.0;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::Area::new("test".into()).show(ctx, |ui| {
+                    ui.set_width(width);
+                    height = ui
+                        .scope(|ui| description.rows(ui, false))
+                        .response
+                        .rect
+                        .height();
+                });
+            });
+            height
+        };
+        // The first time egui only measures.
+        (0..6).map(draw).skip(1).collect()
+    }
+
+    #[test]
+    fn rows_keep_their_height() {
+        let words = "some words that need more than one line here ";
+        let long = words.repeat(4);
+        let one = heights("x", 300.0)[0];
+        for (text, lines) in [
+            (long.clone(), 3.0..12.0),
+            (format!("[center]{long}[/center]"), 3.0..12.0),
+            (format!("[list][*]{long}[*][b]{long}[/b][/list]"), 6.0..24.0),
+            (
+                format!("a [url=https://a.b]{long}[/url] [i]{long}[/i]"),
+                6.0..24.0,
+            ),
+            (
+                "[size=40]A[/size] [img]https://a.b/c[/img] d".into(),
+                2.0..6.0,
+            ),
+            ("a\n\nb".into(), 2.5..4.0),
+        ] {
+            let heights = heights(&text, 300.0);
+            let same = heights.iter().all(|h| (h - heights[0]).abs() < 0.5);
+            assert!(same, "{text}: {heights:?}");
+            assert!(
+                lines.contains(&(heights[0] / one)),
+                "{text}: {heights:?} of {one}"
+            );
+        }
+    }
+
     #[test]
     fn colors_stay_readable() {
         let (dark, light) = (Color32::from_rgb(23, 24, 28), Color32::from_gray(250));
         let red = Color32::from_rgb(255, 0, 0);
         assert_eq!(readable(red, dark, Color32::from_gray(220)), red);
+        let white = Color32::from_gray(220);
+        assert_eq!(readable(Color32::BLACK, dark, white), white);
         for color in [
             Color32::BLACK,
             Color32::BLUE,

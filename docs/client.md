@@ -347,6 +347,9 @@ The keys do the same as the hotkeys and show whether you are talking or muted an
 channel you are in. A key is dim while it cannot work, for example when VoxDen is not
 running or not connected. *Back to last channel* needs a client newer than 0.6.
 
+The plugin does not have to be as new as VoxDen: older ones go on working after an update, only
+new keys need a new plugin.
+
 The plugin finds the running client by itself. The client only accepts connections from
 the same PC, and only with a token that changes on every start and that it keeps in its
 configuration folder (`remote.json`).

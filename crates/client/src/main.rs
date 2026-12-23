@@ -17,6 +17,8 @@ mod graph;
 mod hotkey;
 mod icons;
 mod identity;
+#[cfg(windows)]
+mod inherited;
 mod keys;
 mod lang;
 mod licenses;
@@ -43,6 +45,9 @@ use eframe::egui;
 use voxden_proto::APP_NAME;
 
 fn main() -> ExitCode {
+    // First of all, before the program has connections of its own.
+    #[cfg(windows)]
+    inherited::close_sockets();
     let first = std::env::args_os().nth(1);
     let first = first.map(|a| a.to_string_lossy().into_owned());
     if first.as_deref() == Some("--list-audio") {

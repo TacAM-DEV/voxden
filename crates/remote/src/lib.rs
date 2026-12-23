@@ -4,6 +4,10 @@
 //! `remote.json` in its configuration folder, which only the same user can read. Both
 //! directions are lines of JSON: first the token as a string, then [`Request`]s to the
 //! client, and from the client a [`State`] at the start and after every change.
+//!
+//! The Stream Deck plugin is updated by hand, the client by itself: every client has to work
+//! with every plugin since 0.1. So nothing here may be renamed, removed or change its meaning.
+//! New fields of [`State`] need `#[serde(default)]`; both sides ignore what they do not know.
 
 use std::{fs, io, path::PathBuf};
 
@@ -52,7 +56,7 @@ pub struct State {
 }
 
 /// Where the running client listens.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
     pub port: u16,
     pub token: String,
@@ -92,4 +96,80 @@ pub fn config_dir() -> PathBuf {
     let dir = base.unwrap_or_else(std::env::temp_dir).join(APP_NAME);
     let _ = fs::create_dir_all(&dir);
     dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the plugin of 0.1 reads. All of it is required there: never change it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct FirstState {
+        online: bool,
+        muted: bool,
+        deafened: bool,
+        voice_activation: bool,
+        talking: bool,
+        channel: Option<String>,
+        channels: Vec<String>,
+    }
+
+    #[test]
+    fn the_first_plugin_understands_this_client() {
+        let state = State {
+            online: true,
+            talking: true,
+            channel: Some("Lobby".into()),
+            channels: vec!["Lobby".into(), "Game".into()],
+            last_channel: Some("Game".into()),
+            ..State::default()
+        };
+        let first: FirstState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        let expected = FirstState {
+            online: true,
+            muted: false,
+            deafened: false,
+            voice_activation: false,
+            talking: true,
+            channel: Some("Lobby".into()),
+            channels: vec!["Lobby".into(), "Game".into()],
+        };
+        assert_eq!(first, expected);
+    }
+
+    /// The lines as older plugins send them: never change them, only add new ones.
+    #[test]
+    fn this_client_understands_every_plugin() {
+        let press = |action| Request::Press(action);
+        for (line, request) in [
+            (r#"{"Press":"Talk"}"#, press(Action::Talk)),
+            (r#"{"Release":"Talk"}"#, Request::Release(Action::Talk)),
+            (
+                r#"{"Press":"ToggleMicrophone"}"#,
+                press(Action::ToggleMicrophone),
+            ),
+            (
+                r#"{"Press":"ToggleSpeakers"}"#,
+                press(Action::ToggleSpeakers),
+            ),
+            (
+                r#"{"Press":"ToggleTalkMode"}"#,
+                press(Action::ToggleTalkMode),
+            ),
+            (r#"{"Press":"NextChannel"}"#, press(Action::NextChannel)),
+            (
+                r#"{"Press":"PreviousChannel"}"#,
+                press(Action::PreviousChannel),
+            ),
+            (
+                r#"{"Press":{"Channel":"Game"}}"#,
+                press(Action::Channel("Game".into())),
+            ),
+            // Since 0.7.
+            (r#"{"Press":"LastChannel"}"#, press(Action::LastChannel)),
+        ] {
+            assert_eq!(serde_json::from_str::<Request>(line).unwrap(), request);
+        }
+    }
 }

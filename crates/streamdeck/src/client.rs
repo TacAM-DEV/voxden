@@ -36,8 +36,15 @@ async fn session(
     let (reader, mut writer) = stream.split();
     writer.write_all(&line(&endpoint.token)?).await?;
     let mut lines = BufReader::new(reader).lines();
+    let mut look = tokio::time::interval(RETRY_INTERVAL);
     loop {
         tokio::select! {
+            // A client that was started since listens elsewhere, and the end of the old one is
+            // not always seen: on Windows, one updated by 0.13.2 or older holds the connection open.
+            _ = look.tick() => match Endpoint::load() {
+                Ok(now) if now != endpoint => return Ok(()),
+                _ => {}
+            },
             text = lines.next_line() => match text? {
                 Some(text) => {
                     state.send_replace(Some(serde_json::from_str(&text)?));

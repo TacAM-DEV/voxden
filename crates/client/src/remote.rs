@@ -60,6 +60,8 @@ fn serve(
 ) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let mut reader = BufReader::new(stream.try_clone()?);
+    #[cfg(windows)]
+    crate::inherited::keep_private(reader.get_ref());
     // Any program, even a web page, can connect. Without the token it gets nothing. Set on the
     // reading copy: on Windows it is a socket of its own and keeps its own timeout.
     reader
@@ -79,7 +81,12 @@ fn serve(
     let closed = Arc::new(AtomicBool::new(false));
     let (reader_closed, reader_shared) = (closed.clone(), shared.clone());
     thread("remote requests", move || {
-        while let Ok(Some(request)) = read_json(&mut reader) {
+        while let Ok(Some(line)) = read_line(&mut reader) {
+            // A newer plugin may know more than this client: that key does nothing then, but
+            // all others go on working.
+            let Ok(request) = serde_json::from_slice(&line) else {
+                continue;
+            };
             match request {
                 Request::Press(Action::Talk) => reader_shared.talk_remote.store(true, Relaxed),
                 Request::Release(Action::Talk) => reader_shared.talk_remote.store(false, Relaxed),
@@ -116,13 +123,18 @@ fn serve(
 }
 
 /// `None` at the end of the stream.
-fn read_json<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<Option<T>> {
+fn read_line(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     reader.take(MAX_LINE_BYTES).read_until(b'\n', &mut line)?;
-    if line.is_empty() {
-        return Ok(None);
+    if !line.is_empty() && !line.ends_with(b"\n") {
+        return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(Some(serde_json::from_slice(&line)?))
+    Ok((!line.is_empty()).then_some(line))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(reader: &mut impl BufRead) -> io::Result<Option<T>> {
+    let line = read_line(reader)?;
+    Ok(line.map(|l| serde_json::from_slice(&l)).transpose()?)
 }
 
 fn state(shared: &Shared) -> State {
@@ -216,6 +228,18 @@ mod tests {
         assert!(talks(true));
         client.stream.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(talks(false), "the microphone must not stay open");
+    }
+
+    #[test]
+    fn a_request_it_does_not_know_changes_nothing() {
+        let shared = Shared::new(push_to_talk());
+        let endpoint = listen(shared, egui::Context::default()).unwrap();
+        let mut client = Client::new(&endpoint, &endpoint.token);
+        assert_eq!(client.state(), Some(State::default()));
+        client.send(&serde_json::json!({ "Press": "MakeCoffee" }));
+        client.send(&serde_json::json!({ "Dance": 3 }));
+        client.send(&Request::Press(Action::ToggleMicrophone));
+        assert!(client.state().unwrap().muted);
     }
 
     #[test]

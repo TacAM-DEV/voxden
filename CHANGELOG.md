@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The Stream Deck goes on working after an update of the client on Windows.** Until now its keys
+  stayed dead until the plugin was installed again: the new client kept the plugin's connection to
+  the old one open. Plugins from 0.1 on work with this client, there is no need to update them.
+- The plugin also notices by itself when the client was started again.
+
 ## 0.13.2 – 2026-12-23
 
 Only the client is new. Works with servers of 0.2 to 0.13.

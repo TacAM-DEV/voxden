@@ -153,6 +153,28 @@ async fn keys_control_the_client_and_show_its_state() {
     deck.send(event("keyUp", "talk", none())).await.unwrap();
     assert_eq!(client.request(), Request::Release(Action::Talk));
 
+    // A new client is there, but the connection to the old one stays open: both keys become
+    // dim, and the plugin changes over by itself.
+    let remote = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = json!({ "port": remote.local_addr().unwrap().port(), "token": "new" });
+    std::fs::write(dir.join("VoxDen/remote.json"), endpoint.to_string()).unwrap();
+    let old_client = client;
+    let stream = remote.accept().unwrap().0;
+    let timeout = Some(Duration::from_secs(10));
+    stream.set_read_timeout(timeout).unwrap();
+    let reader = BufReader::new(stream.try_clone().unwrap());
+    let mut client = Client { stream, reader };
+    assert_eq!(client.line(), "\"new\"\n");
+    client.send(&state);
+    for _ in 0..6 {
+        next(&mut deck).await;
+    }
+    deck.send(event("keyDown", "microphone", none()))
+        .await
+        .unwrap();
+    assert_eq!(client.request(), Request::Press(Action::ToggleMicrophone));
+    drop(old_client);
+
     // The client ends: both keys become dim.
     drop(client);
     let mut dimmed = [

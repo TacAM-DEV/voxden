@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.13.2 – 2026-12-23
+
+Only the client is new. Works with servers of 0.2 to 0.13.
 
 - Descriptions of channels: a line longer than the window no longer grows and pushes the rest out
   of sight. This happened in 0.13.1.

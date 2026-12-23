@@ -17,7 +17,7 @@ use voxden_proto::Lost;
 
 use crate::{
     lang::{tf, tr},
-    theme::palette,
+    theme::{palette, strong},
 };
 
 /// How far back the graphs reach.
@@ -169,7 +169,7 @@ pub fn show(ui: &mut Ui, samples: &[Sample]) {
     let ping = colors.ping;
     let now = Instant::now();
     let dim = |text: &str| RichText::new(text).color(colors.dim);
-    let name = |text: &str, color| RichText::new(text).color(color).strong();
+    let name = |text: &str, color| RichText::new(text).color(color);
 
     let highest = samples.iter().map(|s| s.ping_ms).max().unwrap_or(0);
     let usual = usual(samples);
@@ -218,7 +218,7 @@ pub fn show(ui: &mut Ui, samples: &[Sample]) {
     for (way, title) in [(0, tr("Loss from the user")), (1, tr("Loss to the user"))] {
         let bars: Vec<(u64, Lost)> = bars.iter().map(|(bar, lost)| (*bar, lost[way])).collect();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(title).strong());
+            ui.label(strong(ui, title));
             ui.label(dim(&loss_text(&bars)));
         });
         let most = bars.iter().filter_map(|(_, l)| percent(l));

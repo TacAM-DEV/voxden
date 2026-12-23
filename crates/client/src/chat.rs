@@ -355,7 +355,7 @@ impl Chats {
             for (tab, name, unread) in tabs {
                 let mut text = RichText::new(name);
                 if unread {
-                    text = text.strong().color(warning);
+                    text = text.color(warning);
                 }
                 let mut response = ui.selectable_label(self.open == tab, text);
                 if unread {
@@ -445,7 +445,7 @@ impl Chats {
                             }
                             Content::Message { nick, mine } => {
                                 let color = if *mine { colors.dim } else { colors.icon };
-                                ui.label(RichText::new(format!("{nick}:")).strong().color(color));
+                                ui.label(RichText::new(format!("{nick}:")).color(color));
                                 message(ui, shared, &line.text);
                             }
                         }

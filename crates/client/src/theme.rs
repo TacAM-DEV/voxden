@@ -4,8 +4,8 @@ use std::{path::PathBuf, sync::Arc};
 
 use ab_glyph::{Font, FontRef};
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke,
-    TextStyle, Theme, ThemePreference, Vec2, Visuals,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, RichText,
+    Stroke, TextStyle, Theme, ThemePreference, Ui, Vec2, Visuals,
 };
 
 use crate::settings::Appearance;
@@ -139,6 +139,19 @@ fn portal_theme(answer: &str) -> Theme {
 
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+/// For text that stands out. egui's own `strong` takes the white of pressed buttons, which nobody
+/// can read on the light window.
+pub fn strong_color(visuals: &Visuals) -> Color32 {
+    match visuals.dark_mode {
+        true => visuals.strong_text_color(),
+        false => Color32::BLACK,
+    }
+}
+
+pub fn strong(ui: &Ui, text: impl Into<String>) -> RichText {
+    RichText::new(text).color(strong_color(ui.visuals()))
 }
 
 pub fn install(ctx: &egui::Context) {
@@ -291,6 +304,20 @@ mod tests {
         assert!(!has_character(font, 0, '╠'), "the reason for more fonts");
         assert!(!has_character(font, 1, 'ä'));
         assert!(!has_character(b"no font", 0, 'ä'));
+    }
+
+    #[test]
+    fn strong_text_can_be_read_in_both_themes() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        for theme in [Theme::Light, Theme::Dark] {
+            let visuals = &ctx.style_of(theme).visuals;
+            let text = i32::from(strong_color(visuals).r());
+            for back in [visuals.panel_fill, visuals.window_fill] {
+                let distance = (text - i32::from(back.r())).abs();
+                assert!(distance > 150, "{theme:?}: {text} on {back:?}");
+            }
+        }
     }
 
     #[test]

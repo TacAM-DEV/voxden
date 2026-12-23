@@ -40,7 +40,7 @@ use crate::{
     settings::{server_key, Appearance, Bookmark, Settings, TalkMode},
     soundpack::{self, Loaded},
     sounds::Sound,
-    theme::{self, bold, palette},
+    theme::{self, bold, palette, strong},
     tray::Tray,
     ts3,
     update::{self, State, Updater},
@@ -1225,7 +1225,7 @@ impl App {
                     ui.set_width(360.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(&news.time).color(palette(ui).dim));
-                        ui.label(RichText::new(&news.by).strong());
+                        ui.label(strong(ui, &news.by));
                         ui.label(text);
                     });
                     ui.add_space(4.0);
@@ -1252,7 +1252,7 @@ impl App {
                         for poke in &chats.pokes {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(&poke.time).color(palette(ui).dim));
-                                ui.label(RichText::new(&poke.nick).strong());
+                                ui.label(strong(ui, &poke.nick));
                                 ui.label(&poke.text);
                                 if ui.small_button(tr("Answer")).clicked() {
                                     answer = Some((poke.uid.clone(), poke.nick.clone()));

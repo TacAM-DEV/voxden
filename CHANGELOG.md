@@ -1,11 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.13.3 – 2026-12-23
+
+Client and plugin are new. Works with servers of 0.2 to 0.13.
 
 - **The Stream Deck goes on working after an update of the client on Windows.** Until now its keys
   stayed dead until the plugin was installed again: the new client kept the plugin's connection to
   the old one open. Plugins from 0.1 on work with this client, there is no need to update them.
-- The plugin also notices by itself when the client was started again.
+  Who has 0.13.2 or older gets this with the update to this version.
+- The new plugin also notices by itself when the client was started again.
+- **Light theme:** bold text in descriptions of channels, names in *Connection details* and other
+  headings were white on a light window. Now they are black.
+- Pictures in descriptions of channels: nobody can fill the memory of others any more with hundreds
+  of large ones. At most 100 load in one text, each up to 4096 pixels wide and high.
 
 ## 0.13.2 – 2026-12-23
 

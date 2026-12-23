@@ -22,7 +22,7 @@ use crate::{
     controller::Shared,
     lang::{self, later, tf, tr},
     permissions::{self, Area, CATEGORIES},
-    theme::{self, bold, palette},
+    theme::{self, bold, palette, strong},
 };
 
 const MAX_REASON_CHARS: usize = 200;
@@ -1999,7 +1999,7 @@ impl RightsWindow {
             if rows.is_empty() {
                 continue;
             }
-            egui::CollapsingHeader::new(RichText::new(tr(category)).strong())
+            egui::CollapsingHeader::new(strong(ui, tr(category)))
                 .id_salt(category)
                 .default_open(true)
                 .show(ui, |ui| {

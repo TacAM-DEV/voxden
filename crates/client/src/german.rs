@@ -248,6 +248,10 @@ pub const TEXTS: &[(&str, &str)] = &[
     ("[picture did not load]", "[Bild nicht geladen]"),
     ("This picture is a file of the old TeamSpeak server.", "Dieses Bild ist eine Datei des alten TeamSpeak-Servers."),
     ("this is not a picture", "das ist kein Bild"),
+    (
+        "There are too many or too large pictures in this text.",
+        "In diesem Text sind zu viele oder zu große Bilder.",
+    ),
     ("Load pictures in descriptions without asking on", "Bilder in Beschreibungen ohne Frage laden auf"),
     ("Description, also with BBCode", "Beschreibung, auch mit BBCode"),
     ("Server picture…", "Server-Bild…"),

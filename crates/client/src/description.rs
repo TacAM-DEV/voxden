@@ -21,18 +21,21 @@ use image::{
 use crate::{
     bbcode::{self, Align, Item, Row, Style},
     controller::Shared,
-    lang::{tf, tr},
+    lang::{later, tf, tr},
     settings::{server_key, Settings},
-    theme::{bold, palette},
+    theme::{bold, palette, strong_color},
 };
 
 const MAX_FILE: u64 = 10 * 1024 * 1024;
-const MAX_SIDE: u32 = 8192;
+const MAX_SIDE: u32 = 4096;
 /// Larger pictures are made smaller, as they never get more room.
 const SHOWN_SIDE: u32 = 1024;
 const MOVING_SIDE: u32 = 480;
 /// Of all frames of one picture together, 4 bytes each. A longer film begins anew there.
 const MAX_PIXELS: usize = 20_000_000;
+/// Of all pictures together: a text can name hundreds, to fill the memory of whoever reads it.
+const MAX_PIXELS_TOGETHER: usize = 100_000_000;
+const MAX_PICTURES: usize = 100;
 const AT_ONCE: usize = 4;
 /// More loaded pictures than this are forgotten with the next channel.
 const KEPT: usize = 60;
@@ -110,7 +113,7 @@ impl Description {
         self.wanted = false;
         self.hosts = urls(&self.rows).filter_map(host).collect();
         let mut pictures = self.pictures.lock().unwrap();
-        if pictures.len() > KEPT {
+        if pictures.len() > KEPT || pixels_of(&pictures) > MAX_PIXELS_TOGETHER / 2 {
             pictures.retain(|_, p| matches!(p, Picture::Loading));
         }
         // Another try for what failed, and nobody waits for the others any more.
@@ -119,9 +122,13 @@ impl Description {
 
     fn load(&self, ctx: &egui::Context) {
         let mut pictures = self.pictures.lock().unwrap();
-        for url in urls(&self.rows) {
+        for (number, url) in urls(&self.rows).enumerate() {
             if !pictures.contains_key(url) {
-                pictures.insert(url.to_string(), Picture::Waiting);
+                let new = match number < MAX_PICTURES {
+                    true => Picture::Waiting,
+                    false => Picture::Failed(tr(TOO_MANY).into()),
+                };
+                pictures.insert(url.to_string(), new);
             }
         }
         let loading = pictures.values().filter(|p| matches!(p, Picture::Loading));
@@ -136,7 +143,11 @@ impl Description {
                 // Whatever is wrong with the file, the others still load.
                 let film = std::panic::catch_unwind(|| fetch(&url).and_then(|d| decode(&d)))
                     .unwrap_or_else(|_| Err(anyhow::anyhow!("broken")));
+                let mut all = all.lock().unwrap();
                 let new = match film {
+                    Ok(film) if pixels_of(&all) + pixels(&film) > MAX_PIXELS_TOGETHER => {
+                        Picture::Failed(tr(TOO_MANY).into())
+                    }
                     Ok(film) => {
                         let first = ImageData::Color(film[0].0.clone());
                         let texture = ctx.load_texture(&url, first, TextureOptions::LINEAR);
@@ -144,7 +155,7 @@ impl Description {
                     }
                     Err(e) => Picture::Failed(format!("{e:#}")),
                 };
-                all.lock().unwrap().insert(url, new);
+                all.insert(url, new);
                 ctx.request_repaint();
             });
         }
@@ -257,6 +268,20 @@ impl Description {
             }
         }
     }
+}
+
+const TOO_MANY: &str = later("There are too many or too large pictures in this text.");
+
+fn pixels(film: &Film) -> usize {
+    film.iter().map(|(image, _)| image.pixels.len()).sum()
+}
+
+fn pixels_of(pictures: &HashMap<String, Picture>) -> usize {
+    let films = pictures.values().filter_map(|p| match p {
+        Picture::Ready(_, film, _) => Some(pixels(film)),
+        _ => None,
+    });
+    films.sum()
 }
 
 fn missing(name: &str) -> String {
@@ -401,7 +426,7 @@ fn styled(ui: &Ui, text: &str, style: &Style, is_link: bool) -> RichText {
     let mut text = RichText::new(text).font(font);
     // Linux has no bold font for it.
     if style.bold {
-        text = text.color(visuals.strong_text_color());
+        text = text.color(strong_color(visuals));
     }
     if is_link {
         text = text.color(visuals.hyperlink_color);
@@ -547,6 +572,33 @@ mod tests {
             assert!(!is_public(wrong), "{wrong}");
         }
         assert!(fetch("https://192.168.1.1/a.png").is_err());
+    }
+
+    #[test]
+    fn a_text_cannot_fill_the_memory() {
+        let ctx = egui::Context::default();
+        let mut description = Description::default();
+        // Addresses that are never asked.
+        let many = |n: usize| -> String {
+            let picture = |i| format!("[img]https://192.168.1.1/{i}[/img]");
+            (0..n).map(picture).collect()
+        };
+        description.read(&many(MAX_PICTURES + 5));
+        description.load(&ctx);
+        let too_many = |p: &&Picture| matches!(p, Picture::Failed(e) if e == tr(TOO_MANY));
+        let pictures = description.pictures.clone();
+        let left_out = pictures.lock().unwrap().values().filter(too_many).count();
+        assert_eq!(left_out, 5);
+
+        let image = Arc::new(ColorImage::new([1000, 1000], Color32::RED));
+        let film: Film = (0..60).map(|i| (image.clone(), i)).collect();
+        assert_eq!(pixels(&film), 60_000_000);
+        let texture = ctx.load_texture("a", image, TextureOptions::LINEAR);
+        let ready = Picture::Ready(texture, film, 0);
+        pictures.lock().unwrap().insert("a".into(), ready);
+        assert_eq!(pixels_of(&pictures.lock().unwrap()), 60_000_000);
+        description.read("another channel");
+        assert_eq!(pixels_of(&pictures.lock().unwrap()), 0, "room for new ones");
     }
 
     #[test]

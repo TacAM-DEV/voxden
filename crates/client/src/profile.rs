@@ -22,7 +22,7 @@ use crate::{
     controller::Shared,
     graph::History,
     lang::{later, tf, tr},
-    theme::palette,
+    theme::{palette, strong},
 };
 
 /// Width and height of the pictures this client sends.
@@ -434,7 +434,7 @@ impl Profiles {
         let size = Vec2::new(400.0, 740.0);
         crate::window::show(ctx, later("Connection details"), size, &mut open, |ui| {
             ui.set_width(ui.available_width().max(340.0));
-            ui.label(RichText::new(&user.nick).strong());
+            ui.label(strong(ui, &user.nick));
             let Some((stats, speed)) = watch(shared, user.id) else {
                 ui.label(tr("Waiting for the server…"));
                 return;

@@ -179,7 +179,7 @@ from there look as they did:
 | `[color=red]` `[color=#ff8800]` | color; one that is hard to read on the background is adjusted |
 | `[size=14]` `[size=+2]` | size in points, or compared with normal text |
 | `[url]https://example.org[/url]` `[url=https://example.org]text[/url]` | link |
-| `[img]https://example.org/a.png[/img]` | picture: PNG, JPEG, GIF, WebP or BMP, also moving ones, up to 10 MB |
+| `[img]https://example.org/a.png[/img]` | picture: PNG, JPEG, GIF, WebP or BMP, also moving ones, up to 10 MB and 4096 pixels wide and high, 100 in one text |
 | `[center]` `[left]` `[right]` | where the text is |
 | `[list]` `[list=1]` with `[*]` | list with dots or numbers |
 | `[hr]` | line from side to side |

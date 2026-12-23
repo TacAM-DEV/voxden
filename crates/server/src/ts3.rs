@@ -1,10 +1,12 @@
 //! Takes over channels, groups, members, rights and bans from the database of a
-//! TeamSpeak 3 server (`ts3server.sqlitedb`). The file itself is never changed.
+//! TeamSpeak 3 server: `ts3server.sqlitedb` or a dump of MariaDB. The file itself is never
+//! changed.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Write as _,
     fs,
+    io::{Cursor, Read as _},
     net::IpAddr,
     path::{Path, PathBuf},
 };
@@ -12,14 +14,35 @@ use std::{
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, types::ValueRef, Connection, Row};
 use voxden_proto::{
-    clean_line, is_icon, rights, GroupKind, Value, MAX_CHANNEL_NAME_CHARS, MAX_DESCRIPTION_CHARS,
-    MAX_ICON_BYTES, MAX_NICK_CHARS, MAX_TOPIC_CHARS,
+    clean_line, icon_id, is_icon, rights, GroupKind, Value, MAX_CHANNEL_NAME_CHARS,
+    MAX_DESCRIPTION_CHARS, MAX_ICON_BYTES, MAX_ICON_SIDE, MAX_NICK_CHARS, MAX_TOPIC_CHARS,
+    OWN_ICONS,
 };
 
 use crate::{
     rights::On,
     store::{self, now, KeyFor, NewChannel, Store},
+    ts3_dump,
 };
+
+/// What the import reads.
+const TABLES: &[&str] = &[
+    "servers",
+    "server_properties",
+    "channels",
+    "channel_properties",
+    "clients",
+    "groups_server",
+    "groups_channel",
+    "group_server_to_client",
+    "group_channel_to_client",
+    "perm_server_group",
+    "perm_channel_groups",
+    "perm_channel",
+    "perm_client",
+    "perm_channel_clients",
+    "bans",
+];
 
 pub const KEYS_FILE: &str = "ts3-keys.txt";
 
@@ -123,6 +146,16 @@ pub struct Ts3 {
     /// could manage.
     heir: Option<(Id, usize)>,
     bans: Vec<Ts3Ban>,
+    /// The ID that names the folder in which a TeamSpeak client keeps the server's icons.
+    uid: String,
+    icons: Option<Icons>,
+}
+
+/// The icon files that were found, those of the groups first.
+#[derive(Debug, Default)]
+struct Icons {
+    files: Vec<Vec<u8>>,
+    skipped: usize,
 }
 
 fn text(row: &Row, i: usize) -> rusqlite::Result<String> {
@@ -155,11 +188,27 @@ fn all<T>(
 }
 
 /// A copy to read from, so nothing next to the original is touched.
-fn open_copy(file: &Path) -> Result<(tempfile::TempDir, Connection)> {
+fn open_copy(file: &Path) -> Result<(Option<tempfile::TempDir>, Connection)> {
     ensure!(file.is_file(), "there is no file {}", file.display());
+    let mut start = Vec::new();
+    let cannot_read = || format!("cannot read {}", file.display());
+    let opened = fs::File::open(file).with_context(cannot_read)?;
+    opened.take(1000).read_to_end(&mut start)?;
+    if ts3_dump::is_dump(&start) {
+        let data = fs::read(file).with_context(cannot_read)?;
+        let db = ts3_dump::read(&data, TABLES).with_context(cannot_read)?;
+        for table in TABLES {
+            ensure!(
+                db.table_exists(None, *table)?,
+                "{} is no dump of a whole TeamSpeak 3 database (no table \"{table}\")",
+                file.display()
+            );
+        }
+        return Ok((None, db));
+    }
     let dir = tempfile::tempdir()?;
     let copy = dir.path().join("ts3.db");
-    fs::copy(file, &copy).with_context(|| format!("cannot read {}", file.display()))?;
+    fs::copy(file, &copy).with_context(cannot_read)?;
     // If the server was not stopped, the newest changes are in this second file.
     let mut wal = file.as_os_str().to_owned();
     wal.push("-wal");
@@ -175,35 +224,20 @@ fn open_copy(file: &Path) -> Result<(tempfile::TempDir, Connection)> {
         });
     let Ok(tables) = tables else {
         bail!(
-            "{} is not a TeamSpeak 3 database. Servers that use MariaDB have none.",
+            "{} is not a TeamSpeak 3 database. It has to be a copy of ts3server.sqlitedb or, for \
+             servers that use MariaDB, a dump.",
             file.display()
         );
     };
-    for table in [
-        "servers",
-        "server_properties",
-        "channels",
-        "channel_properties",
-        "clients",
-        "groups_server",
-        "groups_channel",
-        "group_server_to_client",
-        "group_channel_to_client",
-        "perm_server_group",
-        "perm_channel_groups",
-        "perm_channel",
-        "perm_client",
-        "perm_channel_clients",
-        "bans",
-    ] {
+    for table in TABLES {
         ensure!(
-            tables.contains(table),
+            tables.contains(*table),
             "{} is not complete (no table \"{table}\"). Stop the TeamSpeak server, \
              copy ts3server.sqlitedb again and start it afterwards.",
             file.display()
         );
     }
-    Ok((dir, db))
+    Ok((Some(dir), db))
 }
 
 /// Reads one virtual server. If the file has several, `server` has to say which.
@@ -251,6 +285,7 @@ pub fn read(file: &Path, server: Option<i64>) -> Result<Ts3> {
         let value = properties.get(&format!("virtualserver_{name}"));
         value.and_then(|v| v.trim().parse().ok()).unwrap_or(0)
     };
+    ts3.uid = (properties.get("virtualserver_unique_identifier").cloned()).unwrap_or_default();
     ts3.max_users = property("maxclients");
     ts3.has_password = property("flag_password") != 0;
     ts3.password_salt = (properties.get("virtualserver_keypair").cloned()).unwrap_or_default();
@@ -573,6 +608,99 @@ impl Ts3 {
         self.heir = Some((heir, changed));
     }
 
+    /// Bans by a plain IP address, each one once: TeamSpeak often has the same several times.
+    fn ip_bans(&self) -> Vec<(&Ts3Ban, IpAddr)> {
+        let mut seen = HashSet::new();
+        let bans = self.bans.iter().filter_map(|b| Some((b, plain_ip(&b.ip)?)));
+        bans.filter(|(b, ip)| seen.insert((*ip, b.until))).collect()
+    }
+
+    /// Reads the icons in these folders: the one of the server or of a TeamSpeak client.
+    pub fn take_icons(&mut self, dirs: &[PathBuf]) -> Result<()> {
+        let mut files = icon_files(dirs)?;
+        let mut icons = Icons::default();
+        let mut numbers = HashMap::new();
+        // If there is not room for all, those of the groups are more important.
+        let used: BTreeSet<u32> = self.group_icons().map(|(icon, _)| icon).collect();
+        let used: Vec<_> = (used.iter())
+            .filter_map(|n| files.remove_entry(n))
+            .collect();
+        for (number, path) in used.into_iter().chain(files) {
+            match read_icon(&path) {
+                Some(data) if icons.files.len() < store::MAX_ICONS => {
+                    numbers.insert(number, icon_id(&data));
+                    icons.files.push(data);
+                }
+                _ => icons.skipped += 1,
+            }
+        }
+        // VoxDen numbers icons by their content. That is another number for files that were
+        // converted, and for some that TeamSpeak itself has under a number that does not fit.
+        for (_, name, value) in &mut self.rights {
+            if name == "i_icon_id" {
+                if let Some(number) = numbers.get(&(value.value as u32)) {
+                    value.value = *number as i32;
+                }
+            }
+        }
+        self.icons = Some(icons);
+        Ok(())
+    }
+
+    /// The icon files that were taken, for the store.
+    pub fn icons(&self) -> &[Vec<u8>] {
+        self.icons.as_ref().map_or(&[], |i| &i.files)
+    }
+
+    /// Groups with an icon that is a file, not one of those every client has.
+    fn group_icons(&self) -> impl Iterator<Item = (u32, &str)> {
+        self.rights.iter().filter_map(|(target, name, value)| {
+            let icon = value.value as u32;
+            let Target::Group(kind, id) = target else {
+                return None;
+            };
+            let group = self
+                .groups
+                .iter()
+                .find(|g| g.id == *id && g.kind == *kind)?;
+            (name == "i_icon_id" && icon >= OWN_ICONS).then_some((icon, group.name.as_str()))
+        })
+    }
+
+    /// Which groups lose their icon, and where it may still be.
+    fn icon_note(&self) -> Option<String> {
+        let taken: HashSet<u32> = self.icons().iter().map(|data| icon_id(data)).collect();
+        let missing: Vec<&str> = self
+            .group_icons()
+            .filter(|(icon, _)| !taken.contains(icon))
+            .map(|(_, group)| group)
+            .collect();
+        let skipped = self.icons.as_ref().map_or(0, |i| i.skipped);
+        let mut note = String::new();
+        if skipped > 0 {
+            note += &format!(
+                "Icon files left out: {skipped} (too large, no picture, or more than {} files). ",
+                store::MAX_ICONS
+            );
+        }
+        if !missing.is_empty() {
+            note += &format!(
+                "The icons of these groups are missing: {}. Name the folder they are in with \
+                 --icons. ",
+                missing.join(", ")
+            );
+            if !self.uid.is_empty() {
+                use base64::{engine::general_purpose::STANDARD, Engine};
+                let folder = STANDARD.encode(&self.uid);
+                note += &format!(
+                    "Icons the server has lost are often still on the computer of somebody who \
+                     uses it, in %APPDATA%\\TS3Client\\cache\\{folder}\\icons "
+                );
+            }
+        }
+        (!note.is_empty()).then(|| note.trim_end().to_string())
+    }
+
     /// What will be taken over and what will not, for the admin to read first.
     pub fn report(&self) -> String {
         let mut out = String::new();
@@ -587,8 +715,7 @@ impl Ts3 {
                 .collect()
         };
         let (kept, locked) = (with_password(true), with_password(false));
-        let bans = self.bans.iter().filter(|b| plain_ip(&b.ip).is_some());
-        let bans = bans.count();
+        let bans = self.ip_bans().len();
 
         line(format!(
             "TeamSpeak 3 server \"{}\", port {}",
@@ -608,6 +735,9 @@ impl Ts3 {
         line(format!("  {:>6}  rights", self.right_count));
         let noun = if bans == 1 { "ban" } else { "bans" };
         line(format!("  {bans:>6}  {noun} by IP address"));
+        if let Some(icons) = &self.icons {
+            line(format!("  {:>6}  icons", icons.files.len()));
+        }
 
         let mut notes: Vec<String> = Vec::new();
         if !kept.is_empty() {
@@ -639,10 +769,11 @@ impl Ts3 {
                  \"{name}\" takes that place: {count} rights are adjusted for it."
             ));
         }
-        let other_bans = self.bans.len() - bans;
+        let other_bans = self.bans.iter().filter(|b| plain_ip(&b.ip).is_none());
+        let other_bans = other_bans.count();
         if other_bans > 0 {
             notes.push(format!(
-                "{other_bans} bans by name, identity or address pattern cannot be taken over. \
+                "Bans by name, identity or address pattern cannot be taken over: {other_bans}. \
                  People who are banned by identity get no key."
             ));
         }
@@ -665,6 +796,7 @@ impl Ts3 {
                     .into(),
             );
         }
+        notes.extend(self.icon_note());
         if !notes.is_empty() {
             line("\nPlease note:".into());
             for note in notes {
@@ -811,7 +943,7 @@ impl Ts3 {
                 };
                 store::set_right(tx, on, name, Some(*value))?;
             }
-            for (ban, ip) in self.bans.iter().filter_map(|b| Some((b, plain_ip(&b.ip)?))) {
+            for (ban, ip) in self.ip_bans() {
                 tx.execute(
                     "INSERT INTO bans (ip, nick, reason, by, until) SELECT ?1, ?2, ?3, ?4, ?5
                         WHERE NOT EXISTS (SELECT 1 FROM bans WHERE ip = ?1 AND until = ?5)",
@@ -890,35 +1022,46 @@ fn wrapped(text: &str, indent: usize) -> String {
     out
 }
 
-/// The icon files of a TeamSpeak 3 server, named `icon_` and their CRC32, as VoxDen numbers
-/// them too. Returns those it takes and how many others there are.
-pub fn read_icons(dir: &Path) -> Result<(Vec<Vec<u8>>, usize)> {
-    let entries = fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?;
-    let mut names: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("icon_"))
-        })
-        .collect();
-    names.sort();
-    let (mut taken, mut skipped) = (Vec::new(), 0);
-    for path in names {
-        // Not read at all if it cannot be an icon.
-        let size = fs::metadata(&path).map_or(u64::MAX, |m| m.len());
-        if size > MAX_ICON_BYTES as u64 {
-            skipped += 1;
-            continue;
-        }
-        let data = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-        if is_icon(&data) && taken.len() < store::MAX_ICONS {
-            taken.push(data);
-        } else {
-            skipped += 1;
+/// The icon files in these folders by their number: they are named `icon_` and that number.
+/// If two folders have the same one, the first counts.
+fn icon_files(dirs: &[PathBuf]) -> Result<BTreeMap<u32, PathBuf>> {
+    let mut files = BTreeMap::new();
+    for dir in dirs {
+        let entries = fs::read_dir(dir);
+        for entry in entries.with_context(|| format!("cannot read {}", dir.display()))? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|n| n.to_str());
+            let number = name.and_then(|n| n.strip_prefix("icon_")?.parse().ok());
+            if let Some(number) = number {
+                files.entry(number).or_insert(path);
+            }
         }
     }
-    Ok((taken, skipped))
+    Ok(files)
+}
+
+/// The file as a small PNG, `None` if it cannot be one.
+fn read_icon(path: &Path) -> Option<Vec<u8>> {
+    // Not read at all if it cannot be an icon.
+    if fs::metadata(path).ok()?.len() > MAX_ICON_BYTES as u64 {
+        return None;
+    }
+    let data = fs::read(path).ok()?;
+    if is_icon(&data) {
+        return Some(data);
+    }
+    // TeamSpeak also takes GIF, JPEG and BMP.
+    let mut reader = image::ImageReader::new(Cursor::new(&data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_ICON_SIDE);
+    limits.max_image_height = Some(MAX_ICON_SIDE);
+    reader.limits(limits);
+    let mut png = Cursor::new(Vec::new());
+    let picture = reader.decode().ok()?.to_rgba8();
+    picture.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner()).filter(|png| is_icon(png))
 }
 
 /// Only the user may read the keys.
@@ -968,6 +1111,7 @@ mod tests {
                 (1, 'virtualserver_name', 'Clan'), (2, 'virtualserver_name', 'Other'),
                 (1, 'virtualserver_flag_password', '1'),
                 (1, 'virtualserver_keypair', 'test key pair'),
+                (1, 'virtualserver_unique_identifier', 'server uid'),
                 (1, 'virtualserver_default_server_group', '8'),
                 (1, 'virtualserver_default_channel_group', '8'),
                 (1, 'virtualserver_default_channel_admin_group', '5');
@@ -1012,7 +1156,8 @@ mod tests {
              INSERT INTO bans VALUES (1, 1, '192\\.0\\.2\\.7', '', '', 'spam', 'Ann', 1, 0),
                 (2, 1, '192.0.2.*', '', '', '', 'Ann', 1, 0),
                 (3, 1, '', 'eveuid=', '', '', 'Ann', 1, 0),
-                (4, 1, '192.0.2.8', '', '', 'over', 'Ann', 1, 60);",
+                (4, 1, '192.0.2.8', '', '', 'over', 'Ann', 1, 60),
+                (5, 1, '192.0.2.7', '', '', 'again', 'Ann', 2, 0);",
         );
         for table in ["group_server_to_client", "group_channel_to_client"] {
             sql += &format!(
@@ -1072,9 +1217,104 @@ mod tests {
         ] {
             fs::write(dir.path().join(name), data).unwrap();
         }
-        let (taken, skipped) = read_icons(dir.path()).unwrap();
-        assert_eq!((taken, skipped), (vec![png], 2));
-        assert!(read_icons(&dir.path().join("missing")).is_err());
+        let files = icon_files(&[dir.path().into()]).unwrap();
+        assert_eq!(files.keys().copied().collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(read_icon(&files[&1]), Some(png));
+        assert_eq!(read_icon(&files[&2]), None, "a GIF without a picture");
+        assert_eq!(read_icon(&files[&3]), None, "too large");
+        assert!(icon_files(&[dir.path().join("missing")]).is_err());
+    }
+
+    #[test]
+    fn groups_keep_their_icons() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ts3server.sqlitedb");
+        artificial(&file);
+        let picture = |format, side| {
+            let mut out = Cursor::new(Vec::new());
+            let image = image::RgbImage::from_pixel(side, side, image::Rgb([200, 0, 0]));
+            image.write_to(&mut out, format).unwrap();
+            out.into_inner()
+        };
+        let read_again = || read(&file, Some(1)).unwrap();
+        let mut ts3 = read_again();
+        assert!(ts3.report().contains("groups are missing: Clan"));
+        let folder = "TS3Client\\cache\\c2VydmVyIHVpZA==\\icons";
+        assert!(ts3.report().contains(folder), "{}", ts3.report());
+
+        let icons = dir.path().join("icons");
+        fs::create_dir(&icons).unwrap();
+        ts3.take_icons(std::slice::from_ref(&icons)).unwrap();
+        assert!(ts3.report().contains("groups are missing: Clan"));
+
+        // Its number does not fit the content, and it is no PNG.
+        let gif = picture(image::ImageFormat::Gif, 16);
+        fs::write(icons.join("icon_4000000000"), gif).unwrap();
+        let other = picture(image::ImageFormat::Png, 16);
+        fs::write(icons.join(format!("icon_{}", icon_id(&other))), &other).unwrap();
+        let wide = picture(image::ImageFormat::Gif, 65);
+        fs::write(icons.join("icon_5000"), wide).unwrap();
+        let mut ts3 = read_again();
+        ts3.take_icons(&[icons]).unwrap();
+        let report = ts3.report();
+        assert!(report.contains("2  icons"), "{report}");
+        assert!(!report.contains("are missing"), "{report}");
+        assert!(report.contains("Icon files left out: 1"), "{report}");
+        assert!(ts3.icons().iter().all(|i| is_icon(i)));
+
+        let mut store = Store::in_memory(&ChannelConfig::defaults()).unwrap();
+        ts3.apply(&mut store).unwrap();
+        for data in ts3.icons() {
+            store.add_icon(data).unwrap().unwrap();
+        }
+        let clan = store.groups.iter().find(|g| g.name == "Clan").unwrap();
+        let icon = store.rules.needed(On::Group(clan.id), "i_icon_id") as u32;
+        assert!(store.icons.contains(&icon), "the group shows its icon");
+    }
+
+    /// The same content as a dump of MariaDB.
+    fn dumped(file: &Path) -> String {
+        let db = Connection::open(file).unwrap();
+        let mut out = String::from("-- MariaDB dump 10.19\n");
+        for table in TABLES {
+            let mut query = db.prepare(&format!("SELECT * FROM {table}")).unwrap();
+            let names: Vec<String> = (query.column_names().iter())
+                .map(|n| format!("`{n}`"))
+                .collect();
+            let columns: Vec<String> = names.iter().map(|n| format!("{n} text")).collect();
+            writeln!(out, "CREATE TABLE `{table}` ({});", columns.join(", ")).unwrap();
+            let mut rows = query.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                let values: Vec<String> = (0..names.len())
+                    .map(|i| match row.get_ref(i).unwrap() {
+                        ValueRef::Integer(n) => n.to_string(),
+                        _ => {
+                            let text = text(row, i).unwrap();
+                            format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+                        }
+                    })
+                    .collect();
+                writeln!(out, "INSERT INTO `{table}` VALUES ({});", values.join(",")).unwrap();
+            }
+        }
+        out + "-- Dump completed\n"
+    }
+
+    #[test]
+    fn a_dump_says_the_same_as_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, dump) = (dir.path().join("ts3.db"), dir.path().join("ts3.sql"));
+        artificial(&file);
+        let sql = dumped(&file);
+        fs::write(&dump, &sql).unwrap();
+        let of = |file: &Path| format!("{:?}", read(file, Some(1)).unwrap().rights);
+        assert_eq!(of(&file), of(&dump));
+        let of = |file: &Path| read(file, Some(1)).unwrap().report();
+        assert_eq!(of(&file), of(&dump));
+
+        fs::write(&dump, sql.replace("`bans`", "`else`")).unwrap();
+        let error = format!("{:#}", read(&dump, Some(1)).unwrap_err());
+        assert!(error.contains("no table \"bans\""), "{error}");
     }
 
     #[test]
@@ -1101,7 +1341,7 @@ mod tests {
             "1 ban by IP",
             "keep their password from TeamSpeak 3 until an admin sets a new one: B",
             "They stay closed until an admin sets a new one: Last",
-            "2 bans by name",
+            "address pattern cannot be taken over: 2",
             "\"Server Admin\" takes that place",
             "voxden-server.toml",
             "b_client_use_channel_commander",

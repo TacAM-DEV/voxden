@@ -4669,6 +4669,7 @@ dependencies = [
  "futures-util",
  "hyper",
  "hyper-util",
+ "image",
  "quinn",
  "rcgen",
  "rusqlite",

@@ -3,8 +3,9 @@
 VoxDen can take over a TeamSpeak 3 server: channels, groups, members, rights and bans.
 Rights work the same way and keep their names, so nothing has to be converted.
 
-The import reads a **copy of the server's database file**, `ts3server.sqlitedb`. It never
-changes that file, needs no admin login and no connection to the old server.
+The import reads a **copy of the server's database**: the file `ts3server.sqlitedb`, or a dump
+if the server [uses MariaDB](#servers-with-mariadb). It never changes that file, needs no admin
+login and no connection to the old server.
 
 ## Steps
 
@@ -41,9 +42,39 @@ changes that file, needs no admin login and no connection to the old server.
 
    <img src="images/usekey.png" alt="The window Use a key with a key entered" width="820">
 
-**Icons of groups** come along with `--icons FOLDER`, where FOLDER is the icon folder of the
-TeamSpeak server: `files/virtualserver_1/internal/icons` in its folder (`1` is the server
-ID). Copy it along with the database.
+### Icons of groups
+
+They are not in the database, but in a folder of their own. Name it with `--icons FOLDER`:
+
+- **From the server:** `files/virtualserver_1/internal/icons` in its folder (`1` is the server
+  ID). Copy it along with the database.
+- **From a TeamSpeak client**, if the server has lost them: every client keeps the icons it has
+  seen, so everybody still sees them although the files are gone. The report names the groups
+  without an icon and the folder to look in, on the computer of somebody who uses the server:
+  `%APPDATA%\TS3Client\cache\…\icons`.
+
+`--icons` can be given several times; if an icon is in two folders, the first one counts. GIF,
+JPEG and BMP files become PNG files. Files over 8 KB or 64×64 pixels are left out.
+
+### Servers with MariaDB
+
+They have no `ts3server.sqlitedb`. Make a dump of the database instead; the TeamSpeak server
+can keep running:
+
+```
+mariadb-dump --single-transaction --result-file=ts3.sql -u root -p teamspeak
+```
+
+`teamspeak` is the name of the database. If MariaDB runs in Docker:
+
+```
+docker exec CONTAINER sh -c 'mariadb-dump --single-transaction -u root -p"$MYSQL_ROOT_PASSWORD" teamspeak' > ts3.sql
+```
+
+(or `$MARIADB_ROOT_PASSWORD`, whichever the container was started with). Then use `ts3.sql`
+in place of `ts3server.sqlitedb` in all steps. Dumps of `mysqldump` work the same way.
+
+### Another data folder
 
 If the server does not use the current folder for its data, name it first:
 `voxden-server DATA_DIR import-ts3 ...`
@@ -61,6 +92,8 @@ docker compose start
 docker compose exec voxden cat /data/ts3-keys.txt
 docker compose exec voxden rm /data/ts3-keys.txt      # when everybody has their key
 ```
+
+For the icons, add `-v $PWD/icons:/icons:ro` before `voxden` and `--icons /icons` at the end.
 
 If it cannot read the file: `chmod 644 ts3server.sqlitedb`, and delete the copy afterwards.
 
@@ -92,7 +125,7 @@ old one has not been used.
 | Hiding who is in a channel (subscribe power) | No, everybody sees it |
 | Rights for text messages and pokes | Same, they work at once |
 | Rights for profile pictures, connection details and IP addresses | Same, they work at once |
-| Icons of groups | Same, with `--icons` (see below); the icons TeamSpeak has built in show pictures of VoxDen |
+| Icons of groups | Same, with [`--icons`](#icons-of-groups); the icons TeamSpeak has built in show pictures of VoxDen |
 | Files, offline messages, complaints | No |
 | Profile pictures (avatars) | No, everybody sets theirs again |
 
@@ -102,8 +135,6 @@ when VoxDen gets the feature.
 One thing is adjusted: on a TeamSpeak server the query admin stands above all groups, and
 groups made that way often ask for more power than any group has. VoxDen has no query
 admin, so the group with the most power takes that place and can manage everything.
-
-Servers that use MariaDB instead of the file cannot be imported.
 
 ## Privacy
 

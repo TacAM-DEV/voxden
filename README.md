@@ -71,6 +71,8 @@ This only prints a report:
 voxden-server import-ts3 ts3server.sqlitedb
 ```
 
+If it uses MariaDB, a [dump](docs/teamspeak-import.md#servers-with-mariadb) works just as well.
+
 With `--apply` it takes over the channel tree, all groups with their members, all rights and
 bans by IP address. Everybody with a group gets a one-time key that gives them their old rights
 back. **[The whole move, step by step](docs/teamspeak-import.md)**

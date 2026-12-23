@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Import of TeamSpeak 3 servers that use MariaDB:** `voxden-server import-ts3` also reads a dump
+  of `mariadb-dump` or `mysqldump`.
+- **Icons of groups that the TeamSpeak server has lost** can come from the cache of a TeamSpeak
+  client. The report names the groups without an icon and the folder to look in; `--icons` can be
+  given several times. GIF, JPEG and BMP icons are taken over too, and icons whose number does not
+  fit their file.
+- The report of the import counts bans of the same address only once, as they are stored.
 - **Delete sound packs:** ✖ next to a pack in *Settings > Sounds* deletes it after a question. Only
   packs in VoxDen's own folder have it; the folder of TeamSpeak is never touched.
 

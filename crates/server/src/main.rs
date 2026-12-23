@@ -27,10 +27,11 @@ Commands:
   member-key NAME    prints a new key for a member of an imported server
   import-ts3 FILE [--server ID] [--icons FOLDER] [--apply]
                      shows what can be taken over from a TeamSpeak 3 server;
-                     FILE is a copy of its ts3server.sqlitedb. With --apply
-                     it replaces the channels, groups and rights in DATA_DIR.
-                     FOLDER holds the icons of the groups, for example
-                     files/virtualserver_1/internal/icons.";
+                     FILE is a copy of its ts3server.sqlitedb, or a dump if it
+                     uses MariaDB. With --apply it replaces the channels,
+                     groups and rights in DATA_DIR. FOLDER holds the icons of
+                     the groups, for example files/virtualserver_1/internal/icons
+                     of the server or the cache of a TeamSpeak client.";
 
 const API_ADDRESS: &str = "127.0.0.1:9991";
 
@@ -44,7 +45,7 @@ enum Command {
     ImportTs3 {
         file: PathBuf,
         server: Option<i64>,
-        icons: Option<PathBuf>,
+        icons: Vec<PathBuf>,
         apply: bool,
     },
     Help,
@@ -69,13 +70,13 @@ fn parse(args: &[&str]) -> Option<(PathBuf, Command)> {
         ["admin-key"] => Command::AdminKey,
         ["member-key", name] => Command::MemberKey(name.to_string()),
         ["import-ts3", options @ ..] => {
-            let (mut file, mut server, mut icons, mut apply) = (None, None, None, false);
+            let (mut file, mut server, mut icons, mut apply) = (None, None, Vec::new(), false);
             let mut options = options.iter();
             while let Some(option) = options.next() {
                 match *option {
                     "--apply" => apply = true,
                     "--server" => server = Some(options.next()?.parse().ok()?),
-                    "--icons" => icons = Some(options.next()?.into()),
+                    "--icons" => icons.push(options.next()?.into()),
                     path if file.is_none() && !path.starts_with('-') => file = Some(path.into()),
                     _ => return None,
                 }
@@ -108,7 +109,7 @@ async fn main() -> Result<()> {
             server,
             icons,
             apply,
-        } => import(&dir, &file, server, icons.as_deref(), apply),
+        } => import(&dir, &file, server, &icons, apply),
         Command::Help => {
             println!("{USAGE}");
             Ok(())
@@ -127,18 +128,14 @@ fn import(
     dir: &Path,
     file: &Path,
     server: Option<i64>,
-    icons: Option<&Path>,
+    icons: &[PathBuf],
     apply: bool,
 ) -> Result<()> {
-    let ts3 = ts3::read(file, server)?;
-    println!("{}", ts3.report());
-    let icons = icons.map(ts3::read_icons).transpose()?;
-    if let Some((files, skipped)) = &icons {
-        println!(
-            "Icons: {} taken over, {skipped} skipped (no small PNG, or more than 100).",
-            files.len()
-        );
+    let mut ts3 = ts3::read(file, server)?;
+    if !icons.is_empty() {
+        ts3.take_icons(icons)?;
     }
+    println!("{}", ts3.report());
     if !apply {
         println!("Nothing has been changed. Add --apply to take it over.");
         return Ok(());
@@ -151,8 +148,8 @@ fn import(
         println!("What VoxDen had before is saved in {}.", backup.display());
     }
     let keys = ts3.apply(&mut store)?;
-    for data in icons.into_iter().flat_map(|(files, _)| files) {
-        if store.add_icon(&data)?.is_none() {
+    for data in ts3.icons() {
+        if store.add_icon(data)?.is_none() {
             println!("There is no room for more icons, the others are left out.");
             break;
         }
@@ -321,7 +318,7 @@ mod tests {
         let import = |apply, server| Command::ImportTs3 {
             file: "ts.db".into(),
             server,
-            icons: None,
+            icons: Vec::new(),
             apply,
         };
         assert_eq!(
@@ -333,13 +330,13 @@ mod tests {
             Some(("/data".into(), import(true, Some(2))))
         );
         assert_eq!(
-            parsed(&["import-ts3", "ts.db", "--icons", "i"]),
+            parsed(&["import-ts3", "ts.db", "--icons", "i", "--icons", "j"]),
             Some((
                 ".".into(),
                 Command::ImportTs3 {
                     file: "ts.db".into(),
                     server: None,
-                    icons: Some("i".into()),
+                    icons: vec!["i".into(), "j".into()],
                     apply: false,
                 }
             ))

@@ -9,6 +9,7 @@ mod hub;
 mod rights;
 pub mod store;
 pub mod ts3;
+mod ts3_dump;
 
 use std::{
     collections::HashMap,

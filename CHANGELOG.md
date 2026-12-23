@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 – 2026-12-23
 
+Protocol 12. Works with servers and clients of 0.2 to 0.12. The picture of the server needs both
+new, the import only the new server, everything else only the new client.
+
+- **A picture for the server** at the top right, as in TeamSpeak 3, with a page behind it if you
+  like: *Server > Server picture…*. The server keeps it, so no web address learns who is there.
 - **Channel names with lines, stars and brackets** such as `╠●Talk` or `《★》` no longer show empty
   boxes: VoxDen takes missing characters from other fonts of the system.
 - `[*cspacer]` and other combinations with `*` fill the line like `[*spacer]`. The title of the chat

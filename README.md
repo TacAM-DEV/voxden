@@ -15,7 +15,7 @@
 
 <p align="center"><img src="docs/images/client.png" alt="The VoxDen client: channels and users on the left; on the right a user, her profile picture large below the lines about her; the messages in the channel below" width="820"></p>
 
-> **Early version (0.12.1):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
+> **Early version (0.13.0):** expect changes. VoxDen uses its own protocol, so TeamSpeak or
 > Mumble clients cannot connect.
 
 ## Features
@@ -36,14 +36,14 @@
 - Pokes never get in front of a game
 
 **Run your server**
-- Takes over a TeamSpeak 3 server: channels, groups, members, rights and bans
+- Takes over a TeamSpeak 3 server, with SQLite or MariaDB: channels, groups, members, rights and bans
 - Groups and rights like in TeamSpeak 3; kick, ban and move users, manage channels
 - [HTTP API](docs/api.md) for tournament tools, bots and websites
 - Optional server password; Windows, Linux or Docker
 
 **Chat**
 - Text messages to the channel, to single users or to the whole server; nothing is stored
-- Profile pictures, away with a reason, connection details such as ping and packet loss
+- Profile pictures, a [picture for the server](docs/client.md#the-picture-of-the-server), away with a reason, connection details such as ping and packet loss
 - In English and German
 - Installer for Windows that takes over your settings, hotkeys and sounds from TeamSpeak
 - The client updates itself, after asking, with signed updates

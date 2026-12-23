@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.13.1 – 2026-12-23
+
+Only the client is new. Works with servers of 0.2 to 0.13.
 
 - **Descriptions of channels show the BBCode of TeamSpeak 3:** bold, italic, colors, sizes, links,
   lists, lines, centered text and pictures, also moving ones. Pictures from the web load only after

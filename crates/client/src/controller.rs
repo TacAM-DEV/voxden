@@ -1004,6 +1004,8 @@ mod tests {
         wait_for("noticing", || {
             matches!(*shared.phase.lock().unwrap(), Phase::Reconnecting)
         });
+        // The old server gives it back a moment after its end.
+        wait_for("a free port", || std::net::UdpSocket::bind(address).is_ok());
         let (_, endpoint, _, _) = start(address);
         wait_for("reconnecting", || online() && is(&name));
         // Being taken back after the reconnect is no channel change of the user.

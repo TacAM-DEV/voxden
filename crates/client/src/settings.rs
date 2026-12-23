@@ -78,6 +78,8 @@ pub struct Settings {
     pub bookmarks: Vec<Bookmark>,
     /// Address to certificate fingerprint of servers the user trusts.
     pub known_servers: BTreeMap<String, String>,
+    /// Addresses of servers whose descriptions load their pictures without asking.
+    pub pictures_from: BTreeSet<String>,
     /// The user backed up the identity at least once; until then VoxDen reminds of it.
     pub identity_backed_up: bool,
     /// The close button hides the window in the tray instead of ending VoxDen.
@@ -120,6 +122,7 @@ impl Default for Settings {
             blocked: BTreeMap::new(),
             bookmarks: Vec::new(),
             known_servers: BTreeMap::new(),
+            pictures_from: BTreeSet::new(),
             identity_backed_up: false,
             close_to_tray: false,
             minimize_to_tray: false,

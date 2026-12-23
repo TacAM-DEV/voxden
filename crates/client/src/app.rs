@@ -27,6 +27,7 @@ use crate::{
     banner::{self, Banner},
     chat::{LogKind, MuteState, OLD_CLIENT, TOO_OLD},
     controller::{because, Controller, Phase, Shared},
+    description::Description,
     drag::{self, Dragged, Drop, Place},
     hotkey::{self, Recorded, Recorder},
     icons::{self, Icon},
@@ -110,6 +111,7 @@ pub struct App {
     admin: Admin,
     profiles: Profiles,
     banner: Banner,
+    description: Description,
     badges: Badges,
     updater: Updater,
     logo: TextureHandle,
@@ -232,6 +234,7 @@ impl App {
             admin: Admin::default(),
             profiles: Profiles::default(),
             banner: Banner::default(),
+            description: Description::default(),
             badges: Badges::default(),
             updater,
             logo: ctx.load_texture("logo", image, options),
@@ -1040,7 +1043,9 @@ impl App {
                 facts(ui, &list);
                 if !channel.description.is_empty() {
                     ui.add_space(4.0);
-                    ui.label(&channel.description);
+                    let text = &channel.description;
+                    self.description
+                        .show(ui, &self.shared, &mut self.settings, text);
                 }
                 if channel.echo {
                     ui.label(tr(
@@ -1842,6 +1847,7 @@ impl App {
                     ui.separator();
                 }
                 self.blocked_list(ui);
+                self.picture_servers(ui);
             }
             SettingsTab::Sounds => self.sound_settings(ui),
             SettingsTab::Voice => self.voice_settings(ui),
@@ -1946,6 +1952,19 @@ impl App {
                 tf("That did not work: {error}", &[&error]),
             );
         }
+    }
+
+    fn picture_servers(&mut self, ui: &mut egui::Ui) {
+        if self.settings.pictures_from.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        ui.label(tr("Load pictures in descriptions without asking on"));
+        self.settings.pictures_from.retain(|server| {
+            let mut keep = true;
+            ui.checkbox(&mut keep, server);
+            keep
+        });
     }
 
     fn blocked_list(&mut self, ui: &mut egui::Ui) {

@@ -206,20 +206,25 @@ impl Updater {
     }
 }
 
-fn get(source: &str, name: &str) -> Result<ureq::Body> {
+pub fn agent(https_only: bool, timeout: Duration) -> ureq::Agent {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(provider)
         .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    ureq::Agent::config_builder()
         .tls_config(tls)
-        // The tests have a server of their own.
-        .https_only(!cfg!(test) && !source.starts_with("http://127.0.0.1"))
+        .https_only(https_only)
         .user_agent("voxden")
         .timeout_connect(Some(Duration::from_secs(15)))
-        .timeout_global(Some(Duration::from_secs(15 * 60)))
+        .timeout_global(Some(timeout))
         .build()
-        .into();
+        .into()
+}
+
+fn get(source: &str, name: &str) -> Result<ureq::Body> {
+    // The tests have a server of their own.
+    let https_only = !cfg!(test) && !source.starts_with("http://127.0.0.1");
+    let agent = agent(https_only, Duration::from_secs(15 * 60));
     let response = agent.get(format!("{source}/{name}")).call();
     Ok(response
         .with_context(|| tf("cannot load {name}", &[&name]))?

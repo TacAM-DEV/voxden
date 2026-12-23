@@ -7,6 +7,7 @@
 - [Links to a server or channel](#links-to-a-server-or-channel)
 - [Messages, pokes and away](#messages-pokes-and-away)
 - [Icons of groups](#icons-of-groups)
+- [Descriptions of channels](#descriptions-of-channels)
 - [The picture of the server](#the-picture-of-the-server)
 - [Profile pictures and connection details](#profile-pictures-and-connection-details)
 - [Sounds](#sounds)
@@ -142,7 +143,7 @@ tab has something new.
 - They are encrypted on their way, also those to a single user, but like voice they pass
   through the server in readable form.
 - Addresses with `http://`, `https://` or `voxden://` can be clicked. VoxDen never loads anything from them
-  by itself.
+  by itself; for pictures in [descriptions](#descriptions-of-channels) it asks first.
 
 Right-click a user to **poke** them: they hear a sound, see your text in a small window inside
 VoxDen, and the task bar blinks. It never gets in front of a game. **Away** is the clock in the
@@ -166,6 +167,33 @@ put their name before or after the nickname, such as *[Admin] Alex*. Admins set 
 group in *Permissions*, see [rights](rights.md).
 
 <img src="images/group-icons.png" alt="Alex in the list with the red shield of the group Admin at the end of his row, and the shield with the group name below his name on the right" width="820">
+
+## Descriptions of channels
+
+Select a channel to read its description. It can have the BBCode of TeamSpeak 3, so descriptions
+from there look as they did:
+
+| BBCode | |
+| --- | --- |
+| `[b]` `[i]` `[u]` `[s]` | bold, italic, underlined, struck through |
+| `[color=red]` `[color=#ff8800]` | color; one that is hard to read on the background is adjusted |
+| `[size=14]` `[size=+2]` | size in points, or compared with normal text |
+| `[url]https://example.org[/url]` `[url=https://example.org]text[/url]` | link |
+| `[img]https://example.org/a.png[/img]` | picture: PNG, JPEG, GIF, WebP or BMP, also moving ones, up to 10 MB |
+| `[center]` `[left]` `[right]` | where the text is |
+| `[list]` `[list=1]` with `[*]` | list with dots or numbers |
+| `[hr]` | line from side to side |
+
+Everything but `[*]` and `[hr]` ends with the same name and a slash, such as `[/b]`.
+
+<img src="images/description.png" alt="The channel Game 1 with a centered orange title, a line, a list with colored names and a link, and above it the question whether to show the pictures" width="820">
+
+Pictures are on web servers of others, and whoever runs those sees the IP address of everybody who
+loads them. So VoxDen names the addresses and loads nothing until you click *Show pictures*, or
+*Always on this server*, which you can take back in *Settings > General*. They are loaded only with
+`https://` and never from your own network.
+
+Files that were on the TeamSpeak server itself (`ts3image://`) cannot be shown, only their names.
 
 ## The picture of the server
 

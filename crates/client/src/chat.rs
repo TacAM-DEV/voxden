@@ -464,18 +464,23 @@ fn message(ui: &mut Ui, shared: &Shared, text: &str) {
         if !is_link {
             ui.label(part);
         } else if ui.link(part).clicked() {
-            if crate::link::is_link(part) {
-                *shared.link.lock().unwrap() = Some(part.to_string());
-                ui.ctx().request_repaint();
-            } else {
-                open_link(part);
-            }
+            follow(ui.ctx(), shared, part);
         }
     }
 }
 
+/// Links to channels in VoxDen, others in the browser.
+pub fn follow(ctx: &egui::Context, shared: &Shared, link: &str) {
+    if crate::link::is_link(link) {
+        *shared.link.lock().unwrap() = Some(link.to_string());
+        ctx.request_repaint();
+    } else {
+        open_link(link);
+    }
+}
+
 /// Splits a text into addresses that can be clicked and the rest.
-fn parts(text: &str) -> Vec<(&str, bool)> {
+pub fn parts(text: &str) -> Vec<(&str, bool)> {
     let mut parts = Vec::new();
     let mut plain = 0;
     let mut at = 0;

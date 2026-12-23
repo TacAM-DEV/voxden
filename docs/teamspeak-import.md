@@ -112,6 +112,7 @@ old one has not been used.
 | TeamSpeak 3 | VoxDen |
 | --- | --- |
 | Channel tree with order, names, topics, descriptions | Same |
+| BBCode in descriptions | Same, with pictures from the web, see [descriptions](client.md#descriptions-of-channels); not files of the TeamSpeak server |
 | User limit and needed talk power of a channel | Same |
 | Server groups and channel groups with their members | Same |
 | Rights of groups, channels, users and users in a channel, with skip, negate and grant | Same |

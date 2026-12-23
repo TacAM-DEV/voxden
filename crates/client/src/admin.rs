@@ -1622,7 +1622,11 @@ impl ChannelForm {
         focus(&line(ui, &mut spec.name, "", MAX_CHANNEL_NAME_CHARS, false));
         ui.label(tr("Topic"));
         line(ui, &mut spec.topic, "", MAX_TOPIC_CHARS, false);
-        ui.label(tr("Description"));
+        let hint = "[b] [i] [u] [s] [color=red] [size=14] [center]\n\
+            [url]https://…[/url] [url=https://…]…[/url]\n[img]https://…[/img]\n\
+            [list][*]…[/list] [hr]";
+        ui.label(tr("Description, also with BBCode"))
+            .on_hover_text(hint);
         let edit = TextEdit::multiline(&mut spec.description)
             .char_limit(MAX_DESCRIPTION_CHARS)
             .desired_rows(3)

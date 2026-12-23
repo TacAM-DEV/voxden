@@ -33,7 +33,7 @@ const MAX_FILE: u64 = 50_000_000;
 const ENDINGS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const ASK_AGAIN: Duration = Duration::from_secs(10);
 
-fn open(data: &[u8], max_side: u32) -> Result<DynamicImage> {
+pub fn open(data: &[u8], max_side: u32) -> Result<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(max_side);

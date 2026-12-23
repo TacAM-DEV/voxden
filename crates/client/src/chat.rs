@@ -341,7 +341,9 @@ impl Chats {
     fn tabs(&mut self, ui: &mut Ui, room: Option<&Room>) {
         let channel = room.and_then(|r| r.channel(r.me()?.channel));
         let mut tabs = vec![(Tab::Server, tr("Server").to_string(), self.server.unread)];
-        let name = channel.map_or(tr("Channel").into(), |c| tf("Channel: {}", &[&c.name]));
+        let name = channel.map_or(tr("Channel").into(), |c| {
+            tf("Channel: {}", &[&voxden_core::room::title(c)])
+        });
         tabs.push((Tab::Channel, name, self.channel.unread));
         let people = self.people.iter();
         tabs.extend(people.map(|p| (Tab::Person(p.uid.clone()), p.nick.clone(), p.lines.unread)));

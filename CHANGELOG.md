@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Channel names with lines, stars and brackets** such as `╠●Talk` or `《★》` no longer show empty
+  boxes: VoxDen takes missing characters from other fonts of the system.
+- `[*cspacer]` and other combinations with `*` fill the line like `[*spacer]`. The title of the chat
+  leaves out the tag of a spacer.
+- Names that are too long for the list end with "…". The icons of somebody with many groups no longer
+  cover the name: half of the row stays free for it.
 - **Import of TeamSpeak 3 servers that use MariaDB:** `voxden-server import-ts3` also reads a dump
   of `mariadb-dump` or `mysqldump`.
 - **Icons of groups that the TeamSpeak server has lost** can come from the cache of a TeamSpeak

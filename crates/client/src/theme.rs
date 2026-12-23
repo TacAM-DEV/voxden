@@ -2,6 +2,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use ab_glyph::{Font, FontRef};
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke,
     TextStyle, Theme, ThemePreference, Vec2, Visuals,
@@ -203,7 +204,8 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
 }
 
-/// Windows' own interface font if there is one, egui's built-in font for the rest.
+/// Windows' own interface font if there is one, egui's built-in fonts for the rest, and fonts
+/// of the system for what those lack: names of channels are full of lines, stars and brackets.
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
@@ -220,12 +222,76 @@ fn fonts() -> FontDefinitions {
     };
     add(FontFamily::Proportional, "segoeui.ttf");
     add(FontFamily::Name("bold".into()), "segoeuib.ttf");
+    for (path, index, sample) in more_fonts() {
+        let name = format!("{} {index}", path.display());
+        if fonts.font_data.contains_key(&name) {
+            continue;
+        }
+        let Ok(data) = std::fs::read(&path) else {
+            continue;
+        };
+        if !has_character(&data, index, sample) {
+            continue;
+        }
+        let mut font = FontData::from_owned(data);
+        font.index = index;
+        fonts.font_data.insert(name.clone(), Arc::new(font));
+        for names in fonts.families.values_mut() {
+            names.push(name.clone());
+        }
+    }
     fonts
+}
+
+/// Whether egui can read the font and gets this character from it.
+fn has_character(data: &[u8], index: u32, character: char) -> bool {
+    FontRef::try_from_slice_and_index(data, index).is_ok_and(|f| f.glyph_id(character).0 != 0)
+}
+
+/// File, number of the font in it, and a character it is there for.
+#[cfg(windows)]
+fn more_fonts() -> Vec<(PathBuf, u32, char)> {
+    let Some(dir) = std::env::var_os("WINDIR") else {
+        return Vec::new();
+    };
+    let dir = PathBuf::from(dir).join("Fonts");
+    vec![
+        (dir.join("seguisym.ttf"), 0, '╠'),
+        (dir.join("msgothic.ttc"), 0, '《'),
+    ]
+}
+
+/// Every desktop has fontconfig, but not the same fonts.
+#[cfg(not(windows))]
+fn more_fonts() -> Vec<(PathBuf, u32, char)> {
+    let find = |character: char| {
+        let output = std::process::Command::new("fc-match")
+            .args(["-f", "%{index} %{file}"])
+            .arg(format!(":charset={:x}", character as u32))
+            .output()
+            .ok()?;
+        let text = String::from_utf8(output.stdout).ok()?;
+        let (index, file) = text.split_once(' ')?;
+        // The upper half says which style of a variable font: egui takes the normal one.
+        let index = index.parse::<u32>().ok()? & 0xffff;
+        Some((file.into(), index, character))
+    };
+    ['╠', '《', '٠'].into_iter().filter_map(find).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_fonts_are_left_out() {
+        let fonts = FontDefinitions::default();
+        let font = &fonts.font_data["Ubuntu-Light"].font;
+        assert!(has_character(font, 0, 'ä'));
+        assert!(!has_character(font, 0, '╠'), "the reason for more fonts");
+        assert!(!has_character(font, 1, 'ä'));
+        assert!(!has_character(b"no font", 0, 'ä'));
+    }
 
     #[test]
     fn desktop_theme() {

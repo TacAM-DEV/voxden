@@ -314,11 +314,25 @@ pub fn spacer(channel: &Channel) -> Option<Spacer<'_>> {
     Some(match kind {
         "c" => Spacer::Center(text),
         "r" => Spacer::Right(text),
-        "*" => Spacer::Fill(text),
+        // Also [*cspacer]: people combine them, and a line is what they want.
+        k if k.contains('*') && k.chars().all(|c| "*lcr".contains(c)) => Spacer::Fill(text),
         "" | "l" if ["---", "...", "___", "-.-", "-.."].contains(&text) => Spacer::Fill(text),
         "" | "l" => Spacer::Left(text),
         _ => return None,
     })
+}
+
+/// The name of a channel for a title: without the tag if it is a spacer with a text.
+pub fn title(channel: &Channel) -> &str {
+    let text = match spacer(channel) {
+        Some(Spacer::Left(t) | Spacer::Center(t) | Spacer::Right(t)) => t.trim(),
+        _ => "",
+    };
+    if text.is_empty() {
+        &channel.name
+    } else {
+        text
+    }
 }
 
 #[cfg(test)]
@@ -391,11 +405,30 @@ mod tests {
         };
         assert_eq!(kind("[cspacer]Games", 0).unwrap(), "Center(\"Games\")");
         assert_eq!(kind("[*spacer12]=", 0).unwrap(), "Fill(\"=\")");
+        assert_eq!(kind("[*cspacer66]__", 0).unwrap(), "Fill(\"__\")");
         assert_eq!(kind("[spacer0]---", 0).unwrap(), "Fill(\"---\")");
         assert_eq!(kind("[spacer1]", 0).unwrap(), "Left(\"\")");
-        for other in ["Games", "[xspacer]", "[clan] spacer", "spacer"] {
+        for other in [
+            "Games",
+            "[xspacer]",
+            "[*xspacer]",
+            "[clan] spacer",
+            "spacer",
+        ] {
             assert_eq!(kind(other, 0), None, "{other}");
         }
         assert_eq!(kind("[cspacer]Games", 5), None);
+        for (name, expected) in [
+            ("[cspacer1] Hall ", "Hall"),
+            ("[cspacer]", "[cspacer]"),
+            ("Games", "Games"),
+        ] {
+            let name = name.to_string();
+            let channel = Channel {
+                name,
+                ..Channel::default()
+            };
+            assert_eq!(title(&channel), expected);
+        }
     }
 }

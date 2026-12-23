@@ -25,6 +25,8 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 raw-window-handle = "0.6"
 rusqlite = { version = "0.37", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# What egui reads fonts with: a font it cannot read would end the program.
+ab_glyph = "0.2"
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
 
 [dev-dependencies]

@@ -617,6 +617,7 @@ impl App {
             selected: self.selection == Selection::Server,
             marks: &[],
             note: "",
+            right: 0.0,
         };
         let paint = |p: &egui::Painter, r| icons::paint(p, r, Icon::Server, colors.icon, None);
         let response = tree_row(ui, row, paint);
@@ -796,6 +797,7 @@ impl App {
                 &[]
             },
             note: "",
+            right: 0.0,
         };
         let response = tree_row(ui, row, |p, r| {
             if spacer.is_none() {
@@ -848,6 +850,10 @@ impl App {
         }
         let blocked = self.settings.is_blocked(&user.uid);
         let nick = room.shown_nick(user);
+        // They leave at least half of the row to the name: the first groups count most.
+        let mut looks = room.shown_groups(user);
+        looks.retain(|(_, look)| look.icon != 0);
+        looks.truncate(((ui.available_width() - indent) / 2.0 / BADGE).max(1.0) as usize);
         let row = Row {
             indent,
             text: &nick,
@@ -859,6 +865,7 @@ impl App {
             } else {
                 away.map_or("", String::as_str)
             },
+            right: looks.len() as f32 * BADGE,
         };
         let response = tree_row(ui, row, |p, rect| {
             let r = rect.width() / 2.0;
@@ -873,7 +880,7 @@ impl App {
         // As in TeamSpeak 3: the icons of the groups at the right end of the row.
         let painter = ui.painter_at(response.rect);
         let mut right = response.rect.right() - 6.0;
-        for (_, look) in room.shown_groups(user).iter().rev() {
+        for (_, look) in looks.iter().rev() {
             let square = Rect::from_min_size(
                 egui::pos2(right - 16.0, response.rect.center().y - 8.0),
                 Vec2::splat(16.0),
@@ -882,7 +889,7 @@ impl App {
                 .badges
                 .paint(ui.ctx(), &painter, &self.shared, square, look.icon)
             {
-                right -= 20.0;
+                right -= BADGE;
             }
         }
         if response.clicked() {
@@ -2682,6 +2689,9 @@ fn dragged_label(ctx: &egui::Context, pointer: egui::Pos2, text: &str) {
     painter.galley(at, galley, visuals.text_color());
 }
 
+/// Width of the icon of a group in the tree, with the gap.
+const BADGE: f32 = 20.0;
+
 struct Row<'a> {
     indent: f32,
     text: &'a str,
@@ -2691,6 +2701,8 @@ struct Row<'a> {
     marks: &'a [Icon],
     /// Small text behind the icons.
     note: &'a str,
+    /// Room to leave free at the right end.
+    right: f32,
 }
 
 /// One line of the server tree, clickable over its full width.
@@ -2723,13 +2735,15 @@ fn tree_row(
     } else {
         FontId::proportional(14.0)
     };
-    let text = painter.text(
-        left + Vec2::new(22.0, 0.0),
-        Align2::LEFT_CENTER,
-        row.text,
-        font,
-        ui.visuals().text_color(),
-    );
+    let at = left + Vec2::new(22.0, 0.0);
+    let end = rect.right() - 6.0 - row.right;
+    let color = ui.visuals().text_color();
+    let mut job = egui::text::LayoutJob::simple_singleline(row.text.into(), font, color);
+    let space = end - at.x - row.marks.len() as f32 * 20.0;
+    job.wrap = egui::text::TextWrapping::truncate_at_width(space.max(0.0));
+    let galley = painter.layout_job(job);
+    let text = Align2::LEFT_CENTER.anchor_size(at, galley.size());
+    painter.galley(text.min, galley, color);
     for (i, icon) in row.marks.iter().enumerate() {
         let x = text.right() - left.x + 16.0 + i as f32 * 20.0;
         let is_sound = matches!(icon, Icon::Microphone | Icon::Speaker);
@@ -2739,6 +2753,8 @@ fn tree_row(
     let x = text.right() + 10.0 + row.marks.len() as f32 * 20.0;
     let at = egui::pos2(x, rect.center().y);
     let font = FontId::proportional(13.0);
+    let free = Rect::everything_left_of(end).intersect(rect);
+    let painter = painter.with_clip_rect(free);
     painter.text(at, Align2::LEFT_CENTER, row.note, font, colors.dim);
     response
 }
